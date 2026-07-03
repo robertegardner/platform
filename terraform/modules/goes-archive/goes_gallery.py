@@ -63,14 +63,21 @@ DARK_MEAN = float(os.environ.get("GOES_HEADLINE_DARK_MEAN", "16"))
 # GeoColor is a CIRA product built from GRB-only bands (1 + 3 + the night
 # blend) that HRIT simply does not carry — the ONE gallery item fetched from
 # the internet (NOAA STAR CDN), and it is labeled as such in the UI.
-GEOCOLOR_URL = os.environ.get(
-    "GOES_GEOCOLOR_URL",
-    "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/1808x1808.jpg")
+# The FULL-RES (5424²) disk is fetched so the Cape view can crop it with the
+# SAME fixed-grid CROP_BOX the self-received headline uses; CONUS comes as the
+# CDN's dedicated sector (better than cropping the disk). Display copies are
+# downscaled server-side so the tile never ships a 5 MB JPEG.
 GEOCOLOR_FULL_URL = os.environ.get(
     "GOES_GEOCOLOR_FULL_URL",
     "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/5424x5424.jpg")
+GEOCOLOR_CONUS_URL = os.environ.get(
+    "GOES_GEOCOLOR_CONUS_URL",
+    "https://cdn.star.nesdis.noaa.gov/GOES19/ABI/CONUS/GEOCOLOR/2500x1500.jpg")
 GEOCOLOR_REFRESH_S = int(os.environ.get("GOES_GEOCOLOR_REFRESH_S", "600"))
-GEOCOLOR_PATH = os.path.join(DERIVED, "internet", "geocolor_fd.jpg")
+GEOCOLOR_DIR = os.path.join(DERIVED, "internet")
+GEOCOLOR_PATH = os.path.join(GEOCOLOR_DIR, "geocolor_fd.jpg")          # display-sized disk
+GEOCOLOR_CAPE_PATH = os.path.join(GEOCOLOR_DIR, "geocolor_cape.jpg")   # headline-geometry crop
+GEOCOLOR_CONUS_PATH = os.path.join(GEOCOLOR_DIR, "geocolor_conus.jpg")
 CROP_BOX = tuple(int(x) for x in
                  os.environ.get("GOES_CROP_BOX", "1878,758,2321,1000").split(","))
 HOME_LAT = float(os.environ.get("GOES_HOME_LAT", "37.30"))
@@ -995,7 +1002,7 @@ dialog .dh select,dialog .dh button{background:#1a2433;color:var(--text);border:
 <div class="wrap">
 <div class="heros">
 <div class="hero"><img id="hero" alt="latest local image"><div class="cap"><span id="herometa">loading…</span><span class="dim">headline · self-received</span></div></div>
-<div class="hero" id="gcbox" style="display:none;cursor:pointer" title="open full resolution"><img id="gchero" alt="GeoColor (NOAA CDN)"><div class="cap"><span id="gcmeta">loading…</span><span class="dim">🌐 GeoColor · NOAA CDN (not HRIT)</span></div></div>
+<div class="hero" id="gcbox" style="display:none"><img id="gchero" alt="GeoColor (NOAA CDN)" style="cursor:pointer" title="open full resolution"><div class="cap"><span id="gcmeta">loading…</span><span id="gcviews" style="display:flex;gap:.35rem"></span><span class="dim">🌐 GeoColor · NOAA CDN (not HRIT)</span></div></div>
 </div>
 <div class="tabs" id="tabs"></div>
 <div class="grid" id="grid"><div class="empty">loading…</div></div>
@@ -1012,12 +1019,20 @@ function loadHero(){fetch('/api/goes/latest',{cache:'no-store'}).then(function(r
   $('hero').src=d.image_url+(d.image_url.indexOf('?')<0?'?t='+d.timestamp:'');
   $('herometa').innerHTML=esc((d.composite||'').replace('abi_rgb_','').replace(/_/g,' ').replace('.png',''))+' · '+esc(d.sector)+' · '+fmt(d.timestamp)+' ('+ago(d.age_sec||0)+')';
 }).catch(function(){})}
+var GC_LABELS={cape:'Local',conus:'CONUS',fd:'Full Disk'};
+var gcView=localStorage.getItem('gcView')||'conus';
 function loadGeo(){fetch('/api/goes/internet/geocolor',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
-  if(!d||!d.available){$('gcbox').style.display='none';return;}
+  if(!d||!d.available||!d.views){$('gcbox').style.display='none';return;}
   $('gcbox').style.display='';
-  $('gchero').src=d.image_url+'?t='+d.timestamp;
-  $('gcmeta').textContent='Full Disk · '+fmt(d.timestamp)+' ('+ago(d.age_sec||0)+')';
-  $('gcbox').onclick=function(){window.open(d.full_url,'_blank','noopener')};
+  if(!d.views[gcView])gcView=Object.keys(d.views)[0];
+  var v=d.views[gcView];
+  $('gchero').src=v.image_url+'?t='+v.timestamp;
+  $('gcmeta').textContent=GC_LABELS[gcView]+' · '+fmt(v.timestamp)+' ('+ago(v.age_sec||0)+')';
+  $('gchero').onclick=function(){window.open(gcView==='cape'?(v.image_url+'?t='+v.timestamp):v.full_url,'_blank','noopener')};
+  $('gcviews').innerHTML=['cape','conus','fd'].filter(function(k){return d.views[k]}).map(function(k){
+    return '<button class="tab'+(k===gcView?' on':'')+'" style="padding:.15rem .55rem;font-size:.72rem" data-v="'+k+'">'+GC_LABELS[k]+'</button>'}).join('');
+  Array.prototype.forEach.call($('gcviews').children,function(b){b.onclick=function(){
+    gcView=b.getAttribute('data-v');localStorage.setItem('gcView',gcView);loadGeo();}});
 }).catch(function(){})}
 function tabs(){$('tabs').innerHTML=GROUPS.map(function(g){return '<button class="tab'+(g.group===cur?' on':'')+'" data-s="'+esc(g.group)+'">'+esc(g.group)+' <small style="opacity:.6">'+g.count+'</small></button>'}).join('');
   Array.prototype.forEach.call($('tabs').children,function(b){b.onclick=function(){cur=b.getAttribute('data-s');tabs();loadCaps();}});}
@@ -1233,15 +1248,24 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/goes/latest":
             self._json(200, headline())
         elif path == "/api/goes/internet/geocolor":
-            try:
-                ts = int(os.path.getmtime(GEOCOLOR_PATH))
-                rel = os.path.relpath(GEOCOLOR_PATH, ARCHIVE)
-                self._json(200, {"available": True, "source": "noaa-cdn",
-                                 "timestamp": ts, "age_sec": int(time.time() - ts),
-                                 "image_url": _image_url(rel),
-                                 "full_url": GEOCOLOR_FULL_URL})
-            except OSError:
+            views = {}
+            for name, p, full in (("fd", GEOCOLOR_PATH, GEOCOLOR_FULL_URL),
+                                  ("cape", GEOCOLOR_CAPE_PATH, GEOCOLOR_FULL_URL),
+                                  ("conus", GEOCOLOR_CONUS_PATH, GEOCOLOR_CONUS_URL)):
+                try:
+                    ts = int(os.path.getmtime(p))
+                except OSError:
+                    continue
+                views[name] = {"timestamp": ts, "age_sec": int(time.time() - ts),
+                               "image_url": _image_url(os.path.relpath(p, ARCHIVE)),
+                               "full_url": full}
+            if not views:
                 self._json(200, {"available": False, "source": "noaa-cdn"})
+            else:
+                # Back-compat top-level fields mirror the disk view.
+                fd = views.get("fd") or next(iter(views.values()))
+                self._json(200, {"available": True, "source": "noaa-cdn",
+                                 "views": views, **fd})
         elif path == "/api/goes/groups":
             # Distinct browse tabs (ordered) with counts + newest timestamp.
             order = {"Full Disk": 0, "Mesoscale 1": 1, "Mesoscale 2": 2}
@@ -1309,43 +1333,85 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
 
 
-def _geocolor_loop():
-    """Background worker: keep the NOAA-CDN GeoColor Full Disk fresh (10-min
-    product). Conditional GET so an unchanged CDN image costs one 304; the file
-    mtime is set from Last-Modified so age_sec reports scan age, not fetch age."""
+def _geocolor_fetch(url, mtime_ref):
+    """Conditional GET → (jpeg_bytes|None, last_modified_ts|None). None body on
+    304 (still current) — the caller keeps its derived files."""
     import email.utils
     import urllib.error
     import urllib.request
-    os.makedirs(os.path.dirname(GEOCOLOR_PATH), exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "goes-archive-gallery/1.0"})
+    if mtime_ref is not None:
+        req.add_header("If-Modified-Since",
+                       email.utils.formatdate(mtime_ref, usegmt=True))
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            data = r.read()
+            lm = r.headers.get("Last-Modified")
+    except urllib.error.HTTPError as e:
+        if e.code == 304:
+            return None, None
+        raise
+    if data[:3] != b"\xff\xd8\xff":                        # JPEG magic — sane body
+        return None, None
+    ts = None
+    if lm:
+        try:
+            import email.utils as eu
+            ts = eu.parsedate_to_datetime(lm).timestamp()
+        except (TypeError, ValueError):
+            pass
+    return data, ts
+
+
+def _geocolor_save(im, path, ts):
+    tmp = path + ".tmp"
+    im.convert("RGB").save(tmp, "JPEG", quality=86, optimize=True)
+    os.replace(tmp, path)
+    if ts:
+        os.utime(path, (ts, ts))
+
+
+def _geocolor_loop():
+    """Background worker: keep the NOAA-CDN GeoColor views fresh (10-min disk +
+    5-min CONUS sector). One full-res disk download yields both the display disk
+    AND the Cape crop (same ABI fixed-grid CROP_BOX as the self-received
+    headline). File mtimes carry the CDN's Last-Modified (scan age, not fetch age)."""
+    import io
+    os.makedirs(GEOCOLOR_DIR, exist_ok=True)
     while True:
         try:
-            req = urllib.request.Request(
-                GEOCOLOR_URL, headers={"User-Agent": "goes-archive-gallery/1.0"})
+            mref = None
             try:
-                req.add_header("If-Modified-Since", email.utils.formatdate(
-                    os.path.getmtime(GEOCOLOR_PATH), usegmt=True))
+                mref = os.path.getmtime(GEOCOLOR_PATH)
             except OSError:
                 pass
-            try:
-                with urllib.request.urlopen(req, timeout=60) as r:
-                    data = r.read()
-                    lm = r.headers.get("Last-Modified")
-                if data[:3] == b"\xff\xd8\xff":            # JPEG magic — sane body
-                    tmp = GEOCOLOR_PATH + ".tmp"
-                    with open(tmp, "wb") as f:
-                        f.write(data)
-                    os.replace(tmp, GEOCOLOR_PATH)
-                    if lm:
-                        try:
-                            ts = email.utils.parsedate_to_datetime(lm).timestamp()
-                            os.utime(GEOCOLOR_PATH, (ts, ts))
-                        except (TypeError, ValueError):
-                            pass
-            except urllib.error.HTTPError as e:
-                if e.code != 304:                          # 304 = still current
-                    raise
+            data, ts = _geocolor_fetch(GEOCOLOR_FULL_URL, mref)
+            if data:
+                with _GEN_SEM:                 # 5424² decode — bounded like the rest
+                    with Image.open(io.BytesIO(data)) as im:
+                        im.load()
+                        cape = im.crop(CROP_BOX)
+                        disk = im.copy()
+                        disk.thumbnail((1400, 1400))
+                _geocolor_save(cape, GEOCOLOR_CAPE_PATH, ts)
+                _geocolor_save(disk, GEOCOLOR_PATH, ts)
         except Exception as e:
-            log(f"geocolor fetch failed: {e}")
+            log(f"geocolor disk fetch failed: {e}")
+        try:
+            mref = None
+            try:
+                mref = os.path.getmtime(GEOCOLOR_CONUS_PATH)
+            except OSError:
+                pass
+            data, ts = _geocolor_fetch(GEOCOLOR_CONUS_URL, mref)
+            if data:
+                with _GEN_SEM:
+                    import io
+                    with Image.open(io.BytesIO(data)) as im:
+                        im.thumbnail((1600, 1600))
+                        _geocolor_save(im, GEOCOLOR_CONUS_PATH, ts)
+        except Exception as e:
+            log(f"geocolor conus fetch failed: {e}")
         time.sleep(GEOCOLOR_REFRESH_S)
 
 
