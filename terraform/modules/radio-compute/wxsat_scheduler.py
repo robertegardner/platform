@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -32,6 +33,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, "/opt/wxsat")
 import wxsat_predict as predict  # noqa: E402
+import wxsat_notify  # noqa: E402
 
 log = logging.getLogger("wxsat.sched.rack")
 
@@ -88,14 +90,15 @@ def _save_index(captures):
     os.replace(tmp, CAPTURES_PATH)
 
 
-def record_outcome(p, outcome, reason=None, image=None, thumb=None, outdir=None):
+def record_outcome(p, outcome, reason=None, image=None, thumb=None, outdir=None,
+                   notation=None, night=None):
     rec = {
         "id": f"{_slug(p['satellite'])}-{int(p['aos_unix'])}",
         "satellite": p["satellite"], "norad": p.get("norad"),
         "aos_unix": int(p["aos_unix"]), "los_unix": int(p["los_unix"]),
         "max_elev": p.get("max_elev"), "duration_min": p.get("duration_min"),
-        "outcome": outcome, "notation": None, "reason": reason,
-        "image": image, "thumb": thumb, "listeners": 0, "authorized": False,
+        "outcome": outcome, "notation": notation, "reason": reason,
+        "image": image, "thumb": thumb, "night": night,
         "outdir": outdir, "created": int(time.time()),
     }
     caps = [c for c in _load_index() if c.get("id") != rec["id"]]
@@ -103,6 +106,16 @@ def record_outcome(p, outcome, reason=None, image=None, thumb=None, outdir=None)
     _save_index(caps)
     log.info("recorded %s for %s (AOS %s, max %.0f deg)%s", outcome, p["satellite"],
              p["aos_iso"], p.get("max_elev") or 0, f" — {reason}" if reason else "")
+    # Decode-complete push for REAL outcomes (skip dry-run "would_capture").
+    if outcome != "would_capture":
+        wxsat_notify.notify(
+            "decode",
+            f"Meteor decode: {rec['satellite']}",
+            f"{outcome} — elev {round(rec.get('max_elev') or 0)}deg"
+            + (f", {image}" if image else (f" ({reason})" if reason else "")),
+            priority=("default" if outcome == "image" else "low"),
+            tags=("satellite" if outcome == "image" else "warning"),
+        )
     return rec
 
 
@@ -147,16 +160,37 @@ def do_capture(p, cfg):
                WXSAT_NORAD=str(p.get("norad") or ""))
     log.info("CAPTURE %s -> %s (%ss)", p["satellite"], out_dir, duration)
     write_status(cfg, "capturing", capturing=p)
+    wxsat_notify.notify(
+        "pass",
+        f"Meteor pass: {p['satellite']}",
+        f"AOS now — max elev {round(p.get('max_elev') or 0)}deg, recording {duration}s",
+        tags="artificial_satellite",
+    )
+    # Generous decode budget: a ~16-min record + up to two full ~1.8 GB SatDump
+    # pipelines (72k then 80k fallback) can take ~15 min on the LXC; 600 s killed
+    # a valid pass mid-decode. 2100 s covers two capped decodes (WXSAT_DECODE_TIMEOUT
+    # per pipeline, 900 s default) plus slack — it is only a backstop, the script's
+    # own per-decode `timeout` should fire first.
+    # start_new_session=True puts the script in its own process group so that on a
+    # backstop timeout we can killpg the WHOLE tree — SatDump runs in a subshell and
+    # would otherwise reparent to PID 1 and pin a core forever (the record-of-a-bug
+    # that left a satdump grinding 4 h on a no-lock baseband).
+    proc = subprocess.Popen([CAPTURE_SCRIPT], env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        # Generous decode budget: a ~16-min record + up to two full ~1.8 GB
-        # SatDump pipelines (72k then 80k fallback) can take ~15 min on the LXC;
-        # 600 s killed a valid pass mid-decode. 1800 s covers both pipelines.
-        r = subprocess.run([CAPTURE_SCRIPT], env=env, capture_output=True,
-                           text=True, timeout=duration + 1800)
+        out, err = proc.communicate(timeout=duration + 2100)
+        returncode = proc.returncode
     except subprocess.TimeoutExpired:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                break
+            time.sleep(5)
+        proc.wait()
         return record_outcome(p, "failed", reason="capture timed out", outdir=reldir)
-    if r.returncode != 0:
-        tail = (r.stderr or r.stdout or "capture failed").strip().splitlines()[-1:] or ["capture failed"]
+    if returncode != 0:
+        tail = (err or out or "capture failed").strip().splitlines()[-1:] or ["capture failed"]
         return record_outcome(p, "failed",
                               reason=f"{tail[0][:180]} (see {reldir}/capture.log)", outdir=reldir)
     image, thumb = _best_product(out_dir)

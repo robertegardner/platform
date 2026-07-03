@@ -29,8 +29,9 @@ from pathlib import Path
 
 import numpy as np
 
-LIVE_PATH = Path("/run/sdr-streams/wxsat_live.json")
-TLE_DIR = Path("/var/lib/sdr-streams/wxsat/tle")
+LIVE_PATH = Path(os.environ.get("WXSAT_LIVE_PATH",
+                                "/run/sdr-streams/wxsat_live.json"))
+TLE_DIR = Path(os.environ.get("WXSAT_TLE_DIR", "/var/lib/sdr-streams/wxsat/tle"))
 
 FFT_RAW = 4096
 FFT_BINS = 256
@@ -39,9 +40,16 @@ POLL_S = 1.5
 
 
 def _iq_file(out_dir):
-    """The recorder writes baseband.cu8.part while recording, renames at the end."""
-    part = out_dir / "baseband.cu8.part"
-    return part if part.exists() else out_dir / "baseband.cu8"
+    """The recorder writes <name>.part while recording, renames at the end.
+    Rack streaming records baseband.cu8; the Pi capture script records
+    per-recovery-attempt files (bb.N.cu8) and promotes the largest at LOS —
+    follow whichever is newest so the spectrum tracks the growing file."""
+    candidates = [p for pat in ("baseband.cu8.part", "baseband.cu8",
+                                "bb.*.cu8.part", "bb.*.cu8")
+                  for p in out_dir.glob(pat)]
+    if not candidates:
+        return out_dir / "baseband.cu8"
+    return max(candidates, key=lambda p: p.stat().st_mtime)
 
 
 def _atomic_write(payload):
@@ -200,6 +208,12 @@ def main():
     half_khz = min(250.0, fs / 2000.0)
 
     def save_snapshot():
+        # Rack decode-only runs suppress the snapshot: the Pi's sidecar already
+        # saved pass.json with the real recording-phase waterfall — overwriting
+        # it here would replace that with an empty one.
+        if os.environ.get("WXSAT_NO_SNAPSHOT", "") not in ("", "0"):
+            return
+
         def thin(seq, m=240):
             if len(seq) <= m:
                 return seq

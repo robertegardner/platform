@@ -38,7 +38,12 @@ module "pi_acquisition" {
   pi_host              = var.pi_host
   ssh_user             = var.pi_ssh_user
   ssh_private_key_path = var.ssh_private_key_path
-  devices              = local.present_devices
+  # ONLY the SoapyRemote SDR sources this Pi (radio.srvr) actually serves — the
+  # radio + scanner domains (dx-r2/hf-plus/airspy-r2, each with a `port`). Handing
+  # it ALL present_devices broke `templatefile` on any full plan/apply: the goes /
+  # adsb-* / davis-vantage devices (served by pi_goes/pi_adsb/pi_weather) carry no
+  # `port`, and provision-pi.sh.tpl dereferences `${dev.port}` unconditionally.
+  devices = merge(local.radio_devices, local.scanner_devices)
 }
 
 # Tier 1 (extra) — Weather-sat acquisition on the outdoor ADS-B Pi (p24). Bare
@@ -162,6 +167,10 @@ module "goes_archive" {
 
   goes_host     = var.goes_host
   goes_ssh_user = var.goes_ssh_user
+  # 3 days: the 63 GB volume can't hold the 7-day default (~13.3 GB/day HRIT
+  # measured 2026-07 ⇒ ~96 GB steady state; 3 days ≈ 43 GB). Raise only after
+  # growing the LXC disk.
+  archive_retention_days = 3
 }
 
 # Tier 3 (extra) — adsb-feeder LXC: the ultrafeeder ADS-B hub. Ingests p24's
