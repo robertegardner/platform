@@ -90,14 +90,15 @@ def _save_index(captures):
     os.replace(tmp, CAPTURES_PATH)
 
 
-def record_outcome(p, outcome, reason=None, image=None, thumb=None, outdir=None):
+def record_outcome(p, outcome, reason=None, image=None, thumb=None, outdir=None,
+                   notation=None, night=None):
     rec = {
         "id": f"{_slug(p['satellite'])}-{int(p['aos_unix'])}",
         "satellite": p["satellite"], "norad": p.get("norad"),
         "aos_unix": int(p["aos_unix"]), "los_unix": int(p["los_unix"]),
         "max_elev": p.get("max_elev"), "duration_min": p.get("duration_min"),
-        "outcome": outcome, "notation": None, "reason": reason,
-        "image": image, "thumb": thumb, "listeners": 0, "authorized": False,
+        "outcome": outcome, "notation": notation, "reason": reason,
+        "image": image, "thumb": thumb, "night": night,
         "outdir": outdir, "created": int(time.time()),
     }
     caps = [c for c in _load_index() if c.get("id") != rec["id"]]

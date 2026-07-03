@@ -137,7 +137,30 @@ def _clear_decoding():
         pass
 
 
-def process(d):
+def _sun_elev_deg(ts, cfg):
+    """Sun elevation (deg) over the QTH at unix ts; None if pyorbital lacks it."""
+    try:
+        from datetime import datetime, timezone
+        from pyorbital import astronomy
+        zen = astronomy.sun_zenith_angle(
+            datetime.fromtimestamp(ts, timezone.utc), cfg["lon"], cfg["lat"])
+        return 90.0 - float(zen)
+    except Exception as e:
+        log.warning("sun elevation failed: %s", e)
+        return None
+
+
+def _night_image(d, image):
+    """At night the visible-channel false-color stretch renders dark offsets as
+    purple static — index the strongest RAW channel instead (honest black)."""
+    raws = sorted(d.rglob("MSU-MR-[0-9]*.png"),
+                  key=lambda f: f.stat().st_size, reverse=True)
+    if raws:
+        return raws[0].relative_to(WXSAT_DIR).as_posix()
+    return image
+
+
+def process(d, cfg):
     meta = load_meta(d)
     if (d / "capture.failed").exists():
         reason = (d / "capture.failed").read_text().strip()[:180]
@@ -150,8 +173,16 @@ def process(d):
             _clear_decoding()
         image, thumb = sched._best_product(d)
         if image:
+            mid = (int(meta.get("aos_unix") or 0) + int(meta.get("los_unix") or 0)) // 2
+            sun = _sun_elev_deg(mid, cfg) if mid else None
+            night = bool(sun is not None and sun < -3.0)
+            notation = None
+            if night:
+                image = thumb = _night_image(d, image)
+                notation = ("night pass — LRPT carries the visible channels, "
+                            "so a good decode still images dark")
             sched.record_outcome(meta, "image", image=image, thumb=thumb or image,
-                                 outdir=d.name)
+                                 outdir=d.name, notation=notation, night=night)
         else:
             tail = (err or out or "no image").strip().splitlines()[-1:] or ["no image"]
             sched.record_outcome(meta, "failed",
@@ -194,7 +225,7 @@ def main():
         if d is None:
             continue
         log.info("processing %s", name)
-        process(d)
+        process(d, cfg)
 
 
 if __name__ == "__main__":
