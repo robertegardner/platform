@@ -4,6 +4,28 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-03 PM — GOES outage post-mortem; goes.srvr powered down for cooling replan
+
+GOES dark since 07:16 CDT: the GOES XTR (47360874) wedged and satdump hung
+SILENTLY for 6.5 h — `goes-watch` never fired because the rack pull touches
+`goes_output/.last-pull-ok` every minute and the watchdog counted any file
+under goes_output as a fresh product. **Fix:** the watchdog find now excludes
+dotfiles (`! -name '.*'`), applied live on the Pi and in
+`modules/pi-goes/provision-goes.sh.tpl` (uncommitted at session close). The
+dongle itself would not come back: `device descriptor read error -110` /
+`device not accepting address error -62` through restart, usbreset, xhci-hcd.0
+unbind/bind (note: that takes the Meteor dongle down too), a full Pi reboot,
+uhubctl VBUS power-cycles (uhubctl NEW on goes.srvr; Pi 5 has real per-port
+power — hub 1 port 1 = GOES, port 2 = Meteor), and a physical replug. It
+enumerated once briefly and satdump opened it but streamed 0 samples (0% demod
+CPU). Same death pattern as the Nooelec on 07-01 → 2nd dongle death in 3 days
+in the pool-side enclosure; heat is the prime suspect. **User powered the Pi
+down and will replan cooling.** Good Meteor images were captured earlier
+today. On Pi return: goes.service self-recovers (enabled, serial-guard retry
+loop); restart `.85 goes-pull.timer`. Debug tip learned: `fuser -v
+/dev/bus/usb/001/NNN` finds the dongle's holder; blank librtlsdr strings mean
+wedge OR busy — don't diagnose from `rtl_test` listing alone.
+
 ## 2026-07-03 — shared-SDR UI remnants removed (radio repo `wxsat-decouple-ui`)
 
 The /radio meteor-countdown/"unless you're listening" banner and the /wxsat

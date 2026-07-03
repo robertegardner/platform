@@ -300,7 +300,17 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
    `home.rg2.io`.
 
 **Open / remaining:** radio stereo mux + HD/AM (radio repo v2); the HF+ YouLoop AM
-survey. **Meteor LRPT was REVIVED 2026-07-01 on the GOES Pi** (branch
+survey. **2026-07-03 PM: goes.srvr is POWERED DOWN (user) pending a COOLING
+replan — GOES + Meteor are both intentionally DARK.** The GOES XTR (47360874)
+wedged at 07:16 CDT and is presumed heat-killed (2nd dongle death in 3 days in
+the pool-side box; enumeration fails -110/-62 through reboot/usbreset/
+xhci-rebind/uhubctl-power-cycle/replug). The 6.5 h silent outage exposed a
+watchdog blind spot: goes-watch counted the rack-touched `.last-pull-ok`
+dotfile as a fresh product — FIXED (find excludes dotfiles) live + in
+`provision-goes.sh.tpl`. `uhubctl` is now on goes.srvr (Pi 5 per-port power:
+hub 1 port 1 = GOES dongle, port 2 = Meteor). When the Pi returns: goes.service
+self-recovers (serial-guard retry loop), but restart `.85 goes-pull.timer`.
+**Meteor LRPT was REVIVED 2026-07-01 on the GOES Pi** (branch
 `meteor-lrpt-goes-pi`): a tuned Meteor antenna + powered LNA + the Nooelec
 (22012952) went on goes.srvr; `pi-wxsat` repointed there (`wxsat_host`→.134),
 `goes.service` serial-pinned to the SMArTee (47360874, `--source_id=<idx>` EQUALS
