@@ -238,7 +238,10 @@ if [ -n "\$ae" ]; then
 fi
 
 # Healthy if ANY product changed within the stale window (stops at first hit).
-[ -n "\$(find "\$OUT" -type f -mmin -\$STALE_MIN -print -quit 2>/dev/null)" ] && exit 0
+# Dotfiles are excluded: the rack's pull touches \$OUT/.last-pull-ok every
+# minute, which is NOT evidence SatDump is alive (it blinded the watchdog
+# through the 2026-07-03 dongle-wedge stall).
+[ -n "\$(find "\$OUT" -type f ! -name '.*' -mmin -\$STALE_MIN -print -quit 2>/dev/null)" ] && exit 0
 
 echo "goes-watch: no new products in \$STALE_MIN min — SatDump stalled; restarting goes.service"
 systemctl restart goes.service
