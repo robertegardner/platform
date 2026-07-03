@@ -4,7 +4,19 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
-## 2026-07-02 (latest) — wxsat capture moved ONTO the GOES Pi (store-and-forward)
+## 2026-07-03 — shared-SDR UI remnants removed (radio repo `wxsat-decouple-ui`)
+
+The /radio meteor-countdown/"unless you're listening" banner and the /wxsat
+"tuner streaming the radio" + listener/authorized chips were coordination for
+the RETIRED one-SDR-for-everything era. Removed (radio repo): banner gone from
+/radio; /wxsat pill = Capturing (goes.srvr) / Decoding (rack) / Idle + live
+next-pass countdown; /api/wxsat/status no longer consults the FM unit (uses the
+status file's `phase` from the platform live relay) and drops authorized_aos/
+next_authorized/listeners/listeners_ok/stream_active; /api/wxsat/authorize +
+the Icecast listener check deleted. Deployed to .84 via deploy.sh --rack.
+Pi-side dormant wxsat_capture.sh/wxsat_scheduler.py intentionally untouched.
+
+## 2026-07-02 — wxsat capture moved ONTO the GOES Pi (store-and-forward)
 
 **Why:** the 01:37Z M2-3 pass failed with "No route to host" — goes.srvr sits
 OUTSIDE on the **Garage UDB wireless bridge**, and a link flap at AOS (or any
