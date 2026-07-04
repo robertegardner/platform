@@ -129,6 +129,26 @@
       "bias_tee": false,
       "usb_controller": "beelink"
     },
+    "rtl-v4-ais": {
+      "_comment": "RTL-SDR Blog V4 (RTL2832U/R828D) in the sdr-indoor LXC (908/.90) — dedicated AIS receiver, 161.975/162.025 MHz (channels A+B in one slice; AIS-catcher's default 1536k covers both). Serial to be BURNED to AIS001 (ships 00000001, which collides with p24's dump978 dongle scheme); remember the beelink VBUS gotcha — a serial burn needs a PHYSICAL replug to take. Served as serial-pinned rtl_tcp (rtltcp@rtl-v4-ais, the pi-wxsat hard-fail wrapper) because AIS-catcher speaks rtl_tcp natively; consumer = ais.service on scanner-compute (.83), web UI :8100. DRIVER NOTE: the V4's R828D + notch arrangement needs V4-aware librtlsdr — if noble's stock rtl-sdr tunes it wrong (sanity-check: broadcast-FM scan shows nothing on a connected antenna), build the rtl-sdr-blog fork in the LXC (install-if-absent). Antenna: 162 MHz whip/vertical (Cape Girardeau = Mississippi River barge traffic; the discone stays out of AIS duty). Bias tee available in-software if a masthead LNA ever appears.",
+      "present": true,
+      "host": "sdr-indoor",
+      "soapy_args": "driver=rtlsdr",
+      "serial": "AIS001",
+      "antenna": "single",
+      "feed": "162 MHz vertical (indoor)",
+      "filter": "none",
+      "role": "ais",
+      "domain": "ais",
+      "transport": "rtl-tcp",
+      "wire_format": "CU8",
+      "endpoint": "tcp://192.168.6.90:1234",
+      "port": 1234,
+      "freq_hz": 162000000,
+      "sample_rate_default": 1536000,
+      "bias_tee": false,
+      "usb_controller": "beelink"
+    },
     "goes": {
       "_comment": "GOES-19 HRIT/EMWIN geostationary downlink on goes.srvr (a dedicated Pi 5): Nooelec SmArTee RTL-SDR + Sawbird GOES LNA + dish. UNLIKE every other device, GOES is geostationary/continuous, so SatDump runs `live goes_hrit` ON THE PI (decode does NOT move to the rack). The Pi's goes.service command (gain/freq/samplerate) is hand-tuned and KEPT-IF-ABSENT by the pi-goes provisioner — do not auto-rewrite it from this registry (these values are documentary defaults used only on a fresh install). The rack LXC goes-archive (903/.85) rsync-PULLS goes_output and serves the gallery + goes.rg2.io API + the weather2 headline image. domain:goes keeps it out of the radio-compute device loops.",
       "present": true,

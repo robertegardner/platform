@@ -4,6 +4,27 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-04 PM — AIS live on the discone (r2-mode 'ais'); V4 staged as AIS001
+
+**AIS-catcher v0.70** built on scanner-compute (source, install-if-absent in the
+provisioner; needs libusb-1.0-0-dev + libsoxr-dev — soxr resamples the R2's
+2.5M). **New coordinator mode `ais`**: `ais-on-r2.service` (Requires
+rtltcp-bridge — AIS-catcher eats the bridge's rtl_tcp re-serve and TUNES it,
+same as op25) is in r2-mode.sh's stop-all + sudoers, so P25/ATC/NOAA switches
+preempt it. Web UI/map on **.83:8100** (no NPM host yet). Config in
+keep-if-absent `/etc/scanner-compute/ais.env` — source host/port/rate
+(flips to the indoor V4 tcp://.90:1234 later), lat/lon, and
+**AIS_COMMUNITY_SHARE=on** (user-approved; NOTE AIS-catcher v0.70 DEFAULTS the
+aiscatcher.org community feed ON — pass -X explicitly so the env stays
+authoritative; it had connected before we caught it on first run, 0 msgs sent).
+First 3-min discone run: 0 messages (chain verified live; awaiting river
+traffic in range — soak running). **V4/AIS001 staged**: registry `rtl-v4-ais`
+(rtl-tcp transport) + `rtltcp@` unit (serial-pinned, pi-wxsat hard-fail
+wrapper) live on sdr-indoor, retry-looping until the V4 is plugged + burned +
+replugged. Discone NOAA mode off during the soak (NWR = HF+ prod + indoor
+test chain). Gotcha logged: NESTED-heredoc-over-2-ssh-hops eats inner quoting
+(vars expand at write time) — ship scripts by scp, not heredoc relay.
+
 ## 2026-07-04 — indoor-acquisition LXC (908/.90 on beelink) + NWR test chain live
 
 New acquisition node for indoor USB dongles: **`sdr-indoor` LXC 908/192.168.6.90

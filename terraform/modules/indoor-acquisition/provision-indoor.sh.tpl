@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Provision the indoor-acquisition LXC (sdr-indoor, beelink-proxmox).
-# Acquisition tier: one SoapyRemote source server per registry device, on the
-# registry port — mirrors the attic Pi's sdr-source@ pattern, minus the
-# source-built vendor drivers (RTL dongles only here; everything is stock apt).
+# Acquisition tier: one network source server per registry device, on the
+# registry port — mirrors the attic Pi's pattern, minus the source-built vendor
+# drivers (RTL dongles only here; everything is stock apt).
+#   transport soapy-remote -> sdr-source@<id>  (SoapySDRServer; client selects
+#                             the device by remote:serial)
+#   transport rtl-tcp      -> rtltcp@<id>      (rtl_tcp pinned to the device by
+#                             serial via an index-resolving wrapper that
+#                             HARD-FAILS if the serial is absent — never serves
+#                             an arbitrary dongle; the pi-wxsat pattern)
 #
-# Re-run safe: configs are written keep-if-absent; units are enable + restart
+# Re-run safe: env files are keep-if-absent; units are enable + restart
 # (never enable --now — it leaves new config unloaded on a running unit).
 #
 # USB prerequisite (host-side, NOT done here — see the module main.tf header):
@@ -26,6 +32,15 @@ mkdir -p /etc/sdr-source
 if [ -f /etc/sdr-source/${id}.env ]; then
   echo "    /etc/sdr-source/${id}.env exists - keeping it"
 else
+%{ if dev.transport == "rtl-tcp" ~}
+  cat > /etc/sdr-source/${id}.env <<'EOF'
+# rtl_tcp source config for device '${id}' (rendered from the device registry).
+# Tuning (freq/rate/gain) is driven by the CLIENT over the rtl_tcp protocol.
+# Selection is by serial, never index (index order is unstable multi-dongle).
+RTLTCP_SERIAL=${dev.serial}
+RTLTCP_PORT=${dev.port}
+EOF
+%{ else ~}
   cat > /etc/sdr-source/${id}.env <<'EOF'
 # Source server config for device '${id}' (rendered from the device registry).
 # SOAPY_SERIAL is documentary here (SoapyRemote serves every local device; the
@@ -33,11 +48,12 @@ else
 SOAPY_PORT=${dev.port}
 SOAPY_SERIAL=${dev.serial}
 EOF
+%{ endif ~}
   echo "    wrote /etc/sdr-source/${id}.env (port ${dev.port}, serial ${dev.serial})"
 fi
 %{ endfor ~}
 
-echo "==> sdr-source@.service unit"
+echo "==> sdr-source@.service unit (SoapyRemote transport)"
 cat > /etc/systemd/system/sdr-source@.service <<'EOF'
 [Unit]
 Description=SoapyRemote source server for %i (indoor acquisition tier)
@@ -56,20 +72,61 @@ WantedBy=multi-user.target
 EOF
 sed -i "s#__SERVER_BIN__#$${SERVER_BIN}#" /etc/systemd/system/sdr-source@.service
 
+echo "==> rtltcp@.service unit + serial-resolving wrapper (rtl_tcp transport)"
+cat > /usr/local/sbin/rtltcp-serve.sh <<'EOF'
+#!/usr/bin/env bash
+# Serve one RTL dongle (selected STRICTLY by serial) over rtl_tcp on the LAN.
+# Hard-fails if the serial is absent — never serves an arbitrary dongle (the
+# co-resident NWR dongle must never be grabbed by an AIS client, and vice versa).
+set -uo pipefail
+. "/etc/sdr-source/$1.env"
+idx="$(timeout 5 rtl_test 2>&1 | grep "SN: $${RTLTCP_SERIAL}" | grep -oE '^[[:space:]]*[0-9]+:' | tr -dc '0-9' | head -c3)"
+if [ -z "$${idx}" ]; then
+  echo "rtltcp-serve[$1]: no dongle with serial '$${RTLTCP_SERIAL}' — refusing to serve another device" >&2
+  exit 1
+fi
+echo "rtltcp-serve[$1]: serial=$${RTLTCP_SERIAL} (index $${idx}) on 0.0.0.0:$${RTLTCP_PORT}"
+exec rtl_tcp -d "$${idx}" -a 0.0.0.0 -p "$${RTLTCP_PORT}"
+EOF
+chmod +x /usr/local/sbin/rtltcp-serve.sh
+
+cat > /etc/systemd/system/rtltcp@.service <<'EOF'
+[Unit]
+Description=rtl_tcp source server for %i (indoor acquisition tier, serial-pinned)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/rtltcp-serve.sh %i
+Restart=always
+RestartSec=10s
+# Soft-retry forever if the dongle isn't enumerated yet.
+StartLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 systemctl daemon-reload
 
 # UNLIKE the attic Pi (where the live radio historically claimed the shared
 # dx-R2), every dongle here is dedicated to exactly one network consumer — so
-# sources are enabled at boot and started now. A deviceless server is fine:
-# clients just enumerate nothing until the dongle is plugged/visible.
+# sources are enabled at boot and started now. A deviceless server just
+# retries (rtl_tcp) or enumerates nothing (SoapyRemote) until the dongle shows.
 %{ for id, dev in devices ~}
+%{ if dev.transport == "rtl-tcp" ~}
+systemctl enable rtltcp@${id} >/dev/null 2>&1
+systemctl restart rtltcp@${id} || true
+echo "    rtltcp@${id} enabled+restarted (port ${dev.port}, serial ${dev.serial})"
+%{ else ~}
 systemctl enable sdr-source@${id} >/dev/null 2>&1
 systemctl restart sdr-source@${id}
 echo "    sdr-source@${id} enabled+restarted (port ${dev.port})"
+%{ endif ~}
 %{ endfor ~}
 
 echo "==> USB visibility (informational — empty until the dongle is plugged + raw conf applied)"
 lsusb 2>/dev/null | grep -iv "root hub" || echo "    (no non-hub USB devices visible)"
-SoapySDRUtil --find="driver=rtlsdr" 2>/dev/null | grep -E "serial|No devices" || true
 
 echo "==> provisioning complete"
