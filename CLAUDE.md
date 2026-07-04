@@ -468,3 +468,25 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   cert API quirk: POST /api/nginx/certificates takes NO meta keys, and a
   cloned host serves the SOURCE's cert — issue a per-domain cert and PUT
   certificate_id after cloning.)
+- `ais.rg2.io` → **192.168.6.83:8100** (AIS-catcher web UI/map on scanner-compute
+  — STANDALONE 24/7 `ais.service` reading the dedicated indoor **RTL v4**
+  (serial `AIS001`, sdr-indoor LXC 908/.90, `rtltcp@rtl-v4-ais` :1234) at 1536k;
+  161.975/162.025, community-feeding aiscatcher.org with the user's key + station
+  coords. Config `/etc/scanner-compute/ais.env` (keep-if-absent; QUOTE every
+  value — it is bash-SOURCED). NPM host 65 / cert 80. Debug: AIS at 0% CPU with
+  the socket ESTAB = stalled — restart `rtltcp@rtl-v4-ais` on .90, then
+  `ais.service`; verify flow by decoder CPU (~10%/core @1536k), never by
+  "connected". Added 2026-07-04 (LXC 908 = `modules/indoor-acquisition`, the ONE
+  sanctioned privileged container — USB passthrough; also hosts the NWR audition
+  dongle `NWR001` on the 162.5 whip → `/wx-test.mp3` pending SAME verify).
+- `acars.rg2.io` → **192.168.6.86:8342** (**ACARS Hub** — 4th container in the
+  adsb-feeder compose: local ACARS display + history DB + tar1090 correlation.
+  Ingests acarsdec JSON UDP :5550 from .83's `acars-on-r2` (r2-mode `acars` on
+  the discone — 130.025/130.450/131.125/131.550 in one 2.5 Msps slice, station
+  RG-KCGI-ACARS) and RELAYS upstream to airframes.io (`FEED=true`) — acarsdec
+  has a single net output, the hub makes local-display + feeding coexist.
+  acarsdec = airframesio fork built from the platform-patched
+  `acarsdec-soapy.c` (vendored in modules/scanner-compute: forced TCP stream
+  arg + retry on SoapyRemote's instant zero-reads — upstream dies on the first
+  one). Discone coordinator menu = noaa/p25/atc/**acars** (AIS left the
+  rotation for its dedicated dongle 2026-07-04). NPM host 64 / cert 79.)

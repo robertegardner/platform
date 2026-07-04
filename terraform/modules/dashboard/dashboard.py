@@ -60,8 +60,7 @@ OPEN_ADSB = os.environ.get("DASH_OPEN_ADSB", "https://adsb.rg2.io")
 OPEN_ICECAST = os.environ.get("DASH_OPEN_ICECAST", "https://icecast.rg2.io")
 # comics-display has no public NPM host yet — open the LAN UI directly.
 OPEN_COMICS = os.environ.get("DASH_OPEN_COMICS", COMICS_BASE.rstrip("/") + "/")
-# AIS map/UI — plain-HTTP VLAN link until an ais.rg2.io NPM host exists.
-OPEN_AIS = os.environ.get("DASH_OPEN_AIS", AIS_BASE.rstrip("/") + "/")
+OPEN_AIS = os.environ.get("DASH_OPEN_AIS", "https://ais.rg2.io")
 # Public audio mount for the radio tile's inline player (already TLS).
 FM_AUDIO_URL = os.environ.get("DASH_FM_AUDIO_URL", "https://icecast.rg2.io/fm.mp3")
 # Public Icecast base — the radio tile plays the live mount (FM or AM) from here.
@@ -202,7 +201,7 @@ SCANNER_MODES = [
      "desc": "aviation AM · on demand", "mount": "/scanner-atc.mp3"},
     # ACARS has no audio mount — frames go to journald + airframes.io.
     {"key": "acars", "chip": "ACARS", "name": "ACARS datalink",
-     "desc": "130–131 MHz · 4-ch → airframes.io", "mount": None},
+     "desc": "130–131 MHz · hub acars.rg2.io + airframes.io", "mount": None},
 ]
 
 

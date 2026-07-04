@@ -1,10 +1,16 @@
-# adsb-feeder — the ADS-B hub: a 3-container sdr-enthusiasts stack.
+# adsb-feeder — the aircraft-data hub: a 4-container sdr-enthusiasts stack.
 #   ultrafeeder : readsb (aggregator) + tar1090 + MLAT + ADSB-Exchange (native,
 #                 via ULTRAFEEDER_CONFIG). Ingests p24's 1090 Beast + 978 UAT.
 #   piaware     : FlightAware feeder (proprietary → its own container), reads
 #                 ultrafeeder's Beast, pushes MLAT results back.
 #   fr24        : FlightRadar24 feeder (proprietary), reads ultrafeeder's Beast
 #                 for 1090 + p24's dump978 raw for UAT (dual sharing keys).
+#   acarshub    : LOCAL ACARS display + history DB (acars.rg2.io). Ingests the
+#                 acarsdec JSON that scanner-compute (.83) decodes off the
+#                 discone (UDP :5550) and RELAYS it upstream to airframes.io
+#                 (FEED=true) — acarsdec has a single net output, so the hub
+#                 is what makes local-display + feeding coexist. Correlates
+#                 with ultrafeeder's tar1090 aircraft (ADSB_URL in-compose).
 # All secrets + receiver location ride in /etc/adsb-feeder/feeders.env (keep-if-
 # absent, never committed). No USB — network ingest only. The sidecars reach the
 # aggregator by the compose service name `ultrafeeder`.
@@ -61,6 +67,31 @@ services:
       - MLAT=no
     tmpfs:
       - /run:exec,size=64M
+      - /var/log
+    depends_on:
+      - ultrafeeder
+
+  acarshub:
+    image: ghcr.io/sdr-enthusiasts/docker-acarshub:latest
+    container_name: acarshub
+    hostname: acarshub
+    restart: unless-stopped
+    env_file: /etc/adsb-feeder/feeders.env   # ADSB_LAT/ADSB_LON (station coords)
+    ports:
+      - 8342:80        # web UI (NPM: acars.rg2.io)
+      - 5550:5550/udp  # ACARS JSON in — acarsdec on scanner-compute (.83)
+    environment:
+      - TZ=America/Chicago
+      - ENABLE_ACARS=external    # decoder is acarsdec on .83, not in-container
+      - ENABLE_VDLM=false        # flip to external when a dumpvdl2 mode exists
+      - ENABLE_ADSB=true
+      - ADSB_URL=http://ultrafeeder/data/aircraft.json
+      - FEED=true                # relay upstream to airframes.io (station id
+                                 # rides in acarsdec's JSON via -i)
+      - MIN_LOG_LEVEL=3
+    volumes:
+      - /opt/adsb-feeder/acarshub:/run/acars   # message history DB
+    tmpfs:
       - /var/log
     depends_on:
       - ultrafeeder

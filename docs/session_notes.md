@@ -4,6 +4,23 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-04 PM(4) — ACARS Hub live (acars.rg2.io) + ais.rg2.io; pushed
+
+**Local ACARS display = ACARS Hub** (`ghcr.io/sdr-enthusiasts/docker-acarshub`),
+the 4th container in the adsb-feeder compose on .86: web UI/history DB/tar1090
+correlation on **acars.rg2.io** (NPM host 64/cert 79, :8342 + UDP :5550).
+acarsdec on .83 repointed from airframes-direct to the hub
+(`ACARS_JSON_HOST=192.168.6.86:5550` in acars.env; wrapper sends -i + -j) —
+the hub RELAYS upstream to airframes.io (`FEED=true`), which is how local
+display + feeding coexist around acarsdec's single net output. Station coords
+added to feeders.env as ADSB_LAT/LON (acarshub's names). VERIFIED: frames in
+the hub DB (UA2672, QK8688) minutes after cutover. **ais.rg2.io** (host
+65/cert 80) → .83:8100; dashboard OPEN_AIS now points there. NPM-create
+lesson: NPMplus returns the JWT as an HttpOnly cookie (__Host-Http-token),
+NOT in the body — see tools/npm-proxy.py get_token(). VDL2 next step is easy:
+`dumpvdl2` (native SoapySDR) as another coordinator mode, hub ingests it
+(ENABLE_VDLM=external). All committed + PUSHED (user go 2026-07-04).
+
 ## 2026-07-04 PM(3) — AIS → dedicated V4; dashboard gains AIS tile + ACARS mode
 
 **AIS moved off the discone onto the indoor RTL v4** (burned AIS001, replugged;

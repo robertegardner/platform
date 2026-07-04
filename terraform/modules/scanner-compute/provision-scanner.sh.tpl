@@ -514,15 +514,16 @@ else
 # ACARS decode settings (acarsdec on the discone/R2, coordinator mode 'acars').
 # Frequencies in MHz; one 2.5 Msps slice must cover all (max span ~2.4 MHz).
 # ACARS_GAIN: overall dB into the R2 (distributed over LNA/MIX/VGA); -10 = AGC
-# (avoid: untested against this SoapyAirspy build). Airframes.io feeding stays
-# OFF until ACARS_STATION_ID is set (get one at airframes.io).
+# (avoid: untested against this SoapyAirspy build). JSON goes to the LOCAL
+# ACARS Hub on the adsb-feeder LXC (acars.rg2.io), which displays + relays
+# upstream to airframes.io — set ACARS_STATION_ID (airframes id) so the relay
+# attributes frames; leave ACARS_JSON_HOST empty to disable output entirely.
 ACARS_FREQS="130.025 130.450 131.125 131.550"
 ACARS_GAIN=45
 ACARS_RATE_MULT=200
-ACARS_FEED_AIRFRAMES=off
 ACARS_STATION_ID=
-ACARS_AIRFRAMES_HOST=feed.airframes.io
-ACARS_AIRFRAMES_PORT=5550
+ACARS_JSON_HOST=192.168.6.86
+ACARS_JSON_PORT=5550
 E
   chmod 640 /etc/scanner-compute/acars.env
 fi
@@ -536,9 +537,8 @@ set -euo pipefail
 . /etc/scanner-compute/source-airspy-r2.env   # SOAPY_ARGS (registry-rendered)
 . /etc/scanner-compute/acars.env
 FEED_ARGS=""
-if [ "$${ACARS_FEED_AIRFRAMES:-off}" = "on" ] && [ -n "$${ACARS_STATION_ID:-}" ]; then
-  FEED_ARGS="-i $${ACARS_STATION_ID} -j $${ACARS_AIRFRAMES_HOST}:$${ACARS_AIRFRAMES_PORT}"
-fi
+[ -n "$${ACARS_STATION_ID:-}" ] && FEED_ARGS="-i $${ACARS_STATION_ID}"
+[ -n "$${ACARS_JSON_HOST:-}" ] && FEED_ARGS="$FEED_ARGS -j $${ACARS_JSON_HOST}:$${ACARS_JSON_PORT}"
 exec env LD_LIBRARY_PATH=/usr/local/lib acarsdec \
   -m "$${ACARS_RATE_MULT}" -g "$${ACARS_GAIN}" $${FEED_ARGS} \
   -d "$${SOAPY_ARGS}" $${ACARS_FREQS}
