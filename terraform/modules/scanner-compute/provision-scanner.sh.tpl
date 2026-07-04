@@ -371,7 +371,7 @@ else
 # source fresh (forced-command key; degrades on switches), then starts the mode.
 set -uo pipefail
 MODE="$${1:-}"
-ALL="wx-on-r2.service ais-on-r2.service monitor.service op25-watch.timer op25-ems.service rtltcp-bridge.service"
+ALL="wx-on-r2.service ais-on-r2.service acars-on-r2.service monitor.service op25-watch.timer op25-ems.service rtltcp-bridge.service"
 systemctl stop $ALL 2>/dev/null || true
 sleep 2
 if timeout 12 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /root/.ssh/id_ed25519 rgardner@radio.srvr bounce 2>/dev/null; then
@@ -387,14 +387,16 @@ case "$MODE" in
   atc)  systemctl reset-failed monitor.service 2>/dev/null || true; systemctl start monitor.service ;;
   ais)  systemctl reset-failed rtltcp-bridge.service ais-on-r2.service 2>/dev/null || true
         systemctl start rtltcp-bridge.service ais-on-r2.service ;;
-  *)    echo "usage: r2-mode.sh {noaa|p25|atc|ais}" >&2; exit 2 ;;
+  acars) systemctl reset-failed acars-on-r2.service 2>/dev/null || true
+        systemctl start acars-on-r2.service ;;
+  *)    echo "usage: r2-mode.sh {noaa|p25|atc|ais|acars}" >&2; exit 2 ;;
 esac
 echo "r2-mode -> $MODE"
 E
   chmod +x /opt/scanner-compute/r2-mode.sh
 fi
 cat > /etc/sudoers.d/scanner-r2mode <<'E'
-scanner ALL=(root) NOPASSWD: /opt/scanner-compute/r2-mode.sh noaa, /opt/scanner-compute/r2-mode.sh p25, /opt/scanner-compute/r2-mode.sh atc, /opt/scanner-compute/r2-mode.sh ais
+scanner ALL=(root) NOPASSWD: /opt/scanner-compute/r2-mode.sh noaa, /opt/scanner-compute/r2-mode.sh p25, /opt/scanner-compute/r2-mode.sh atc, /opt/scanner-compute/r2-mode.sh ais, /opt/scanner-compute/r2-mode.sh acars
 E
 chmod 0440 /etc/sudoers.d/scanner-r2mode
 visudo -cf /etc/sudoers.d/scanner-r2mode >/dev/null || { echo "FATAL: bad scanner-r2mode sudoers"; rm -f /etc/sudoers.d/scanner-r2mode; exit 1; }
@@ -465,6 +467,90 @@ After=rtltcp-bridge.service
 [Service]
 Type=simple
 ExecStart=/opt/scanner-compute/ais-on-r2.sh
+Restart=always
+RestartSec=10s
+StartLimitIntervalSec=0
+[Install]
+WantedBy=multi-user.target
+E
+systemctl daemon-reload
+
+echo "==> ACARS (acarsdec, discone/R2 direct SoapyRemote, coordinator mode 'acars')"
+# acarsdec (airframesio fork) decodes the 4 US ACARS channels in one 2.5 Msps
+# R2 slice (-m 200 = 12500*200), reading the remote R2 DIRECTLY over SoapyRemote.
+# soapy.c is OVERWRITTEN with the platform-patched copy (repo
+# acarsdec-soapy.c) which (a) forces remote:prot=tcp as a STREAM arg — the
+# rx_fm garble lesson — and (b) retries readStream 0/TIMEOUT/OVERFLOW instead
+# of dying: SoapyRemote returns instant 0-reads (thousands) until the first
+# datagram lands, which upstream treats as fatal. MUST run with
+# LD_LIBRARY_PATH=/usr/local/lib (source-built SoapySDR, matches the Pi server).
+if ! command -v acarsdec >/dev/null 2>&1; then
+  echo "    building acarsdec (source, install-if-absent)"
+  apt-get install -y -qq git make gcc cmake pkg-config libusb-1.0-0-dev libsndfile1-dev >/dev/null
+  [ -d /opt/acarsdec-src ] || git clone --depth 1 \
+    https://github.com/airframesio/acarsdec.git /opt/acarsdec-src >/dev/null
+fi
+# Always lay down the patched soapy.c (idempotent; provisioner-owned file).
+if [ -d /opt/acarsdec-src ]; then
+  cat > /opt/acarsdec-src/soapy.c <<'ACARSSOAPYEOF'
+${acarsdec_soapy_c}
+ACARSSOAPYEOF
+fi
+if ! command -v acarsdec >/dev/null 2>&1; then
+  mkdir -p /opt/acarsdec-src/build
+  (cd /opt/acarsdec-src/build && cmake .. -Dsoapy=ON -DCMAKE_BUILD_TYPE=Release >/dev/null \
+    && make -j"$(nproc)" >/dev/null && install -m755 acarsdec /usr/local/bin/)
+  command -v acarsdec >/dev/null || { echo "FATAL: acarsdec build failed"; exit 1; }
+else
+  echo "    acarsdec present - keeping it"
+fi
+
+if [ -f /etc/scanner-compute/acars.env ]; then
+  echo "    acars.env exists - keeping it"
+else
+  cat > /etc/scanner-compute/acars.env <<'E'
+# ACARS decode settings (acarsdec on the discone/R2, coordinator mode 'acars').
+# Frequencies in MHz; one 2.5 Msps slice must cover all (max span ~2.4 MHz).
+# ACARS_GAIN: overall dB into the R2 (distributed over LNA/MIX/VGA); -10 = AGC
+# (avoid: untested against this SoapyAirspy build). Airframes.io feeding stays
+# OFF until ACARS_STATION_ID is set (get one at airframes.io).
+ACARS_FREQS=130.025 130.450 131.125 131.550
+ACARS_GAIN=45
+ACARS_RATE_MULT=200
+ACARS_FEED_AIRFRAMES=off
+ACARS_STATION_ID=
+ACARS_AIRFRAMES_HOST=feed.acars.airframes.io
+ACARS_AIRFRAMES_PORT=5550
+E
+  chmod 640 /etc/scanner-compute/acars.env
+fi
+
+if [ -f /opt/scanner-compute/acars-on-r2.sh ]; then
+  echo "    acars-on-r2.sh exists - keeping it"
+else
+  cat > /opt/scanner-compute/acars-on-r2.sh <<'E'
+#!/usr/bin/env bash
+set -euo pipefail
+. /etc/scanner-compute/source-airspy-r2.env   # SOAPY_ARGS (registry-rendered)
+. /etc/scanner-compute/acars.env
+FEED_ARGS=""
+if [ "$${ACARS_FEED_AIRFRAMES:-off}" = "on" ] && [ -n "$${ACARS_STATION_ID:-}" ]; then
+  FEED_ARGS="-i $${ACARS_STATION_ID} -j $${ACARS_AIRFRAMES_HOST}:$${ACARS_AIRFRAMES_PORT}"
+fi
+exec env LD_LIBRARY_PATH=/usr/local/lib acarsdec \
+  -m "$${ACARS_RATE_MULT}" -g "$${ACARS_GAIN}" $${FEED_ARGS} \
+  -d "$${SOAPY_ARGS}" $${ACARS_FREQS}
+E
+  chmod +x /opt/scanner-compute/acars-on-r2.sh
+fi
+
+cat > /etc/systemd/system/acars-on-r2.service <<'E'
+[Unit]
+Description=ACARS decode on the discone/R2 (acarsdec, 4-channel, coordinator-managed)
+After=network-online.target
+[Service]
+Type=simple
+ExecStart=/opt/scanner-compute/acars-on-r2.sh
 Restart=always
 RestartSec=10s
 StartLimitIntervalSec=0

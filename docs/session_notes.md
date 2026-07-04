@@ -4,6 +4,30 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-04 PM(2) — ACARS live as r2-mode 'acars'; SoapyRemote zero-read lesson
+
+**ACARS decodes on the discone**: acarsdec (airframesio fork, -Dsoapy=ON)
+reads the remote R2 DIRECTLY over SoapyRemote — 4 US channels
+(130.025/130.450/131.125/131.550) in one 2.5 Msps slice (`-m 200`), overall
+gain 45. Proven live: United + Frontier position reports from ~FL330 ~290 km
+out. New coordinator mode **`acars`** (stop-all + sudoers + case), service
+`acars-on-r2.service`; keep-if-absent `/etc/scanner-compute/acars.env` (freqs/
+gain/airframes.io feed — OFF until ACARS_STATION_ID is set; user to supply).
+**Two upstream bugs patched** (vendored `acarsdec-soapy.c`, provisioner
+overwrites the clone's soapy.c): (a) setupStream passes no stream args →
+forced `remote:prot=tcp` (the rx_fm lesson); (b) upstream treats readStream
+ret<=0 as FATAL, but **SoapyRemote returns thousands of INSTANT 0-reads until
+the first datagram arrives** (~40 ms + 2,651 zero-reads measured before
+2.51 Msps flowed clean) → retry 0/-1/-4, die on real errors. That zero-read
+behavior sent us on a 90-min ghost hunt: probes with 5–20 reads "proved" the
+source dead while the tight-loop bridge worked — **a SoapyRemote client must
+persist through 0-reads; don't diagnose source health with short-patience
+probes** (and acarsdec MUST run LD_LIBRARY_PATH=/usr/local/lib — the
+source-built SoapySDR that matches the Pi server). AIS soak restored after
+(mode ais; 2 vessels + community feed w/ user key + station coords earlier).
+V4 burned AIS001, awaiting physical replug; when it lands: flip ais.env
+source → tcp://192.168.6.90:1234, discone freed for acars/p25 rotation.
+
 ## 2026-07-04 PM — AIS live on the discone (r2-mode 'ais'); V4 staged as AIS001
 
 **AIS-catcher v0.70** built on scanner-compute (source, install-if-absent in the

@@ -141,6 +141,7 @@ locals {
     whisper_token           = var.whisper_token
     rtltcp_bridge_py        = file("${path.module}/rtltcp_bridge.py")
     monitor_stream_py       = file("${path.module}/monitor_stream.py")
+    acarsdec_soapy_c        = file("${path.module}/acarsdec-soapy.c")
   })
 }
 
