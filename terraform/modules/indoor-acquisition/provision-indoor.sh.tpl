@@ -92,6 +92,8 @@ chmod +x /usr/local/sbin/rtltcp-serve.sh
 
 cat > /etc/systemd/system/rtltcp@.service <<'EOF'
 [Unit]
+# Soft-retry forever if the dongle isn't enumerated yet.
+StartLimitIntervalSec=0
 Description=rtl_tcp source server for %i (indoor acquisition tier, serial-pinned)
 After=network-online.target
 Wants=network-online.target
@@ -101,8 +103,6 @@ Type=simple
 ExecStart=/usr/local/sbin/rtltcp-serve.sh %i
 Restart=always
 RestartSec=10s
-# Soft-retry forever if the dongle isn't enumerated yet.
-StartLimitIntervalSec=0
 
 [Install]
 WantedBy=multi-user.target

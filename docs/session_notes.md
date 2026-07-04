@@ -23,7 +23,12 @@ behavior sent us on a 90-min ghost hunt: probes with 5–20 reads "proved" the
 source dead while the tight-loop bridge worked — **a SoapyRemote client must
 persist through 0-reads; don't diagnose source health with short-patience
 probes** (and acarsdec MUST run LD_LIBRARY_PATH=/usr/local/lib — the
-source-built SoapySDR that matches the Pi server). AIS soak restored after
+source-built SoapySDR that matches the Pi server). Shakedown fixes: a SOURCED
+env file needs QUOTES around space-separated values (`ACARS_FREQS="…"` — the
+unquoted list executed `130.450` as a command, crash-loop), the airframes
+UDP host is `feed.airframes.io:5550` (no acars. subdomain), and
+`StartLimitIntervalSec` belongs in [Unit] not [Service]. Feeding airframes as
+**RG-KCGI-ACARS** (user ID; keep-if-absent env, so re-applies keep it). AIS soak restored after
 (mode ais; 2 vessels + community feed w/ user key + station coords earlier).
 V4 burned AIS001, awaiting physical replug; when it lands: flip ais.env
 source → tcp://192.168.6.90:1234, discone freed for acars/p25 rotation.

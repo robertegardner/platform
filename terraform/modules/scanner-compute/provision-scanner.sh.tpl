@@ -461,6 +461,7 @@ fi
 
 cat > /etc/systemd/system/ais-on-r2.service <<'E'
 [Unit]
+StartLimitIntervalSec=0
 Description=AIS decode on the discone/R2 (via rtltcp-bridge) — web UI :8100
 Requires=rtltcp-bridge.service
 After=rtltcp-bridge.service
@@ -469,7 +470,6 @@ Type=simple
 ExecStart=/opt/scanner-compute/ais-on-r2.sh
 Restart=always
 RestartSec=10s
-StartLimitIntervalSec=0
 [Install]
 WantedBy=multi-user.target
 E
@@ -514,12 +514,12 @@ else
 # ACARS_GAIN: overall dB into the R2 (distributed over LNA/MIX/VGA); -10 = AGC
 # (avoid: untested against this SoapyAirspy build). Airframes.io feeding stays
 # OFF until ACARS_STATION_ID is set (get one at airframes.io).
-ACARS_FREQS=130.025 130.450 131.125 131.550
+ACARS_FREQS="130.025 130.450 131.125 131.550"
 ACARS_GAIN=45
 ACARS_RATE_MULT=200
 ACARS_FEED_AIRFRAMES=off
 ACARS_STATION_ID=
-ACARS_AIRFRAMES_HOST=feed.acars.airframes.io
+ACARS_AIRFRAMES_HOST=feed.airframes.io
 ACARS_AIRFRAMES_PORT=5550
 E
   chmod 640 /etc/scanner-compute/acars.env
@@ -546,6 +546,7 @@ fi
 
 cat > /etc/systemd/system/acars-on-r2.service <<'E'
 [Unit]
+StartLimitIntervalSec=0
 Description=ACARS decode on the discone/R2 (acarsdec, 4-channel, coordinator-managed)
 After=network-online.target
 [Service]
@@ -553,7 +554,6 @@ Type=simple
 ExecStart=/opt/scanner-compute/acars-on-r2.sh
 Restart=always
 RestartSec=10s
-StartLimitIntervalSec=0
 [Install]
 WantedBy=multi-user.target
 E
