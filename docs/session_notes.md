@@ -4,6 +4,28 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-04 PM(3) — AIS → dedicated V4; dashboard gains AIS tile + ACARS mode
+
+**AIS moved off the discone onto the indoor RTL v4** (burned AIS001, replugged;
+"RTL-SDR Blog V4 Detected" — noble's librtlsdr IS V4-aware): `ais.service` on
+.83 is now a STANDALONE 24/7 unit reading `tcp://192.168.6.90:1234`
+(rtltcp@rtl-v4-ais on sdr-indoor) at 1536k; the coordinator's 'ais' mode +
+ais-on-r2.service are RETIRED (discone menu = noaa/p25/atc/acars). Rollback =
+env flip back to 127.0.0.1:1234 @2.5M + re-add the mode (git history).
+Gotchas: the sourced-env quoting bug bit AGAIN within the hour
+(AIS_STATION_NAME with parens — QUOTE EVERYTHING in sourced envs); rtl_tcp
+exits when its single client drops and RestartSec=10 leaves a window an
+AIS-catcher reconnect can land in — if AIS sits at 0% CPU with the socket
+ESTAB, restart rtltcp@ then ais (AIS-catcher's persist eventually recovers on
+its own too). Verify sample flow by decoder CPU (~10% of a core @1536k), NOT
+by "connected". **scanner-api (scanner repo, live-edited on .83): R2_UNITS +
+r2_set_mode know 'acars' now — RECONCILE INTO THE SCANNER REPO.**
+**Dashboard (home.rg2.io)**: new Maritime AIS tile (vessel count big-number,
+msgs/msg-per-min/max-range/level chips + aiscatcher.org feeding flag, polls
+.83:8100/api/stat.json via DASH_AIS_BASE) and the Scanner tile's mode pills
+gained ACARS (no audio mount — audio_url now guards None mounts). Deployed to
+.88 (scp + restart; app_hash re-provision will no-op).
+
 ## 2026-07-04 PM(2) — ACARS live as r2-mode 'acars'; SoapyRemote zero-read lesson
 
 **ACARS decodes on the discone**: acarsdec (airframesio fork, -Dsoapy=ON)

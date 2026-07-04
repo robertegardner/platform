@@ -43,6 +43,8 @@ WEATHER_BASE = os.environ.get("DASH_WEATHER_BASE", "http://192.168.6.87")
 ADSB_BASE = os.environ.get("DASH_ADSB_BASE", "http://192.168.6.86:8080")
 ICECAST_BASE = os.environ.get("DASH_ICECAST_BASE", "http://192.168.6.82:8000")
 COMICS_BASE = os.environ.get("DASH_COMICS_BASE", "http://192.168.6.89:8080")
+# AIS-catcher's built-in web server on scanner-compute (dedicated indoor RTL v4).
+AIS_BASE = os.environ.get("DASH_AIS_BASE", "http://192.168.6.83:8100")
 
 # Public "open" URLs (the dive-in target for each tile). TLS, via NPMplus.
 OPEN_RADIO = os.environ.get("DASH_OPEN_RADIO", "https://radio.rg2.io/dash")
@@ -58,6 +60,8 @@ OPEN_ADSB = os.environ.get("DASH_OPEN_ADSB", "https://adsb.rg2.io")
 OPEN_ICECAST = os.environ.get("DASH_OPEN_ICECAST", "https://icecast.rg2.io")
 # comics-display has no public NPM host yet — open the LAN UI directly.
 OPEN_COMICS = os.environ.get("DASH_OPEN_COMICS", COMICS_BASE.rstrip("/") + "/")
+# AIS map/UI — plain-HTTP VLAN link until an ais.rg2.io NPM host exists.
+OPEN_AIS = os.environ.get("DASH_OPEN_AIS", AIS_BASE.rstrip("/") + "/")
 # Public audio mount for the radio tile's inline player (already TLS).
 FM_AUDIO_URL = os.environ.get("DASH_FM_AUDIO_URL", "https://icecast.rg2.io/fm.mp3")
 # Public Icecast base — the radio tile plays the live mount (FM or AM) from here.
@@ -196,6 +200,9 @@ SCANNER_MODES = [
      "desc": "MOSWIN trunk · scanning", "mount": "/ems.mp3"},
     {"key": "atc", "chip": "ATC", "name": "ATC airband",
      "desc": "aviation AM · on demand", "mount": "/scanner-atc.mp3"},
+    # ACARS has no audio mount — frames go to journald + airframes.io.
+    {"key": "acars", "chip": "ACARS", "name": "ACARS datalink",
+     "desc": "130–131 MHz · 4-ch → airframes.io", "mount": None},
 ]
 
 
@@ -226,7 +233,39 @@ def poll_scanner():
               "default": m["key"] == "noaa"} for m in SCANNER_MODES]
     tile.update(state=("warn" if call else "ok"), headline=headline, detail=detail,
                 modes=modes,
-                audio_url=(ICECAST_PUBLIC + active["mount"] if active else None))
+                audio_url=(ICECAST_PUBLIC + active["mount"]
+                           if active and active.get("mount") else None))
+    return tile
+
+
+def poll_ais():
+    """Maritime AIS — AIS-catcher on scanner-compute, fed by the dedicated
+    indoor RTL v4 (sdr-indoor .90 rtl_tcp). 24/7, independent of the discone."""
+    data, err = _get_json(f"{AIS_BASE}/api/stat.json")
+    tile = {"title": "Maritime AIS", "icon": "\U0001F6A2", "open_url": OPEN_AIS}
+    if data is None:
+        tile.update(state="down", headline="Offline", detail=err or "unreachable",
+                    vessels=0)
+        return tile
+    vessels = int(data.get("vessel_count") or 0)
+    tot = data.get("total") or {}
+    lm = data.get("last_minute") or {}
+    msgs = int(tot.get("count") or 0)
+    metrics = [{"label": "msgs", "value": f"{msgs}"},
+               {"label": "msg/min", "value": f"{int(lm.get('count') or 0)}"}]
+    dist = _num(tot.get("dist"))
+    if dist:
+        metrics.append({"label": "max range", "value": f"{dist:.1f} km"})
+    lvl = _num(tot.get("level_max"))
+    if lvl is not None:
+        metrics.append({"label": "level", "value": f"{lvl:.0f} dB"})
+    if data.get("sharing"):
+        metrics.append({"label": "aiscatcher.org", "value": "feeding"})
+    headline = (f"{vessels} vessel{'s' if vessels != 1 else ''} in view"
+                if vessels else "No vessels in range")
+    tile.update(state="ok", headline=headline,
+                detail="161.975/162.025 · RTL v4 (indoor) · Mississippi River",
+                vessels=vessels, metrics=metrics)
     return tile
 
 
@@ -580,6 +619,7 @@ POLLERS = {
     "meteor": poll_meteor,
     "weather": poll_weather,
     "adsb": poll_adsb,
+    "ais": poll_ais,
     "comics": poll_comics,
     "distribution": poll_distribution,
 }
@@ -859,7 +899,7 @@ footer{text-align:center;color:var(--dim);font-size:.76rem;padding:0 0 40px}
 "use strict";
 var $=function(id){return document.getElementById(id)};
 var STATES={ok:"online",warn:"active",down:"offline",unknown:"—"};
-var ORDER=["radio","scanner","satellite","meteor","weather","adsb","comics","distribution"];
+var ORDER=["radio","scanner","satellite","meteor","weather","adsb","ais","comics","distribution"];
 
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){
   return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
@@ -891,6 +931,14 @@ function preview(key,d){
   }
   if(key==="adsb")
     return '<div class="preview"><div class="big">'+(d.count||0)+'<span class="u">aircraft tracked</span></div></div>';
+  if(key==="ais"){
+    var ap='<div class="big">'+(d.vessels||0)+'<span class="u">vessels in view</span></div>';
+    if(d.metrics&&d.metrics.length)
+      ap+='<div class="chips">'+d.metrics.map(function(m){
+        return '<span class="chip"><span class="ck">'+esc(m.label)+'</span> <b>'+
+          esc(m.value)+'</b></span>'}).join("")+'</div>';
+    return '<div class="preview">'+ap+'</div>';
+  }
   if(key==="distribution"&&d.mounts&&d.mounts.length){
     var c=d.mounts.map(function(m){
       return '<span class="chip '+(m.listeners>0?"":"idle")+'"><span class="ld"></span>'+
