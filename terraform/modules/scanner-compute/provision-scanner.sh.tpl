@@ -371,7 +371,7 @@ else
 # source fresh (forced-command key; degrades on switches), then starts the mode.
 set -uo pipefail
 MODE="$${1:-}"
-ALL="wx-on-r2.service ais-on-r2.service acars-on-r2.service monitor.service op25-watch.timer op25-ems.service rtltcp-bridge.service"
+ALL="wx-on-r2.service acars-on-r2.service monitor.service op25-watch.timer op25-ems.service rtltcp-bridge.service"
 systemctl stop $ALL 2>/dev/null || true
 sleep 2
 if timeout 12 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /root/.ssh/id_ed25519 rgardner@radio.srvr bounce 2>/dev/null; then
@@ -385,32 +385,31 @@ case "$MODE" in
   p25)  systemctl reset-failed rtltcp-bridge.service op25-ems.service 2>/dev/null || true
         systemctl start rtltcp-bridge.service op25-ems.service op25-watch.timer ;;
   atc)  systemctl reset-failed monitor.service 2>/dev/null || true; systemctl start monitor.service ;;
-  ais)  systemctl reset-failed rtltcp-bridge.service ais-on-r2.service 2>/dev/null || true
-        systemctl start rtltcp-bridge.service ais-on-r2.service ;;
   acars) systemctl reset-failed acars-on-r2.service 2>/dev/null || true
         systemctl start acars-on-r2.service ;;
-  *)    echo "usage: r2-mode.sh {noaa|p25|atc|ais|acars}" >&2; exit 2 ;;
+  *)    echo "usage: r2-mode.sh {noaa|p25|atc|acars}" >&2; exit 2 ;;
 esac
 echo "r2-mode -> $MODE"
 E
   chmod +x /opt/scanner-compute/r2-mode.sh
 fi
 cat > /etc/sudoers.d/scanner-r2mode <<'E'
-scanner ALL=(root) NOPASSWD: /opt/scanner-compute/r2-mode.sh noaa, /opt/scanner-compute/r2-mode.sh p25, /opt/scanner-compute/r2-mode.sh atc, /opt/scanner-compute/r2-mode.sh ais, /opt/scanner-compute/r2-mode.sh acars
+scanner ALL=(root) NOPASSWD: /opt/scanner-compute/r2-mode.sh noaa, /opt/scanner-compute/r2-mode.sh p25, /opt/scanner-compute/r2-mode.sh atc, /opt/scanner-compute/r2-mode.sh acars
 E
 chmod 0440 /etc/sudoers.d/scanner-r2mode
 visudo -cf /etc/sudoers.d/scanner-r2mode >/dev/null || { echo "FATAL: bad scanner-r2mode sudoers"; rm -f /etc/sudoers.d/scanner-r2mode; exit 1; }
 systemctl daemon-reload
 
-echo "==> AIS (AIS-catcher, discone/R2 test rig via rtltcp-bridge)"
-# AIS 161.975/162.025 decode. Source is env-selected: the local rtltcp-bridge
-# (discone/R2, coordinator mode 'ais') today; flips to the indoor RTL v4
-# (tcp://192.168.6.90:1234, registry rtl-v4-ais) by editing ais.env — at which
-# point the discone returns to the scanner rotation and ais leaves r2-mode's
-# menu. Web UI/map on :8100. Community feed (aiscatcher.org) is ON by policy
-# (user 2026-07-04) and env-tunable; NOTE AIS-catcher DEFAULTS it on — pass
-# -X explicitly so the env stays authoritative. Not boot-enabled: the R2
-# coordinator starts it (mode-managed, like wx-on-r2/op25).
+echo "==> AIS (AIS-catcher, STANDALONE 24/7 on the dedicated indoor RTL v4)"
+# AIS 161.975/162.025 decode off the sdr-indoor LXC's serial-pinned rtl_tcp
+# (registry rtl-v4-ais, tcp://192.168.6.90:1234) — independent of the discone
+# coordinator since 2026-07-04 (the old ais-on-r2 mode is retired; rollback =
+# point ais.env back at the local rtltcp-bridge @2.5M and re-add the mode).
+# Web UI/map on :8100. Community feed (aiscatcher.org) is ON by policy (user
+# 2026-07-04) and env-tunable — AIS-catcher DEFAULTS it on, so -X is passed
+# explicitly to keep the env authoritative. The live env carries the user's
+# sharing key + station coords (keep-if-absent protects them). QUOTE every
+# value in this SOURCED env — an unquoted space/paren executes as a command.
 if ! command -v AIS-catcher >/dev/null 2>&1; then
   echo "    building AIS-catcher (source, install-if-absent)"
   apt-get install -y -qq git make g++ cmake pkg-config libssl-dev zlib1g-dev \
@@ -429,14 +428,14 @@ if [ -f /etc/scanner-compute/ais.env ]; then
   echo "    ais.env exists - keeping it"
 else
   cat > /etc/scanner-compute/ais.env <<'E'
-# AIS decode settings. Source defaults to the local rtltcp-bridge (discone/R2
-# test rig); flip HOST/PORT to 192.168.6.90:1234 for the indoor RTL v4 (and
-# adjust RATE to the registry sample_rate_default). Station lat/lon center the
-# web-UI map (optional). AIS_COMMUNITY_SHARE: on / off / <aiscatcher.org key>.
-AIS_SOURCE_HOST=127.0.0.1
+# AIS decode settings (SOURCED by bash — quote anything with spaces/parens).
+# Source = the indoor RTL v4's rtl_tcp on sdr-indoor. Station lat/lon center
+# the web-UI map. AIS_COMMUNITY_SHARE: on / off / <aiscatcher.org key>.
+AIS_SOURCE_HOST=192.168.6.90
 AIS_SOURCE_PORT=1234
-AIS_SOURCE_RATE=2500000
+AIS_SOURCE_RATE=1536000
 AIS_WEB_PORT=8100
+AIS_STATION_NAME="Cape Girardeau (RTL v4 indoor)"
 AIS_LAT=
 AIS_LON=
 AIS_COMMUNITY_SHARE=on
@@ -444,36 +443,39 @@ E
   chmod 640 /etc/scanner-compute/ais.env
 fi
 
-if [ -f /opt/scanner-compute/ais-on-r2.sh ]; then
-  echo "    ais-on-r2.sh exists - keeping it"
+if [ -f /opt/scanner-compute/ais.sh ]; then
+  echo "    ais.sh exists - keeping it"
 else
-  cat > /opt/scanner-compute/ais-on-r2.sh <<'E'
+  cat > /opt/scanner-compute/ais.sh <<'E'
 #!/usr/bin/env bash
 set -euo pipefail
 . /etc/scanner-compute/ais.env
 exec AIS-catcher -t "$AIS_SOURCE_HOST" "$AIS_SOURCE_PORT" -s "$AIS_SOURCE_RATE" \
   -X "$${AIS_COMMUNITY_SHARE:-off}" -N "$AIS_WEB_PORT" \
   $${AIS_LAT:+LAT $AIS_LAT} $${AIS_LON:+LON $AIS_LON} \
-  STATION "Cape Girardeau (discone/R2)"
+  STATION "$${AIS_STATION_NAME:-Cape Girardeau}"
 E
-  chmod +x /opt/scanner-compute/ais-on-r2.sh
+  chmod +x /opt/scanner-compute/ais.sh
 fi
 
-cat > /etc/systemd/system/ais-on-r2.service <<'E'
+cat > /etc/systemd/system/ais.service <<'E'
 [Unit]
 StartLimitIntervalSec=0
-Description=AIS decode on the discone/R2 (via rtltcp-bridge) — web UI :8100
-Requires=rtltcp-bridge.service
-After=rtltcp-bridge.service
+Description=AIS decode (dedicated indoor RTL v4 via sdr-indoor rtl_tcp) — web UI :8100
+After=network-online.target
+Wants=network-online.target
 [Service]
 Type=simple
-ExecStart=/opt/scanner-compute/ais-on-r2.sh
+ExecStart=/opt/scanner-compute/ais.sh
 Restart=always
 RestartSec=10s
 [Install]
 WantedBy=multi-user.target
 E
 systemctl daemon-reload
+systemctl enable ais.service >/dev/null 2>&1
+systemctl restart ais.service || true
+echo "    ais.service enabled+restarted (24/7, source tcp://192.168.6.90:1234)"
 
 echo "==> ACARS (acarsdec, discone/R2 direct SoapyRemote, coordinator mode 'acars')"
 # acarsdec (airframesio fork) decodes the 4 US ACARS channels in one 2.5 Msps
