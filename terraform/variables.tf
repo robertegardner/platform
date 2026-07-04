@@ -233,3 +233,15 @@ variable "comics_display_ip" {
   type        = string
   default     = "192.168.6.89"
 }
+
+variable "indoor_acquisition_ip" {
+  description = "Static IP of the indoor-acquisition LXC (vmid_base+8, on beelink-proxmox)"
+  type        = string
+  default     = "192.168.6.90"
+}
+
+variable "pm_node_beelink" {
+  description = "Proxmox node hosting the indoor-acquisition LXC (the dongles are in its USB ports)"
+  type        = string
+  default     = "beelink-proxmox"
+}

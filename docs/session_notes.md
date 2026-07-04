@@ -4,6 +4,30 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-04 — indoor-acquisition LXC (908/.90 on beelink) + NWR test chain live
+
+New acquisition node for indoor USB dongles: **`sdr-indoor` LXC 908/192.168.6.90
+on beelink-proxmox** (`modules/indoor-acquisition`) — the ONE sanctioned
+PRIVILEGED container (USB passthrough; user decision). First tenant: the
+Nooelec NESDR SMArt v5 (**EEPROM burned → serial NWR001**) on the new 162.5 MHz
+quarter-wave whip, auditioning for a dedicated NOAA-Weather-Radio role after
+its 07-01 death in the hot pool-side box (verdict so far: healthy indoors —
+0 ppm loss @ 2.4 Msps; heat suspected, not silicon). RTL v4 (AIS) on deck.
+Build gotchas, all encoded in the module/registry: the deploy token CANNOT
+create privileged CTs (Sys.Modify) → created via `pct` on the node +
+`terraform import`; USB needs 2 raw lxc conf lines the API can't set (module
+header); LXC templates are node-local (ubuntu-24.04 downloaded to beelink);
+beelink's kernel DVB driver grabbed the dongle → blacklisted host-side; RTL
+EEPROM serial only re-reads on a VBUS cycle and beelink has NO switchable
+ports → physical replug required after a burn. **Test chain live in parallel
+with production:** `wx-test-stream` on .84 (noaa_stream.py now env-tunable
+WX_HW_RATE/WX_DECIM1 — RTL runs 960k/20; 384k is HF+-only) → `/wx-test.mp3`,
+plus `wx-alert-test` (:8091, log-only, NO webhook) decoding it. KXI93 =
+**21 dB SNR** on the whip (an unseated SMA reads ~2 dB + a phantom 162.475
+birdie — sanity-check antennas via a broadcast-FM scan). Waiting on a SAME
+header (weekly test Wed) to verify decode, then cutover = repoint wx.env.
+Production /wx.mp3 + HA untouched.
+
 ## 2026-07-03 PM — GOES outage post-mortem; goes.srvr powered down for cooling replan
 
 GOES dark since 07:16 CDT: the GOES XTR (47360874) wedged and satdump hung

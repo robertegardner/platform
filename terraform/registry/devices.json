@@ -109,6 +109,26 @@
       "bias_tee": false,
       "usb_controller": "goes"
     },
+    "nooelec-nwr": {
+      "_comment": "Nooelec NESDR SMArt v5 (RTL2838/R820T, EEPROM serial BURNED to NWR001 2026-07-04, ex-22012952) AUDITIONING indoors on beelink-proxmox's USB, inside the sdr-indoor LXC (908/.90, modules/indoor-acquisition) — its 2026-07-01 death on goes.srvr was USB-level in the hot outdoor box, so a cool indoor port is the health verdict: flaky here = bad dongle (the RTL v4 inherits this role), stable = heat was the killer. Audition so far: clean (0 ppm loss @ 2.4 Msps). NOTE the RTL only re-reads its EEPROM serial on a VBUS power cycle — beelink's ports can't switch power (no PPPS, port/disable doesn't cut VBUS), so a serial change needs a PHYSICAL replug. Antenna = the NEW 162.5 MHz quarter-wave whip (KXI93 21 dB SNR once the SMA was seated — an open SMA reads ~2 dB with a phantom birdie at 162.475; sanity-check antenna presence via broadcast-FM scan). Consumer = radio-compute wx-test-stream, then wx-stream at cutover (noaa_stream.py NBFM 162.550 KXI93 -> /wx.mp3), selecting by remote:driver=rtlsdr + remote:serial. sample_rate note: RTL2832 has NO valid rates in 300k-900k — the chain runs WX_HW_RATE=960000/WX_DECIM1=20 (the HF+ 384k does NOT port over).",
+      "present": true,
+      "host": "sdr-indoor",
+      "soapy_args": "driver=rtlsdr",
+      "serial": "NWR001",
+      "antenna": "single",
+      "feed": "162.5 MHz quarter-wave whip (indoor)",
+      "filter": "none",
+      "role": "nwr",
+      "domain": "nwr",
+      "transport": "soapy-remote",
+      "wire_format": "CU8",
+      "endpoint": "tcp://192.168.6.90:55006",
+      "port": 55006,
+      "freq_hz": 162550000,
+      "sample_rate_default": 1024000,
+      "bias_tee": false,
+      "usb_controller": "beelink"
+    },
     "goes": {
       "_comment": "GOES-19 HRIT/EMWIN geostationary downlink on goes.srvr (a dedicated Pi 5): Nooelec SmArTee RTL-SDR + Sawbird GOES LNA + dish. UNLIKE every other device, GOES is geostationary/continuous, so SatDump runs `live goes_hrit` ON THE PI (decode does NOT move to the rack). The Pi's goes.service command (gain/freq/samplerate) is hand-tuned and KEPT-IF-ABSENT by the pi-goes provisioner — do not auto-rewrite it from this registry (these values are documentary defaults used only on a fresh install). The rack LXC goes-archive (903/.85) rsync-PULLS goes_output and serves the gallery + goes.rg2.io API + the weather2 headline image. domain:goes keeps it out of the radio-compute device loops.",
       "present": true,

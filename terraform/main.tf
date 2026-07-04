@@ -29,6 +29,10 @@ locals {
   # thin serial-over-TCP bridge; the rack weather-compute LXC runs weewx + the
   # web + uploads. Own domain, out of the SDR loops.
   weather_devices = { for id, d in local.present_devices : id => d if d.domain == "weather" }
+  # Indoor acquisition: dongles physically in beelink-proxmox's USB ports,
+  # served by the sdr-indoor LXC. Selected by HOST (not domain) — the NWR and
+  # on-deck AIS dongles belong to different consumer domains but share the box.
+  indoor_devices = { for id, d in local.present_devices : id => d if lookup(d, "host", "") == "sdr-indoor" }
 }
 
 # Tier 1 — Acquisition (Pi, bare metal). NO container resource.
@@ -272,6 +276,29 @@ module "comics_display" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+}
+
+# Tier 1 (extra) — indoor-acquisition: privileged LXC on beelink-proxmox
+# hosting indoor USB dongles (NWR whip; AIS on deck) and serving raw samples
+# over SoapyRemote — the acquisition/compute split, indoors. The one sanctioned
+# privileged container (USB passthrough; user decision 2026-07-03). NOTE: the
+# LXC template must exist on beelink's local storage (templates are node-local),
+# and USB needs two raw lxc conf lines on the node post-create (module header).
+module "indoor_acquisition" {
+  source = "./modules/indoor-acquisition"
+
+  vmid                 = var.vmid_base + 8
+  ip                   = var.indoor_acquisition_ip
+  prefix               = var.prefix
+  gw                   = var.gw_server
+  vlan_id              = var.vlan_server
+  node                 = var.pm_node_beelink
+  storage              = var.lxc_storage
+  template             = var.lxc_template
+  bridge               = var.pve_bridge
+  ssh_public_key       = var.ssh_public_key
+  ssh_private_key_path = var.ssh_private_key_path
+  devices              = local.indoor_devices
 }
 
 # Tier 1 (extra) — pi-weather: the LOCAL Davis collector on the Pi Zero (weather2).

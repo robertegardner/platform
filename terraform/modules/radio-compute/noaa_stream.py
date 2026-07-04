@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""noaa_stream.py — NOAA Weather Radio (NBFM) on the remote Airspy HF+.
+"""noaa_stream.py — NOAA Weather Radio (NBFM) on a remote SoapySDR source.
 
-Reads IQ from the HF+ via SoapySDR directly, forcing remote:prot=tcp as a STREAM
-arg (the wbfm_stream.py pattern — rx_fm mangles SoapyRemote's MTU-sized partial
-reads). Demods narrowband FM and emits s16le mono @ 16 kHz on stdout, for
+Reads IQ via SoapySDR directly, forcing remote:prot=tcp as a STREAM arg (the
+wbfm_stream.py pattern — rx_fm mangles SoapyRemote's MTU-sized partial reads).
+Demods narrowband FM and emits s16le mono @ 16 kHz on stdout, for
 ffmpeg -> rack Icecast /wx.mp3.
 
-The HF+ is tuned OFFSET below the channel so the wanted carrier sits off the
+The tuner sits OFFSET below the channel so the wanted carrier sits off the
 zero-IF DC spike; a phase-continuous digital NCO recenters it. Two-stage
 decimate (channel-select -> discriminate -> audio band-limit), with overlap-save
 FIR history + carried discriminator/NCO phase across reads for clean audio.
 numpy-only (matches wbfm_stream.py / am_stream.py).
+
+The hardware rate is env-tunable because valid rates are device-specific:
+the Airspy HF+ does 384k natively (the default), but the RTL2832 has NO legal
+rates in 300k-900k — the indoor NWR dongle runs WX_HW_RATE=960000 with
+WX_DECIM1=20 (both must divide to the fixed 48k IF).
 """
 import os
 import signal
@@ -20,11 +25,19 @@ import numpy as np
 import SoapySDR
 from SoapySDR import SOAPY_SDR_CS16, SOAPY_SDR_RX
 
-HW_RATE = 384000
-DECIM1 = 8                       # 384k -> 48k (channel + discriminator rate)
-IF_RATE = HW_RATE // DECIM1      # 48000
+HW_RATE = int(os.environ.get("WX_HW_RATE", "384000"))
+DECIM1 = int(os.environ.get("WX_DECIM1", "8"))   # -> 48k (channel + discriminator rate)
+IF_RATE = HW_RATE // DECIM1      # must land on 48000
 DECIM2 = 3                       # 48k -> 16k audio
 AUDIO_RATE = IF_RATE // DECIM2   # 16000
+if HW_RATE != DECIM1 * 48000:
+    sys.stderr.write(
+        f"noaa_stream: FATAL WX_HW_RATE={HW_RATE} / WX_DECIM1={DECIM1} "
+        f"must give a 48000 IF (got {HW_RATE/DECIM1:.1f})\n")
+    sys.exit(1)
+# Channel FIR taps scale with the hardware rate so the transition band (in Hz)
+# — and therefore adjacent-channel rejection — stays what the 384k design had.
+CHAN_TAPS = int(round(199 * HW_RATE / 384000)) | 1
 CHAN_CUTOFF = 8000.0             # NBFM channel half-bw (~±5 kHz dev + skirt)
 AUDIO_CUTOFF = 3500.0            # voice band-limit
 DEEMPH_US = 75.0                 # de-emphasis time constant
@@ -87,7 +100,7 @@ def main():
         f"rate={dev.getSampleRate(SOAPY_SDR_RX,0):.0f} -> audio {AUDIO_RATE}\n")
     sys.stderr.flush()
 
-    chan_fir = DecimFIR(lowpass(199, CHAN_CUTOFF, HW_RATE, np.complex64), DECIM1, np.complex64)
+    chan_fir = DecimFIR(lowpass(CHAN_TAPS, CHAN_CUTOFF, HW_RATE, np.complex64), DECIM1, np.complex64)
     audio_fir = DecimFIR(lowpass(127, AUDIO_CUTOFF, IF_RATE, np.float32), DECIM2, np.float32)
     deemph_a = np.float32(np.exp(-1.0 / (AUDIO_RATE * DEEMPH_US * 1e-6)))
 
