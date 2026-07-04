@@ -4,6 +4,27 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-04 PM(5) — VDL2 mode live: dumpvdl2 + a 2.5M→2.1M resampling feeder
+
+**r2-mode `vdl2`** on the discone: dumpvdl2 2.6.0 (+libacars 2.2.1, source
+builds guarded in the provisioner) decoding all 4 US VDL2 channels
+(136.975/136.650/136.800/136.925, center 136.8125) → JSON UDP to the ACARS
+Hub :5555 (`ENABLE_VDLM=external`, relayed to airframes as RG-KCGI-VDL2).
+The hard part: **dumpvdl2 requires a sample rate that's an integer multiple
+of 105 kHz** (--oversample 20 = 2.1M) and the R2 only does 2.5/10M — NEW
+`vdl2_feed.py` (vendored, modules/scanner-compute) reads the remote R2 at
+2.5M (forced-TCP, zero-read-tolerant) and polyphase-resamples x21/25 via
+scipy upfirdn with carried history — validated BIT-EXACT vs a one-shot
+resample before deploy (tone lands at exactly the right offset, unity gain).
+Result: **171 VDL-M2 msgs in the first ~10 min (~10x classic ACARS)** — vdl2
+is the discone's most productive datalink mode. Gotchas: dumpvdl2's help says
+sample format `S16LE` but the parser demands `S16_LE`; an EMPTY
+--station-id swallows the next argv (now `$${VAR:+...}`-guarded). Dashboard
+scanner tile has the VDL2 pill; scanner-api live-patched again (R2_UNITS +
+set_mode — scanner repo reconciliation now covers acars+vdl2). Discone menu:
+noaa/p25/atc/acars/vdl2 — vdl2 left RUNNING as the resting mode (richest
+traffic); flip with `r2-mode.sh <mode>`.
+
 ## 2026-07-04 PM(4) — ACARS Hub live (acars.rg2.io) + ais.rg2.io; pushed
 
 **Local ACARS display = ACARS Hub** (`ghcr.io/sdr-enthusiasts/docker-acarshub`),

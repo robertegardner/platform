@@ -80,10 +80,11 @@ services:
     ports:
       - 8342:80        # web UI (NPM: acars.rg2.io)
       - 5550:5550/udp  # ACARS JSON in — acarsdec on scanner-compute (.83)
+      - 5555:5555/udp  # VDL2 JSON in — dumpvdl2 on scanner-compute (.83)
     environment:
       - TZ=America/Chicago
       - ENABLE_ACARS=external    # decoder is acarsdec on .83, not in-container
-      - ENABLE_VDLM=false        # flip to external when a dumpvdl2 mode exists
+      - ENABLE_VDLM=external     # decoder is dumpvdl2 on .83 (r2-mode vdl2)
       - ENABLE_ADSB=true
       - ADSB_URL=http://ultrafeeder/data/aircraft.json
       - FEED=true                # relay upstream to airframes.io (station id

@@ -199,9 +199,12 @@ SCANNER_MODES = [
      "desc": "MOSWIN trunk · scanning", "mount": "/ems.mp3"},
     {"key": "atc", "chip": "ATC", "name": "ATC airband",
      "desc": "aviation AM · on demand", "mount": "/scanner-atc.mp3"},
-    # ACARS has no audio mount — frames go to journald + airframes.io.
+    # Datalink modes have no audio mount — frames go to the ACARS Hub
+    # (acars.rg2.io) which relays upstream to airframes.io.
     {"key": "acars", "chip": "ACARS", "name": "ACARS datalink",
      "desc": "130–131 MHz · hub acars.rg2.io + airframes.io", "mount": None},
+    {"key": "vdl2", "chip": "VDL2", "name": "VDL Mode 2 datalink",
+     "desc": "136.6–137.0 MHz · hub acars.rg2.io + airframes.io", "mount": None},
 ]
 
 

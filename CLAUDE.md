@@ -488,5 +488,12 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   acarsdec = airframesio fork built from the platform-patched
   `acarsdec-soapy.c` (vendored in modules/scanner-compute: forced TCP stream
   arg + retry on SoapyRemote's instant zero-reads — upstream dies on the first
-  one). Discone coordinator menu = noaa/p25/atc/**acars** (AIS left the
-  rotation for its dedicated dongle 2026-07-04). NPM host 64 / cert 79.)
+  one). ALSO ingests **VDL Mode 2** (UDP :5555, `ENABLE_VDLM=external`) from
+  .83's `vdl2-on-r2` — r2-mode **`vdl2`**: `vdl2_feed.py` polyphase-resamples
+  the R2's 2.5M → 2.1M (dumpvdl2 REQUIRES a multiple of 105 kHz; bit-exact
+  scipy upfirdn streaming, vendored in modules/scanner-compute) piped to
+  `dumpvdl2 --iq-file - --sample-format S16_LE` (NB: help says S16LE, parser
+  wants the underscore), 4 US channels around center 136.8125, station
+  RG-KCGI-VDL2. VDL2 traffic ≈ 10x classic ACARS here. Discone coordinator
+  menu = noaa/p25/atc/**acars**/**vdl2** (AIS left the rotation for its
+  dedicated dongle 2026-07-04). NPM host 64 / cert 79.)

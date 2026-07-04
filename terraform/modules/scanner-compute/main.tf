@@ -142,6 +142,7 @@ locals {
     rtltcp_bridge_py        = file("${path.module}/rtltcp_bridge.py")
     monitor_stream_py       = file("${path.module}/monitor_stream.py")
     acarsdec_soapy_c        = file("${path.module}/acarsdec-soapy.c")
+    vdl2_feed_py            = file("${path.module}/vdl2_feed.py")
   })
 }
 

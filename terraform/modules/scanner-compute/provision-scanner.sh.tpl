@@ -371,7 +371,7 @@ else
 # source fresh (forced-command key; degrades on switches), then starts the mode.
 set -uo pipefail
 MODE="$${1:-}"
-ALL="wx-on-r2.service acars-on-r2.service monitor.service op25-watch.timer op25-ems.service rtltcp-bridge.service"
+ALL="wx-on-r2.service acars-on-r2.service vdl2-on-r2.service monitor.service op25-watch.timer op25-ems.service rtltcp-bridge.service"
 systemctl stop $ALL 2>/dev/null || true
 sleep 2
 if timeout 12 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /root/.ssh/id_ed25519 rgardner@radio.srvr bounce 2>/dev/null; then
@@ -387,14 +387,16 @@ case "$MODE" in
   atc)  systemctl reset-failed monitor.service 2>/dev/null || true; systemctl start monitor.service ;;
   acars) systemctl reset-failed acars-on-r2.service 2>/dev/null || true
         systemctl start acars-on-r2.service ;;
-  *)    echo "usage: r2-mode.sh {noaa|p25|atc|acars}" >&2; exit 2 ;;
+  vdl2) systemctl reset-failed vdl2-on-r2.service 2>/dev/null || true
+        systemctl start vdl2-on-r2.service ;;
+  *)    echo "usage: r2-mode.sh {noaa|p25|atc|acars|vdl2}" >&2; exit 2 ;;
 esac
 echo "r2-mode -> $MODE"
 E
   chmod +x /opt/scanner-compute/r2-mode.sh
 fi
 cat > /etc/sudoers.d/scanner-r2mode <<'E'
-scanner ALL=(root) NOPASSWD: /opt/scanner-compute/r2-mode.sh noaa, /opt/scanner-compute/r2-mode.sh p25, /opt/scanner-compute/r2-mode.sh atc, /opt/scanner-compute/r2-mode.sh acars
+scanner ALL=(root) NOPASSWD: /opt/scanner-compute/r2-mode.sh noaa, /opt/scanner-compute/r2-mode.sh p25, /opt/scanner-compute/r2-mode.sh atc, /opt/scanner-compute/r2-mode.sh acars, /opt/scanner-compute/r2-mode.sh vdl2
 E
 chmod 0440 /etc/sudoers.d/scanner-r2mode
 visudo -cf /etc/sudoers.d/scanner-r2mode >/dev/null || { echo "FATAL: bad scanner-r2mode sudoers"; rm -f /etc/sudoers.d/scanner-r2mode; exit 1; }
@@ -554,6 +556,83 @@ After=network-online.target
 [Service]
 Type=simple
 ExecStart=/opt/scanner-compute/acars-on-r2.sh
+Restart=always
+RestartSec=10s
+[Install]
+WantedBy=multi-user.target
+E
+systemctl daemon-reload
+
+echo "==> VDL Mode 2 (dumpvdl2 + resampling feeder, coordinator mode 'vdl2')"
+# dumpvdl2 needs an integer multiple of 105 kHz (--oversample 20 = 2.1 Msps);
+# the Airspy R2 only does 2.5/10 Msps — no legal overlap. vdl2_feed.py reads
+# the remote R2 at 2.5M (forced-TCP SoapyRemote) and polyphase-resamples
+# x21/25 to 2.1M CS16 on stdout for `dumpvdl2 --iq-file -` (bit-exact vs a
+# one-shot resample; scipy upfirdn with carried history). JSON goes to the
+# ACARS Hub's VDLM port (.86:5555, ENABLE_VDLM=external), which relays
+# upstream to airframes.io. NB the format string is S16_LE — dumpvdl2's help
+# says S16LE but its parser wants the underscore.
+if ! command -v dumpvdl2 >/dev/null 2>&1; then
+  echo "    building libacars + dumpvdl2 (source, install-if-absent)"
+  apt-get install -y -qq libglib2.0-dev libsqlite3-dev zlib1g-dev python3-scipy >/dev/null
+  [ -d /opt/libacars ] || git clone --depth 1 https://github.com/szpajder/libacars.git /opt/libacars >/dev/null
+  cmake -S /opt/libacars -B /opt/libacars/build -DCMAKE_BUILD_TYPE=Release >/dev/null
+  make -C /opt/libacars/build -j"$(nproc)" >/dev/null && make -C /opt/libacars/build install >/dev/null && ldconfig
+  [ -d /opt/dumpvdl2 ] || git clone --depth 1 https://github.com/szpajder/dumpvdl2.git /opt/dumpvdl2 >/dev/null
+  cmake -S /opt/dumpvdl2 -B /opt/dumpvdl2/build -DCMAKE_BUILD_TYPE=Release >/dev/null
+  make -C /opt/dumpvdl2/build -j"$(nproc)" >/dev/null && make -C /opt/dumpvdl2/build install >/dev/null
+  command -v dumpvdl2 >/dev/null || { echo "FATAL: dumpvdl2 build failed"; exit 1; }
+else
+  echo "    dumpvdl2 present - keeping it"
+  python3 -c 'import scipy' 2>/dev/null || apt-get install -y -qq python3-scipy >/dev/null
+fi
+
+# Provisioner-owned feeder code (always rewritten, like rtltcp_bridge.py).
+cat > /opt/scanner-compute/vdl2_feed.py <<'PYEOF'
+${vdl2_feed_py}
+PYEOF
+
+if [ -f /etc/scanner-compute/vdl2.env ]; then
+  echo "    vdl2.env exists - keeping it"
+else
+  cat > /etc/scanner-compute/vdl2.env <<'E'
+# VDL Mode 2 decode settings (SOURCED by bash — quote multi-word values).
+# All four US channels fit one 2.1 Msps window around VDL2_CENTER.
+VDL2_CENTER=136812500
+VDL2_FREQS="136975000 136650000 136800000 136925000"
+VDL2_GAINS=LNA:14,MIX:13,VGA:13
+VDL2_STATION_ID=
+VDL2_JSON_HOST=192.168.6.86
+VDL2_JSON_PORT=5555
+E
+  chmod 640 /etc/scanner-compute/vdl2.env
+fi
+
+if [ -f /opt/scanner-compute/vdl2-on-r2.sh ]; then
+  echo "    vdl2-on-r2.sh exists - keeping it"
+else
+  cat > /opt/scanner-compute/vdl2-on-r2.sh <<'E'
+#!/usr/bin/env bash
+set -euo pipefail
+. /etc/scanner-compute/vdl2.env
+export VDL2_CENTER VDL2_GAINS
+exec bash -c "LD_LIBRARY_PATH=/usr/local/lib python3 /opt/scanner-compute/vdl2_feed.py | \
+  dumpvdl2 --iq-file - --sample-format S16_LE --oversample 20 \
+    --centerfreq $${VDL2_CENTER} $${VDL2_STATION_ID:+--station-id $${VDL2_STATION_ID}} \
+    --output decoded:json:udp:address=$${VDL2_JSON_HOST},port=$${VDL2_JSON_PORT} \
+    $${VDL2_FREQS}"
+E
+  chmod +x /opt/scanner-compute/vdl2-on-r2.sh
+fi
+
+cat > /etc/systemd/system/vdl2-on-r2.service <<'E'
+[Unit]
+StartLimitIntervalSec=0
+Description=VDL Mode 2 decode on the discone/R2 (dumpvdl2 via 2.1M resampling feed)
+After=network-online.target
+[Service]
+Type=simple
+ExecStart=/opt/scanner-compute/vdl2-on-r2.sh
 Restart=always
 RestartSec=10s
 [Install]
