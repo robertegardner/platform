@@ -139,6 +139,13 @@ function goesOverlay(frame) {
   if (goesOverlays.has(key)) return goesOverlays.get(key);
   const ov = L.imageOverlay(frame.url, goesData.bounds,
     { pane: "goes", opacity: 0, interactive: false });
+  // A cold warp can 404/stall for a few seconds right after the gallery
+  // rebuilds its cache (e.g. a deploy) — retry a few times instead of
+  // leaving the layer silently blank.
+  let retries = 0;
+  ov.on("error", () => {
+    if (retries++ < 3) setTimeout(() => { if (map.hasLayer(ov)) ov.setUrl(frame.url); }, 5000);
+  });
   goesOverlays.set(key, ov);
   return ov;
 }
