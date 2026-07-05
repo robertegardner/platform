@@ -38,6 +38,10 @@ import wxsat_notify  # noqa: E402
 log = logging.getLogger("wxsat.sched.rack")
 
 WXSAT_DIR     = predict.WXSAT_DIR
+# Failed decodes are silent EXCEPT a pass at/above this elevation — those
+# "should" have decoded here, so a failure is a real "something's wrong" signal
+# worth surfacing (sub-threshold passes reliably NOSYNC and were pure noise).
+FAIL_ALERT_MIN_ELEV = float(os.environ.get("WXSAT_ALERT_FAIL_MIN_ELEV", "30"))
 CAPTURES_PATH = WXSAT_DIR / "captures.json"
 STATUS_PATH   = Path("/run/sdr-streams/wxsat_status.json")
 TIMESYNC_MARKER = Path("/run/systemd/timesync/synchronized")
@@ -106,15 +110,29 @@ def record_outcome(p, outcome, reason=None, image=None, thumb=None, outdir=None,
     _save_index(caps)
     log.info("recorded %s for %s (AOS %s, max %.0f deg)%s", outcome, p["satellite"],
              p["aos_iso"], p.get("max_elev") or 0, f" — {reason}" if reason else "")
-    # Decode-complete push for REAL outcomes (skip dry-run "would_capture").
-    if outcome != "would_capture":
+    # Push successful decodes (image attached). Failed decodes are SILENT unless
+    # the pass was >= FAIL_ALERT_MIN_ELEV — those "should" have worked, so a
+    # failure is a real alert; low passes reliably NOSYNC and were pure noise.
+    # Dry-run ("would_capture") is always silent. The message rides in an HTTP
+    # header when attached, so keep it ASCII ("deg", "-", never "°"/"—").
+    if outcome == "image":
         wxsat_notify.notify(
             "decode",
             f"Meteor decode: {rec['satellite']}",
-            f"{outcome} — elev {round(rec.get('max_elev') or 0)}deg"
-            + (f", {image}" if image else (f" ({reason})" if reason else "")),
-            priority=("default" if outcome == "image" else "low"),
-            tags=("satellite" if outcome == "image" else "warning"),
+            f"image - elev {round(rec.get('max_elev') or 0)}deg"
+            + (f", {image}" if image else ""),
+            priority="default",
+            tags="satellite",
+            attach=str(WXSAT_DIR / image) if image else None,
+        )
+    elif outcome == "failed" and (rec.get("max_elev") or 0) >= FAIL_ALERT_MIN_ELEV:
+        wxsat_notify.notify(
+            "decode",
+            f"Meteor decode FAILED: {rec['satellite']}",
+            f"failed - elev {round(rec.get('max_elev') or 0)}deg"
+            + (f" ({reason})" if reason else ""),
+            priority="high",
+            tags="warning",
         )
     return rec
 

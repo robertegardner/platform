@@ -30,22 +30,41 @@ def _retry_delay(err, attempt):
         return BACKOFF_S[min(attempt, len(BACKOFF_S) - 1)]
 
 
-def notify(event, title, message, priority="default", tags=""):
+def notify(event, title, message, priority="default", tags="", attach=None):
     base = (os.environ.get("NTFY_URL") or "").rstrip("/")
     topic = os.environ.get("NTFY_TOPIC") or ""
     if not base or not topic:
         return False
+    # Default: the message text IS the POST body. With attach=<local file>, the
+    # file bytes become the body (ntfy shows it as an inline attachment) and the
+    # text moves to the Message header — which urllib encodes as latin-1, so
+    # sanitize non-latin-1 chars (°, — ...). An unreadable file degrades to a
+    # plain text push so we never DROP the notification over a missing image.
+    data = message.encode("utf-8")
+    extra = {}
+    if attach:
+        try:
+            with open(attach, "rb") as fh:
+                data = fh.read()
+            extra = {
+                "Filename": os.path.basename(attach),
+                "Message": message.encode("latin-1", "replace").decode("latin-1"),
+            }
+        except OSError:
+            data = message.encode("utf-8")
+            extra = {}
     for attempt in range(ATTEMPTS):
         try:
             req = urllib.request.Request(
                 f"{base}/{topic}",
-                data=message.encode("utf-8"),
+                data=data,
                 method="POST",
                 headers={
                     "Title": title,
                     "Priority": priority,
                     "Tags": tags,
                     "User-Agent": "wxsat-notify/1.0",  # non-default UA (some proxies 403 urllib)
+                    **extra,
                 },
             )
             with urllib.request.urlopen(req, timeout=8):
