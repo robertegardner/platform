@@ -99,8 +99,10 @@ function showFrame(i, force) {
   if (nxt) { const nl = radarLayer(nxt); if (!map.hasLayer(nl)) { nl.setOpacity(0); nl.addTo(map); } }
   $("scrub").value = tl.i;
   const d = new Date(cur.time * 1000);
-  $("timeLabel").innerHTML = d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+  const lbl = d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
     + (cur.kind === "nowcast" ? ' <span class="chip forecast">FORECAST</span>' : "");
+  $("timeLabel").innerHTML = lbl;
+  const st = document.getElementById("stamp"); if (st) st.innerHTML = lbl;
   if (showSat) showSatForTime(cur.time);
   persistHash();
 }

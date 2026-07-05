@@ -66,6 +66,34 @@ if [ -f "$BPY" ] && grep -q "locale\.format(" "$BPY"; then
   echo "    patched belchertown.py locale.format -> locale.format_string (py3.12)"
 fi
 
+# --- 2c) point the Belchertown radar card at the self-hosted radar -----------
+# The skin's radar_html defaults to an external NWS loop GIF; enforce our
+# self-hosted wxr.rg2.io embed (radar_html + radar_html_dark) so a re-provision
+# keeps it. Idempotent: rewrites only those two keys. weewx caches the compiled
+# template by the parent .tmpl mtime, so touch it to force a fresh render.
+SKIN=/etc/weewx/skins/Belchertown/skin.conf
+if [ -f "$SKIN" ]; then
+  python3 - "$SKIN" <<'PY'
+import sys
+p = sys.argv[1]
+IF = '<iframe style="width:650px;height:360px;border:0;border-radius:8px" src="${radar_embed_url}" loading="lazy" title="Radar"></iframe>'
+out = []
+for ln in open(p).read().split("\n"):
+    s = ln.strip()
+    if s.startswith("radar_html_dark"):
+        out.append("    radar_html_dark = '%s'" % IF)
+    elif s.startswith("radar_html ="):
+        out.append("    radar_html = '%s'" % IF)
+    else:
+        out.append(ln)
+open(p, "w").write("\n".join(out))
+PY
+  touch /etc/weewx/skins/Belchertown/pi/index.html.tmpl 2>/dev/null || true
+  echo "    radar card -> self-hosted embed (${radar_embed_url})"
+else
+  echo "    WARN: Belchertown skin.conf not found — radar card unchanged"
+fi
+
 # --- 3) NEVER run weewxd here — mask it (report-only box) ---------------------
 # weectl report run only fires reports; masking weewx.service makes it impossible
 # to accidentally start collection/uploads (which would double-publish vs the Zero).

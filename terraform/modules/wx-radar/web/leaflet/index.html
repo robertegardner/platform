@@ -42,17 +42,20 @@
     .leaflet-popup-content-wrapper { background: var(--panel-solid); color: var(--text); border: 1px solid var(--line); }
     .leaflet-popup-tip { background: var(--panel-solid); }
 
-    /* ---- embed mode (?embed): minimal chrome for the weewx radar card ---- */
+    /* ---- embed mode (?embed): just the looping radar + a small timestamp ---- */
     body.embed .topbar,
-    body.embed .toggles,
+    body.embed .controls,
     body.embed .leaflet-control-zoom { display: none; }
-    body.embed .controls { left: 8px; right: 8px; bottom: 8px; padding: .45rem .6rem; gap: .4rem; }
-    body.embed .controls .legend:last-child { display: none; }
-    body.embed .time { min-width: 6.5em; font-size: .78rem; }
+    .stamp { display: none; }
+    body.embed .stamp {
+      display: inline-flex; position: fixed; top: 8px; left: 8px; z-index: 1001;
+      padding: .22rem .55rem; font-size: .72rem; align-items: center; gap: .4rem;
+    }
   </style>
 </head>
 <body>
   <div id="map"></div>
+  <div class="stamp panel" id="stamp"></div>
 
   <div class="topbar">
     <span class="brand panel">🌧️ Radar <span class="chip" id="modeChip">radar</span></span>

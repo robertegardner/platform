@@ -88,3 +88,9 @@ variable "report_interval_min" {
   type        = number
   default     = 10
 }
+
+variable "radar_embed_url" {
+  description = "Self-hosted radar embed iframed into the Belchertown radar card (the wx-radar app on wxr.rg2.io)"
+  type        = string
+  default     = "https://wxr.rg2.io/leaflet/?embed"
+}

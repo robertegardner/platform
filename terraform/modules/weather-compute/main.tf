@@ -116,6 +116,7 @@ locals {
     db_path             = var.db_path
     litestream_version  = var.litestream_version
     report_interval_min = var.report_interval_min
+    radar_embed_url     = var.radar_embed_url
   })
 }
 
