@@ -22,6 +22,7 @@ Env (set by wxsat_capture_rack.sh): WXSAT_OUT_DIR WXSAT_AOS WXSAT_LOS WXSAT_SAT
 """
 import json
 import os
+import re
 import signal
 import time
 from datetime import datetime, timezone
@@ -139,11 +140,24 @@ def _parse_decode(log_path):
     try:
         size = log_path.stat().st_size
         with open(log_path, "r", errors="replace") as f:
-            f.seek(max(0, size - 16384))
+            # Read effectively the whole log (they stay ~50 KB): SatDump emits
+            # only a few "Progress %" lines, early, then a long tail of
+            # sync-state JSON — a small tail read misses the Progress entirely.
+            # 1 MB caps any pathological no-lock grind while covering real logs.
+            f.seek(max(0, size - 1048576))
             lines = f.read().splitlines()
     except OSError:
         return out
     for ln in lines:
+        # SatDump's offline decode emits a real "Progress NN.NN%" per chunk of
+        # the baseband file; keep the latest (inf/nan from live pipelines won't
+        # match the numeric group, so they're ignored -> stays None).
+        m = re.search(r"Progress\s+([\d.]+)%", ln)
+        if m:
+            try:
+                out["decode_pct"] = round(float(m.group(1)), 1)
+            except ValueError:
+                pass
         if '"deframer_state"' in ln:
             out["deframer"] = "SYNC" if "SYNCED" in ln else "NOSYNC"
         if '"viterbi_state"' in ln:

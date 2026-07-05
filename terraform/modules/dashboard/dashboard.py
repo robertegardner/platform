@@ -359,7 +359,12 @@ def poll_meteor():
     # The tuner distinguishes recording from the post-LOS rack decode (its
     # "tuner" field flips capturing -> decoding); label them honestly.
     if cap and status.get("tuner") == "decoding":
-        tile["headline"] = f"Decoding {cap.get('satellite', 'METEOR-M2')}"
+        # Fetch decode progress only while actually decoding (extra call is cheap
+        # and rare). decode_pct is populated by wxsat_live.py from SatDump.
+        live, _ = _get_json(f"{RADIO_BASE}/api/wxsat/live")
+        pct = live.get("decode_pct") if isinstance(live, dict) and live.get("live") else None
+        suffix = f" · {round(pct)}%" if isinstance(pct, (int, float)) else ""
+        tile["headline"] = f"Decoding {cap.get('satellite', 'METEOR-M2')}{suffix}"
     elif cap:
         tile["headline"] = f"Capturing {cap.get('satellite', 'METEOR-M2')}"
     elif nxt:
@@ -554,63 +559,6 @@ def poll_comics():
                 detail=detail,
                 image_url=("/api/proxy/comics-current.png?ts=%d" % int(time.time() // 60)
                            if cur else None))
-    return tile
-
-
-def poll_meteor():
-    """Meteor-M2 LRPT tile: next passes (upcoming) + last decode (past).
-
-    Backend is the radio app's /api/wxsat/* (the rack wxsat scheduler decodes off
-    the GOES Pi's Nooelec). Reuses RADIO_BASE — no separate base needed.
-    """
-    tile = {"title": "Meteor", "icon": "☄️", "open_url": OPEN_METEOR,
-            "upcoming": []}
-    status, err = _get_json(f"{RADIO_BASE}/api/wxsat/status")
-    if status is None:
-        tile.update(state="down", headline="Offline", detail=err or "unreachable")
-        with _LOCK:
-            _METEOR_IMG["path"] = None
-        return tile
-    passes, _ = _get_json(f"{RADIO_BASE}/api/wxsat/passes")
-    caps, _ = _get_json(f"{RADIO_BASE}/api/wxsat/captures")
-    now = time.time()
-
-    plist = passes.get("passes", []) if isinstance(passes, dict) else (passes or [])
-    for p in plist[:3]:
-        aos = p.get("aos_unix")
-        tile["upcoming"].append({
-            "sat": p.get("satellite", "METEOR-M2"),
-            "elev": round(_num(p.get("max_elev")) or 0),
-            "in_min": (max(0, round((aos - now) / 60)) if aos else None),
-        })
-
-    clist = caps.get("captures", []) if isinstance(caps, dict) else (caps or [])
-    last_img = next((c for c in clist if c.get("image") or c.get("thumb")), None)
-    if last_img:
-        rel = last_img.get("thumb") or last_img.get("image")
-        with _LOCK:
-            _METEOR_IMG["path"] = f"/api/wxsat/image/{rel}"
-        tile["image_url"] = "/api/proxy/meteor-latest.png?ts=%d" % int(last_img.get("created", 0))
-    else:
-        with _LOCK:
-            _METEOR_IMG["path"] = None
-
-    state_word = (status.get("state") or "idle").lower()
-    # capturing/decoding = actively working (green); scheduled/idle = fine (green);
-    # anything unexpected = warn.
-    tile["state"] = "ok" if state_word in ("capturing", "decoding", "scheduled", "idle") else "warn"
-    cap = status.get("capturing_pass") or {}
-    nxt = status.get("next_pass") or (plist[0] if plist else {})
-    if cap:
-        tile["headline"] = f"Capturing {cap.get('satellite', 'METEOR-M2')}"
-    elif nxt:
-        mins = tile["upcoming"][0]["in_min"] if tile["upcoming"] else None
-        when = f"in {mins}m" if mins is not None else ""
-        tile["headline"] = f"{nxt.get('satellite', 'METEOR-M2')} {round(_num(nxt.get('max_elev')) or 0)}° {when}".strip()
-    else:
-        tile["headline"] = "No passes scheduled"
-    n_img = sum(1 for c in clist if c.get("image"))
-    tile["detail"] = f"{len(tile['upcoming'])} upcoming · {n_img} decoded"
     return tile
 
 
