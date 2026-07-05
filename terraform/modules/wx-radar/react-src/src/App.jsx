@@ -4,6 +4,7 @@ import {
   loadManifest, buildTimeline, satelliteFrames, palettes,
   radarTemplate, satelliteTemplate, coverageTemplate,
   alertsUrl, alertColor, encodeState, decodeState,
+  latestPastIndex, newestPastTime, nearestIndex,
 } from "../../web/shared/librewxr-core.js";
 
 const HOME = { lat: 37.3012, lon: -89.5182, z: 7 };
@@ -45,14 +46,34 @@ export default function App() {
   const [m, setM] = useState(null);
   const [idx, setIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
+  // Live-follow: pin to the newest OBSERVED frame; each manifest refresh
+  // advances it. Scrubbing/playing disengages; the LIVE button re-engages.
+  const [live, setLive] = useState(true);
   const [s, setS] = useState({ color: INIT.color, smooth: INIT.smooth, snow: INIT.snow, arrows: INIT.arrows, sat: INIT.sat, coverage: INIT.coverage, opacity: 0.85, basemap: INIT.basemap });
   const mapRef = useRef(null);
+  const curTimeRef = useRef(null);
 
   useEffect(() => { loadManifest().then(setM).catch((e) => setM({ error: e.message })); }, []);
+  useEffect(() => {                       // auto-refresh: pull new frames
+    const t = setInterval(() => loadManifest().then((m2) =>
+      setM((old) => {
+        if (!old || old.error) return m2;
+        const a = buildTimeline(old), b = buildTimeline(m2);
+        const changed = a.length !== b.length
+          || (b.length && a.length && b[b.length - 1].time !== a[a.length - 1].time)
+          || newestPastTime(b) !== newestPastTime(a);
+        return changed ? m2 : old;
+      })).catch(() => {}), 60000);
+    return () => clearInterval(t);
+  }, []);
   const timeline = useMemo(() => (m && !m.error ? buildTimeline(m) : []), [m]);
   const satF = useMemo(() => (m && !m.error ? satelliteFrames(m) : []), [m]);
   const pals = useMemo(() => (m && !m.error ? palettes(m) : []), [m]);
-  useEffect(() => { if (timeline.length) setIdx(timeline.length - 1); }, [timeline.length]);
+  useEffect(() => {                       // timeline swapped: live → newest observed,
+    if (!timeline.length) return;         // else stay on the same moment by time
+    if (live) setIdx(latestPastIndex(timeline));
+    else if (curTimeRef.current != null) setIdx(Math.max(0, nearestIndex(timeline, curTimeRef.current)));
+  }, [timeline]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!playing || !timeline.length) return;
@@ -61,6 +82,8 @@ export default function App() {
   }, [playing, timeline.length]);
 
   const cur = timeline[idx];
+  useEffect(() => { curTimeRef.current = cur ? cur.time : null; }, [cur]);
+  const goLive = () => { setPlaying(false); setLive(true); if (timeline.length) setIdx(latestPastIndex(timeline)); };
   const set = (patch) => setS((p) => { const nx = { ...p, ...patch }; localStorage.setItem("wxr.settings", JSON.stringify(nx)); return nx; });
   const satForCur = useMemo(() => { if (!s.sat || !satF.length || !cur) return null; let b = satF[0]; for (const f of satF) if (f.time <= cur.time) b = f; return b; }, [s.sat, satF, cur]);
 
@@ -101,8 +124,9 @@ export default function App() {
 
       <div className="controls panel">
         <div className="row">
-          <button className="btn" onClick={() => setPlaying((p) => !p)}>{playing ? "❚❚" : "▶︎"}</button>
-          <input type="range" id="scrub" min={0} max={Math.max(0, timeline.length - 1)} value={idx} onChange={(e) => { setPlaying(false); setIdx(+e.target.value); }} />
+          <button className="btn" onClick={() => { setLive(false); setPlaying((p) => !p); }}>{playing ? "❚❚" : "▶︎"}</button>
+          <input type="range" id="scrub" min={0} max={Math.max(0, timeline.length - 1)} value={idx} onChange={(e) => { setPlaying(false); setLive(false); setIdx(+e.target.value); }} />
+          <button className={"btn live" + (live ? " active" : "")} onClick={goLive} title="Follow the latest radar"><span className="dot" />LIVE</button>
           <span className="time">{cur ? new Date(cur.time * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—"}{cur && cur.kind === "nowcast" ? <span className="chip forecast" style={{ marginLeft: 6 }}>FORECAST</span> : null}</span>
         </div>
         <div className="row toggles">

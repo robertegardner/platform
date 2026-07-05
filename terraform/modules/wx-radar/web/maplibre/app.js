@@ -2,6 +2,7 @@ import {
   loadManifest, buildTimeline, satelliteFrames, palettes,
   radarTemplate, satelliteTemplate, coverageTemplate,
   alertsUrl, alertColor, Timeline, encodeState, decodeState,
+  latestPastIndex, newestPastTime, nearestIndex,
 } from "/shared/librewxr-core.js";
 
 /* global maplibregl */
@@ -37,6 +38,7 @@ map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-ri
 
 let manifest, timeline = [], satFrames = [], tl, color = init.color, smooth = init.smooth, snow = init.snow;
 let arrows = init.arrows, showSat = init.sat, showCov = init.coverage, playing = false, timer = null, speed = 500;
+let live = true;   // follow the newest observed frame; scrub/step/play disengages
 const opacity = () => $("opacity").value / 100;
 
 function radarSrc(t) { return `radar-${t}`; }
@@ -82,8 +84,10 @@ function showSatFor(t) {
   let best = satFrames[0]; for (const f of satFrames) if (f.time <= t) best = f;
   satFrames.forEach((f) => { const id = ensureSat(f); map.setPaintProperty(id, "raster-opacity", f.time === best.time ? 0.7 : 0); });
 }
-function play() { playing = true; $("playBtn").textContent = "❚❚"; clearInterval(timer); timer = setInterval(() => showFrame((tl.i + 1) % timeline.length), speed); }
+function play() { dropLive(); playing = true; $("playBtn").textContent = "❚❚"; clearInterval(timer); timer = setInterval(() => showFrame((tl.i + 1) % timeline.length), speed); }
 function pause() { playing = false; $("playBtn").textContent = "▶︎"; clearInterval(timer); }
+function dropLive() { live = false; $("liveBtn").classList.remove("active"); }
+function goLive() { live = true; $("liveBtn").classList.add("active"); pause(); if (tl) showFrame(latestPastIndex(timeline)); }
 
 function fillPalettes() {
   const sel = $("palette"); sel.innerHTML = "";
@@ -155,7 +159,8 @@ function persistHash() {
 
 // ---- controls ---------------------------------------------------------------
 $("playBtn").onclick = () => (playing ? pause() : play());
-$("scrub").oninput = (e) => { pause(); showFrame(+e.target.value); };
+$("liveBtn").onclick = goLive;
+$("scrub").oninput = (e) => { pause(); dropLive(); showFrame(+e.target.value); };
 $("palette").onchange = (e) => { color = +e.target.value; updateLegend(); rebuildRadar(); persist(); };
 $("opacity").oninput = () => showFrame(tl ? tl.i : 0);
 $("basemap").onchange = (e) => setBase(e.target.value);
@@ -170,8 +175,9 @@ $("searchForm").onsubmit = async (e) => { e.preventDefault(); const q = $("searc
 document.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT") return;
   if (e.code === "Space") { e.preventDefault(); playing ? pause() : play(); }
-  if (e.code === "ArrowRight") { pause(); showFrame((tl.i + 1) % timeline.length); }
-  if (e.code === "ArrowLeft") { pause(); showFrame((tl.i - 1 + timeline.length) % timeline.length); }
+  if (e.code === "ArrowRight") { pause(); dropLive(); showFrame((tl.i + 1) % timeline.length); }
+  if (e.code === "ArrowLeft") { pause(); dropLive(); showFrame((tl.i - 1 + timeline.length) % timeline.length); }
+  if (e.code === "KeyL") goLive();
 });
 map.on("moveend", () => { refreshAlerts(); persistHash(); });
 
@@ -182,9 +188,29 @@ map.on("load", async () => {
     $("scrub").max = String(timeline.length - 1); $("frames").textContent = "· " + timeline.length + " frames";
     fillPalettes();
     [["arrBtn", arrows], ["satBtn", showSat], ["smoothBtn", !!smooth], ["snowBtn", !!snow]].forEach(([id, on]) => $(id).classList.toggle("active", on));
-    showFrame(tl.i);
+    $("liveBtn").classList.add("active");
+    showFrame(latestPastIndex(timeline));       // live radar, not the nowcast tail
     if (showCov) setCoverage(true);
     refreshAlerts();
+    setInterval(async () => {                   // auto-refresh: pull new frames
+      try {
+        const m2 = await loadManifest();
+        const t2 = buildTimeline(m2);
+        if (!t2.length) return;
+        const changed = t2.length !== timeline.length
+          || t2[t2.length - 1].time !== timeline[timeline.length - 1].time
+          || newestPastTime(t2) !== newestPastTime(timeline);
+        if (!changed) return;
+        const wasTime = tl && tl.current ? tl.current.time : null;
+        manifest = m2; timeline = t2; satFrames = satelliteFrames(m2);
+        tl = new Timeline(timeline);
+        $("scrub").max = String(timeline.length - 1);
+        $("frames").textContent = "· " + timeline.length + " frames";
+        map.getStyle().layers.filter((l) => l.id.startsWith("radar-")).forEach((l) => { map.removeLayer(l.id); map.removeSource(l.id); });
+        if (live) showFrame(latestPastIndex(timeline));
+        else showFrame(wasTime != null ? nearestIndex(timeline, wasTime) : tl.i);
+      } catch (e) { /* keep old frames */ }
+    }, 60000);
   } catch (e) {
     document.body.insertAdjacentHTML("beforeend", `<div class="panel" style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);padding:1rem;z-index:2000">Failed to load radar data: ${esc(e.message)}</div>`);
   }

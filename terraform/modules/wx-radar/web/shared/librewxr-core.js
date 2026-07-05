@@ -102,6 +102,34 @@ export class Timeline {
   }
 }
 
+// ---- live-follow helpers -----------------------------------------------------
+/** Index of the newest OBSERVED (kind "past") frame — the "live" radar. The
+ * timeline's last frames are nowcast forecasts, so `length-1` is NOT live.
+ * Falls back to the last frame when nothing is tagged past; -1 when empty. */
+export function latestPastIndex(frames) {
+  for (let i = frames.length - 1; i >= 0; i--) {
+    if (frames[i].kind === "past") return i;
+  }
+  return frames.length - 1;
+}
+
+/** Time of the newest observed frame, or null (drives "new data?" checks). */
+export function newestPastTime(frames) {
+  const i = latestPastIndex(frames);
+  return i >= 0 && frames[i].kind === "past" ? frames[i].time : null;
+}
+
+/** Index of the frame nearest `time` — preserves the user's scrub position
+ * across a manifest refresh (indices shift as old frames age out). */
+export function nearestIndex(frames, time) {
+  let best = -1, bd = Infinity;
+  frames.forEach((f, i) => {
+    const d = Math.abs(f.time - time);
+    if (d < bd) { bd = d; best = i; }
+  });
+  return best;
+}
+
 // ---- permalink state (URL hash) --------------------------------------------
 export function encodeState(s = {}) {
   const p = new URLSearchParams();

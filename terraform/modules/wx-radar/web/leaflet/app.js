@@ -2,6 +2,7 @@ import {
   loadManifest, buildTimeline, satelliteFrames, palettes,
   radarTemplate, satelliteTemplate, coverageTemplate,
   alertsUrl, alertColor, Timeline, encodeState, decodeState,
+  latestPastIndex, newestPastTime, nearestIndex,
 } from "/shared/librewxr-core.js";
 
 /* global L */
@@ -52,6 +53,10 @@ let manifest = null, timeline = [], satFrames = [], tl = null, satTl = null;
 let color = init.color, smooth = init.smooth, snow = init.snow;
 let arrows = init.arrows, showSat = init.sat, showCov = init.coverage;
 let playing = false, timer = null, speed = 500;
+// Live-follow: when on, the map pins to the newest OBSERVED frame and each
+// manifest refresh advances it automatically. Scrubbing/stepping/playing
+// disengages; the LIVE button re-engages. On for every fresh load.
+let live = true;
 const radarLayers = new Map();   // frameTime -> TileLayer
 const satLayers = new Map();
 let covLayer = null;
@@ -120,10 +125,18 @@ function showSatForTime(t) {
 }
 
 // ---- animation --------------------------------------------------------------
-function play() { playing = true; $("playBtn").textContent = "❚❚"; clearInterval(timer);
+function play() { dropLive(); playing = true; $("playBtn").textContent = "❚❚"; clearInterval(timer);
   timer = setInterval(() => showFrame((tl.i + 1) % timeline.length), speed); }
 function pause() { playing = false; $("playBtn").textContent = "▶︎"; clearInterval(timer); }
 function togglePlay() { playing ? pause() : play(); }
+
+// ---- live-follow --------------------------------------------------------------
+function dropLive() { live = false; $("liveBtn").classList.remove("active"); }
+function goLive() {
+  live = true; $("liveBtn").classList.add("active");
+  pause();
+  if (tl) showFrame(latestPastIndex(timeline));
+}
 
 // ---- palette selector + legend ---------------------------------------------
 function fillPalettes() {
@@ -211,7 +224,8 @@ function persistHash() {
 
 // ---- wire the controls ------------------------------------------------------
 $("playBtn").onclick = togglePlay;
-$("scrub").oninput = (e) => { pause(); showFrame(+e.target.value); };
+$("liveBtn").onclick = goLive;
+$("scrub").oninput = (e) => { pause(); dropLive(); showFrame(+e.target.value); };
 $("palette").onchange = (e) => { color = +e.target.value; updateLegend(); rebuildRadar(); persist(); };
 $("opacity").oninput = () => showFrame(tl ? tl.i : 0);
 $("basemap").onchange = (e) => setBase(e.target.value);
@@ -237,8 +251,9 @@ $("searchForm").onsubmit = async (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT") return;
   if (e.code === "Space") { e.preventDefault(); togglePlay(); }
-  if (e.code === "ArrowRight") { pause(); showFrame((tl.i + 1) % timeline.length); }
-  if (e.code === "ArrowLeft") { pause(); showFrame((tl.i - 1 + timeline.length) % timeline.length); }
+  if (e.code === "ArrowRight") { pause(); dropLive(); showFrame((tl.i + 1) % timeline.length); }
+  if (e.code === "ArrowLeft") { pause(); dropLive(); showFrame((tl.i - 1 + timeline.length) % timeline.length); }
+  if (e.code === "KeyL") goLive();
 });
 map.on("moveend", () => { refreshAlerts(); persistHash(); });
 
@@ -254,21 +269,31 @@ async function boot() {
   [["arrBtn", arrows], ["satBtn", showSat], ["smoothBtn", !!smooth], ["snowBtn", !!snow]]
     .forEach(([id, on]) => $(id).classList.toggle("active", on));
   if (showCov) setCoverage(true);
-  showFrame(tl.i, true);
+  $("liveBtn").classList.add("active");
+  showFrame(latestPastIndex(timeline), true);   // live radar, not the nowcast tail
   refreshAlerts();
   if (EMBED) play();                 // auto-loop the radar in the weewx card
   $("speed").textContent = "· " + timeline.length + " frames";
-  setInterval(async () => {                 // refresh manifest for new frames
+  setInterval(async () => {                 // auto-refresh: pull new frames
     try {
       const m = await loadManifest();
       const t2 = buildTimeline(m);
-      if (t2.length && t2[t2.length - 1].time !== timeline[timeline.length - 1].time) {
-        manifest = m; timeline = t2; satFrames = satelliteFrames(m);
-        tl = new Timeline(timeline); $("scrub").max = String(timeline.length - 1);
-        rebuildRadar();
-      }
+      if (!t2.length) return;
+      const changed = t2.length !== timeline.length
+        || t2[t2.length - 1].time !== timeline[timeline.length - 1].time
+        || newestPastTime(t2) !== newestPastTime(timeline);
+      if (!changed) return;
+      const wasTime = tl && tl.current ? tl.current.time : null;
+      manifest = m; timeline = t2; satFrames = satelliteFrames(m);
+      tl = new Timeline(timeline); $("scrub").max = String(timeline.length - 1);
+      radarLayers.forEach((l) => map.removeLayer(l)); radarLayers.clear();
+      $("speed").textContent = "· " + timeline.length + " frames";
+      // Live follows the newest observed frame; otherwise keep the user's spot
+      // (indices shift as frames age out — match by time, not index).
+      if (live) showFrame(latestPastIndex(timeline), true);
+      else showFrame(wasTime != null ? nearestIndex(timeline, wasTime) : tl.i, true);
     } catch (e) { /* keep old frames */ }
-  }, 120000);
+  }, 60000);
 }
 boot().catch((e) => {
   document.body.insertAdjacentHTML("beforeend",

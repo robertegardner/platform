@@ -75,3 +75,10 @@ select {
 a { color: var(--accent); }
 .dim { color: var(--dim); }
 .mono { font-family: var(--mono); }
+
+/* LIVE follow button (timeline) — red when pinned to the newest observed frame */
+.btn.live { font-weight: 650; letter-spacing: .02em; }
+.btn.live .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #6b7280; margin-right: .35em; vertical-align: 0; }
+.btn.live.active { border-color: #ff5252; background: #3a1420; color: #ffb3b3; }
+.btn.live.active .dot { background: #ff5252; animation: livepulse 1.6s ease-in-out infinite; }
+@keyframes livepulse { 50% { opacity: .35; } }

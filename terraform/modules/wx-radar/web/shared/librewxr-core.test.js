@@ -4,7 +4,7 @@ import {
   radarTemplate, satelliteTemplate, coverageTemplate,
   buildTimeline, satelliteFrames, palettes,
   alertsUrl, alertColor, loadManifest, Timeline,
-  encodeState, decodeState,
+  encodeState, decodeState, latestPastIndex, newestPastTime, nearestIndex,
 } from "./librewxr-core.js";
 
 const MANIFEST = {
@@ -121,4 +121,33 @@ test("encode/decode state round-trips through a URL hash", () => {
   assert.equal(back.color, 11);
   assert.equal(back.sat, true);
   assert.equal(back.arrows, true);
+});
+
+test("latestPastIndex points at the newest OBSERVED frame, not the nowcast tail", () => {
+  const frames = buildTimeline(MANIFEST);        // 100,200 past + 300,400 nowcast
+  assert.equal(latestPastIndex(frames), 1);      // time 200 — live radar
+  assert.equal(frames[latestPastIndex(frames)].time, 200);
+});
+
+test("latestPastIndex falls back to the last frame when nothing is tagged past", () => {
+  const onlyNowcast = buildTimeline({ radar: { past: [], nowcast: [{ time: 300 }, { time: 400 }] } });
+  assert.equal(latestPastIndex(onlyNowcast), 1);
+  assert.equal(latestPastIndex([]), -1);
+});
+
+test("newestPastTime drives new-data detection", () => {
+  const frames = buildTimeline(MANIFEST);
+  assert.equal(newestPastTime(frames), 200);
+  const fresher = buildTimeline({ radar: { past: [{ time: 200 }, { time: 260 }], nowcast: [{ time: 300 }] } });
+  assert.notEqual(newestPastTime(fresher), newestPastTime(frames));
+  assert.equal(newestPastTime([]), null);
+  assert.equal(newestPastTime(buildTimeline({ radar: { past: [], nowcast: [{ time: 300 }] } })), null);
+});
+
+test("nearestIndex preserves a scrub position across refreshed frame lists", () => {
+  const frames = buildTimeline(MANIFEST);
+  assert.equal(nearestIndex(frames, 200), 1);    // exact
+  assert.equal(nearestIndex(frames, 230), 1);    // rounds to closest
+  assert.equal(nearestIndex(frames, 9999), 3);   // clamps to newest
+  assert.equal(nearestIndex([], 100), -1);
 });
