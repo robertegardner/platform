@@ -180,6 +180,20 @@ server {
     root /var/www/html;
     index index.html;
     server_name _;
+
+    # Self-hosted radar (wx-radar LXC, vmid_base+9 = 192.168.6.91) proxied
+    # same-origin so the Belchertown radar-card iframe (/leaflet/?embed) loads
+    # via both w.rg2.io AND the weather.bobgardner.org Cloudflare tunnel (the
+    # iframe inherits the parent origin's CF-Access cookie; a cross-domain
+    # wxr.rg2.io iframe would be LAN-only + unauthenticated).
+    location /leaflet/  { proxy_pass http://192.168.6.91; }
+    location /maplibre/ { proxy_pass http://192.168.6.91; }
+    location /react/    { proxy_pass http://192.168.6.91; }
+    location /shared/   { proxy_pass http://192.168.6.91; }
+    location /v2/       { proxy_pass http://192.168.6.91; }
+    location /public/   { proxy_pass http://192.168.6.91; }
+    location = /health  { proxy_pass http://192.168.6.91; }
+
     location / { try_files $uri $uri/ =404; }
 }
 EOF

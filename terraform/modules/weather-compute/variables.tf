@@ -90,7 +90,7 @@ variable "report_interval_min" {
 }
 
 variable "radar_embed_url" {
-  description = "Self-hosted radar embed iframed into the Belchertown radar card (the wx-radar app on wxr.rg2.io)"
+  description = "Self-hosted radar embed iframed into the Belchertown radar card. Same-origin relative path (/leaflet/?embed) proxied to the wx-radar LXC by this box's nginx, so it works via both w.rg2.io and the weather.bobgardner.org CF tunnel."
   type        = string
-  default     = "https://wxr.rg2.io/leaflet/?embed"
+  default     = "/leaflet/?embed"
 }
