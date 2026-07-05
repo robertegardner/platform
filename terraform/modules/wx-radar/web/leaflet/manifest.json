@@ -1,0 +1,16 @@
+{
+  "name": "RG2 Radar — Cape Girardeau",
+  "short_name": "Radar",
+  "description": "Live local radar (LibreWXR) — self-hosted at wxr.rg2.io",
+  "start_url": "/leaflet/",
+  "scope": "/leaflet/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0e14",
+  "theme_color": "#0b0e14",
+  "icons": [
+    { "src": "/shared/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/shared/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/shared/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

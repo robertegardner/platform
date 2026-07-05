@@ -131,9 +131,10 @@ function pause() { playing = false; $("playBtn").textContent = "▶︎"; clearIn
 function togglePlay() { playing ? pause() : play(); }
 
 // ---- live-follow --------------------------------------------------------------
-function dropLive() { live = false; $("liveBtn").classList.remove("active"); }
+function liveUI(on) { ["liveBtn", "embedLive"].forEach((id) => $(id).classList.toggle("active", on)); }
+function dropLive() { live = false; liveUI(false); }
 function goLive() {
-  live = true; $("liveBtn").classList.add("active");
+  live = true; liveUI(true);
   pause();
   if (tl) showFrame(latestPastIndex(timeline));
 }
@@ -225,6 +226,7 @@ function persistHash() {
 // ---- wire the controls ------------------------------------------------------
 $("playBtn").onclick = togglePlay;
 $("liveBtn").onclick = goLive;
+$("embedLive").onclick = () => (live ? play() : goLive());   // card: loop <-> live
 $("scrub").oninput = (e) => { pause(); dropLive(); showFrame(+e.target.value); };
 $("palette").onchange = (e) => { color = +e.target.value; updateLegend(); rebuildRadar(); persist(); };
 $("opacity").oninput = () => showFrame(tl ? tl.i : 0);
@@ -269,7 +271,7 @@ async function boot() {
   [["arrBtn", arrows], ["satBtn", showSat], ["smoothBtn", !!smooth], ["snowBtn", !!snow]]
     .forEach(([id, on]) => $(id).classList.toggle("active", on));
   if (showCov) setCoverage(true);
-  $("liveBtn").classList.add("active");
+  liveUI(true);
   showFrame(latestPastIndex(timeline), true);   // live radar, not the nowcast tail
   refreshAlerts();
   if (EMBED) play();                 // auto-loop the radar in the weewx card
@@ -295,6 +297,12 @@ async function boot() {
     } catch (e) { /* keep old frames */ }
   }, 60000);
 }
+// PWA: installable standalone app (Android "Add to Home screen"). The service
+// worker only caches the static shell — radar data is always network-fresh.
+if (!EMBED && "serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/leaflet/sw.js").catch(() => {});
+}
+
 boot().catch((e) => {
   document.body.insertAdjacentHTML("beforeend",
     `<div class="panel" style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);padding:1rem;z-index:2000">Failed to load radar data: ${escapeHtml(e.message)}</div>`);

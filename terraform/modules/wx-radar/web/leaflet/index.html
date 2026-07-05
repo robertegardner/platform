@@ -51,11 +51,21 @@
       display: inline-flex; position: fixed; top: 8px; left: 8px; z-index: 1001;
       padding: .22rem .55rem; font-size: .72rem; align-items: center; gap: .4rem;
     }
+    /* embed corner LIVE toggle: loop (default) <-> pinned to the newest frame */
+    #embedLive { display: none; }
+    body.embed #embedLive {
+      display: inline-flex; position: fixed; top: 8px; right: 8px; z-index: 1001;
+      align-items: center; padding: .22rem .55rem; font-size: .72rem;
+    }
   </style>
+  <link rel="manifest" href="/leaflet/manifest.json">
+  <meta name="theme-color" content="#0b0e14">
+  <link rel="apple-touch-icon" href="/shared/icon-192.png">
 </head>
 <body>
   <div id="map"></div>
   <div class="stamp panel" id="stamp"></div>
+  <button class="btn live" id="embedLive" title="Live radar (tap again to loop)"><span class="dot"></span>LIVE</button>
 
   <div class="topbar">
     <span class="brand panel">🌧️ Radar <span class="chip" id="modeChip">radar</span></span>
