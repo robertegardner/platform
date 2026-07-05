@@ -4,6 +4,27 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-05 PM(3) — wxsat decode LEDGER (deletions stick) + pass details on the badge
+
+User-deleted failed passes kept RESURRECTING: the only "already handled"
+record was `decode.done` INSIDE the pass dir, the Pi retains capture sources
+72 h (`wxsat-prune`), and `wxsat-sync` treats on-Pi-but-no-local-marker as new
+work — so every manual `rm -rf` of a failed pass re-pulled the ~450 MB
+baseband and re-ground SatDump next tick (journal showed the same Jul-3/4
+passes decoding in waves matching the user's deletion rounds). FIX: a
+**decode ledger** (`/var/lib/sdr-streams/wxsat/decode.ledger`, one capture
+name per line) OUTSIDE the pass dirs gates the sync; healed from any local
+`decode.done`, pruned to names still on the Pi (bounded), written per-pass
+(kill-safe). Deliberate re-decode = remove the ledger line AND the dir.
+Seeded with all 20 on-Pi names at cutover (backlog accepted-as-failed);
+verified: "in sync (20 remote captures, none new)" + a deleted dir STAYED
+deleted across ticks. ALSO: the decode badge/live panel now say WHICH pass is
+grinding — "Decoding METEOR-M2 3 (Jul 5, 2:06 AM · 49° max)" — via
+`WXSAT_MAXEL` in the decode env → `max_elev` in the live frames → `passWhen()`
+in wxsat.html (radio repo c120614). Merged wxsat-ntfy-image-attach first
+(live .84 ran a branch/main MIX: branch live/notify/scheduler + main's
+attempts-capped sync). Tests: 30/30 on .84 (8 new ledger + 4 max-elev).
+
 ## 2026-07-05 PM(2) — wxsat perpetual-redecode loop fixed (stale "capturing")
 
 The gallery/dashboard showed a stale "capturing" pass: a no-lock 11-degree

@@ -176,6 +176,18 @@ def _parse_decode(log_path):
     return out
 
 
+def _max_elev(env_val, arc):
+    """Pass max elevation for the live frame: the scheduler's own figure
+    (WXSAT_MAXEL, authoritative — same number the forecast showed) when set,
+    else recomputed from the sky arc, else None."""
+    try:
+        if env_val not in (None, ""):
+            return round(float(env_val), 1)
+    except ValueError:
+        pass
+    return round(max(r[1] for r in arc), 1) if arc else None
+
+
 def _read_tail(log_path, n=524288):
     try:
         size = log_path.stat().st_size
@@ -214,6 +226,7 @@ def main():
 
     track = SkyTrack(norad, lat, lon, alt)
     arc = track.arc(aos, los) if (aos and los) else []
+    max_elev = _max_elev(os.environ.get("WXSAT_MAXEL"), arc)
 
     snapshot_path = out_dir / "pass.json"
     wf_rows, lvl = [], []
@@ -269,7 +282,7 @@ def main():
 
             payload = {
                 "updated": int(now), "satellite": sat, "norad": norad,
-                "aos_unix": aos, "los_unix": los,
+                "aos_unix": aos, "los_unix": los, "max_elev": max_elev,
                 "samplerate": fs, "freq_mhz": freq_mhz,
                 "phase": "decoding" if decoding else "recording",
             }

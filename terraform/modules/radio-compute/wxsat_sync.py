@@ -2,9 +2,9 @@
 """wxsat_sync.py — rack side of the Pi-local Meteor pipeline (.84).
 
 One tick (systemd timer, ~5 min): refresh the pass forecast for the gallery,
-pull completed capture dirs from the Pi (goes.srvr), decode any that lack a
-decode.done marker (decode-only wxsat_capture_rack.sh), index + ntfy via the
-same record_outcome the old streaming scheduler used. Idempotent: markers gate
+pull completed capture dirs from the Pi (goes.srvr), decode any not yet in the
+decode ledger (decode-only wxsat_capture_rack.sh), index + ntfy via the same
+record_outcome the old streaming scheduler used. Idempotent: the ledger gates
 everything; reruns are no-ops. The Pi being unreachable just means this tick
 does prediction only — the Pi keeps capturing regardless (that is the point).
 """
@@ -31,6 +31,14 @@ SSH_KEY = os.environ.get("WXSAT_SYNC_KEY", "/var/lib/sdr-streams/wxsat/.ssh/id_w
 SSH_OPTS = ["-i", SSH_KEY, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
             "-o", "StrictHostKeyChecking=accept-new"]
 WXSAT_DIR = predict.WXSAT_DIR
+# Ledger of already-processed capture names. It lives OUTSIDE the pass dirs:
+# the in-dir decode.done marker dies with a manual `rm -rf <pass>`, and since
+# the Pi retains sources for 72 h (wxsat-prune), every hand-deleted failed
+# pass used to resurrect on the next tick — re-pull the ~450 MB baseband,
+# re-grind SatDump, re-record the failure the user just cleaned up. Names are
+# pruned once the Pi's own prune drops the capture, so it stays tiny. To
+# deliberately re-decode a pass: remove its line here AND its local dir.
+LEDGER_PATH = WXSAT_DIR / "decode.ledger"
 CAPTURE_SCRIPT = "/opt/wxsat/wxsat_capture_rack.sh"
 # While a decode runs, this marker tells the live relay to report a
 # "decoding" status (the Pi's own status went back to "scheduled" at LOS).
@@ -51,6 +59,34 @@ def list_remote_complete():
         log.info("Pi unreachable (%s) — prediction-only tick", r.stderr.strip()[:120])
         return None
     return sorted({Path(line).name for line in r.stdout.splitlines() if line.strip()})
+
+
+def read_ledger():
+    try:
+        return set(LEDGER_PATH.read_text().split())
+    except OSError:
+        return set()
+
+
+def write_ledger(names):
+    try:
+        tmp = LEDGER_PATH.with_suffix(".ledger.tmp")
+        tmp.write_text("\n".join(sorted(names)) + "\n")
+        os.replace(tmp, LEDGER_PATH)
+    except OSError as e:
+        log.warning("ledger write failed: %s", e)
+
+
+def select_todo(names, ledger):
+    """Split the Pi's completed capture names into (todo, ledger').
+
+    ledger' is healed from any local decode.done markers (migration from the
+    marker-only scheme, and the crash-recovery path) and pruned to names still
+    present on the Pi. todo preserves the incoming (chronological) order."""
+    ledger = set(ledger)
+    ledger |= {n for n in names if (WXSAT_DIR / n / "decode.done").exists()}
+    ledger &= set(names)
+    return [n for n in names if n not in ledger], ledger
 
 
 def pull(name):
@@ -90,18 +126,24 @@ def load_meta(d):
                 "lrpt_pipeline": "meteor_m2-x_lrpt"}
 
 
+def decode_env(meta):
+    return dict(os.environ,
+                WXSAT_DECODE_ONLY="1",
+                WXSAT_DURATION=str(meta.get("duration_s", 900)),
+                WXSAT_SAMPLERATE=str(meta.get("samplerate", 250000)),
+                LRPT_PIPELINE=meta.get("lrpt_pipeline") or "meteor_m2-x_lrpt",
+                # Pass context for the decode-phase live sidecar (so the UI can
+                # say WHICH pass is grinding, not just "decoding").
+                WXSAT_AOS=str(int(meta.get("aos_unix") or 0)),
+                WXSAT_LOS=str(int(meta.get("los_unix") or 0)),
+                WXSAT_SAT=str(meta.get("satellite") or ""),
+                WXSAT_NORAD=str(meta.get("norad") or ""),
+                WXSAT_MAXEL="" if meta.get("max_elev") is None
+                            else str(meta["max_elev"]))
+
+
 def decode(d, meta):
-    env = dict(os.environ,
-               WXSAT_DECODE_ONLY="1",
-               WXSAT_OUT_DIR=str(d),
-               WXSAT_DURATION=str(meta.get("duration_s", 900)),
-               WXSAT_SAMPLERATE=str(meta.get("samplerate", 250000)),
-               LRPT_PIPELINE=meta.get("lrpt_pipeline") or "meteor_m2-x_lrpt",
-               # Pass context for the decode-phase live sidecar.
-               WXSAT_AOS=str(int(meta.get("aos_unix") or 0)),
-               WXSAT_LOS=str(int(meta.get("los_unix") or 0)),
-               WXSAT_SAT=str(meta.get("satellite") or ""),
-               WXSAT_NORAD=str(meta.get("norad") or ""))
+    env = dict(decode_env(meta), WXSAT_OUT_DIR=str(d))
     # start_new_session + killpg backstop: same orphan-proofing as the old
     # scheduler (SatDump grinds forever on a no-lock baseband, db4b2e1).
     proc = subprocess.Popen([CAPTURE_SCRIPT], env=env, stdout=subprocess.PIPE,
@@ -240,7 +282,8 @@ def main():
         except Exception as e:
             log.warning("fallback status failed: %s", e)
         return
-    todo = [n for n in names if not (WXSAT_DIR / n / "decode.done").exists()]
+    todo, ledger = select_todo(names, read_ledger())
+    write_ledger(ledger)                 # persist heal + prune even when idle
     if not todo:
         log.info("in sync (%d remote captures, none new)", len(names))
         return
@@ -250,6 +293,9 @@ def main():
             continue
         log.info("processing %s", name)
         process(d, cfg)
+        if (d / "decode.done").exists():
+            ledger.add(name)
+            write_ledger(ledger)         # per-pass: a mid-run kill keeps progress
 
 
 if __name__ == "__main__":

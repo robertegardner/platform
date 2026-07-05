@@ -53,5 +53,19 @@ class ParseDecodeProgressTest(unittest.TestCase):
         self.assertEqual(out["decode_pct"], 55.5)
 
 
+class MaxElevTest(unittest.TestCase):
+    def test_env_value_wins(self):
+        self.assertEqual(wxsat_live._max_elev("41.66", [(0, 12.0)]), 41.7)
+
+    def test_falls_back_to_arc(self):
+        self.assertEqual(wxsat_live._max_elev("", [(0, 3.0), (1, 17.2), (2, 8.0)]), 17.2)
+
+    def test_none_when_nothing_known(self):
+        self.assertIsNone(wxsat_live._max_elev(None, []))
+
+    def test_garbage_env_falls_back(self):
+        self.assertEqual(wxsat_live._max_elev("n/a", [(0, 9.9)]), 9.9)
+
+
 if __name__ == "__main__":
     unittest.main()
