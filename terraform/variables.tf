@@ -209,6 +209,18 @@ variable "weather_compute_ip" {
   default     = "192.168.6.87"
 }
 
+variable "wx_radar_ip" {
+  description = "Static IP of the wx-radar LXC (vmid_base+9) — LibreWXR web clients + API proxy"
+  type        = string
+  default     = "192.168.6.91"
+}
+
+variable "librewxr_upstream" {
+  description = "host:port of the LibreWXR API (rtx-ai.srvr) that wx-radar reverse-proxies"
+  type        = string
+  default     = "192.168.6.94:8080"
+}
+
 variable "weather_cutover" {
   description = "pi-weather cutover flag — false stages the bridge idle; true performs the single-master switch (stop local weewx, start ser2net). Flip only at the coordinated cutover."
   type        = bool

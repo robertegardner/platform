@@ -1,0 +1,10 @@
+{
+  "name": "librewxr-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Framework-agnostic data layer for the LibreWXR radar clients",
+  "scripts": {
+    "test": "node --test"
+  }
+}
