@@ -10,6 +10,9 @@ const HOME = { lat: 37.3012, lon: -89.5182, z: 7 }; // Cape Girardeau
 const SAVED = JSON.parse(localStorage.getItem("wxr.settings") || "{}");
 const init = { ...HOME, color: 2, arrows: false, sat: false, coverage: false,
                smooth: 1, snow: 0, ...SAVED, ...decodeState(location.hash) };
+// Embed mode (?embed) — minimal chrome + auto-loop, for the weewx radar card.
+const EMBED = new URLSearchParams(location.search).has("embed");
+if (EMBED) document.body.classList.add("embed");
 
 // ---- base maps --------------------------------------------------------------
 const BASES = {
@@ -251,6 +254,7 @@ async function boot() {
   if (showCov) setCoverage(true);
   showFrame(tl.i, true);
   refreshAlerts();
+  if (EMBED) play();                 // auto-loop the radar in the weewx card
   $("speed").textContent = "· " + timeline.length + " frames";
   setInterval(async () => {                 // refresh manifest for new frames
     try {

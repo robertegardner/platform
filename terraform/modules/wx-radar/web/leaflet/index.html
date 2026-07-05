@@ -41,6 +41,14 @@
     .alert-pop .sev { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; }
     .leaflet-popup-content-wrapper { background: var(--panel-solid); color: var(--text); border: 1px solid var(--line); }
     .leaflet-popup-tip { background: var(--panel-solid); }
+
+    /* ---- embed mode (?embed): minimal chrome for the weewx radar card ---- */
+    body.embed .topbar,
+    body.embed .toggles,
+    body.embed .leaflet-control-zoom { display: none; }
+    body.embed .controls { left: 8px; right: 8px; bottom: 8px; padding: .45rem .6rem; gap: .4rem; }
+    body.embed .controls .legend:last-child { display: none; }
+    body.embed .time { min-width: 6.5em; font-size: .78rem; }
   </style>
 </head>
 <body>
