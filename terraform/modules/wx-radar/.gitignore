@@ -1,0 +1,4 @@
+# The React app's Vite source deps — never committed. The BUILT app ships in
+# web/react/ (committed; that's what the terraform web-dir push deploys).
+react-src/node_modules/
+react-src/.vite/

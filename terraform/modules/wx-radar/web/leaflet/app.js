@@ -1,0 +1,270 @@
+import {
+  loadManifest, buildTimeline, satelliteFrames, palettes,
+  radarTemplate, satelliteTemplate, coverageTemplate,
+  alertsUrl, alertColor, Timeline, encodeState, decodeState,
+} from "/shared/librewxr-core.js";
+
+/* global L */
+const $ = (id) => document.getElementById(id);
+const HOME = { lat: 37.3012, lon: -89.5182, z: 7 }; // Cape Girardeau
+const SAVED = JSON.parse(localStorage.getItem("wxr.settings") || "{}");
+const init = { ...HOME, color: 2, arrows: false, sat: false, coverage: false,
+               smooth: 1, snow: 0, ...SAVED, ...decodeState(location.hash) };
+
+// ---- base maps --------------------------------------------------------------
+const BASES = {
+  dark: () => L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+    { subdomains: "abcd", maxZoom: 19, attribution: "© OSM © CARTO" }),
+  light: () => L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
+    { subdomains: "abcd", maxZoom: 19, attribution: "© OSM © CARTO" }),
+  sat: () => L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    { maxZoom: 19, attribution: "© Esri" }),
+};
+const labels = () => L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png",
+  { subdomains: "abcd", pane: "labels" });
+
+const map = L.map("map", { zoomControl: false, attributionControl: true, minZoom: 2 })
+  .setView([init.lat, init.lon], init.z);
+L.control.zoom({ position: "topright" }).addTo(map);
+map.createPane("radar"); map.getPane("radar").style.zIndex = 350;
+map.createPane("sat");   map.getPane("sat").style.zIndex = 340;
+map.createPane("cov");   map.getPane("cov").style.zIndex = 330;
+map.createPane("labels"); map.getPane("labels").style.zIndex = 360; map.getPane("labels").style.pointerEvents = "none";
+map.createPane("alerts"); map.getPane("alerts").style.zIndex = 400;
+
+let baseLayer = BASES[$("basemap").value = init.basemap || "dark"]().addTo(map);
+let labelLayer = null;
+function setBase(kind) {
+  map.removeLayer(baseLayer);
+  baseLayer = BASES[kind]().addTo(map);
+  baseLayer.bringToBack();
+  if (labelLayer) map.removeLayer(labelLayer);
+  labelLayer = kind === "sat" ? labels().addTo(map) : null;
+  updateArrowsForBase();
+  persist();
+}
+
+// ---- state ------------------------------------------------------------------
+let manifest = null, timeline = [], satFrames = [], tl = null, satTl = null;
+let color = init.color, smooth = init.smooth, snow = init.snow;
+let arrows = init.arrows, showSat = init.sat, showCov = init.coverage;
+let playing = false, timer = null, speed = 500;
+const radarLayers = new Map();   // frameTime -> TileLayer
+const satLayers = new Map();
+let covLayer = null;
+
+function radarLayer(frame) {
+  if (radarLayers.has(frame.time)) return radarLayers.get(frame.time);
+  const url = radarTemplate(frame.time, {
+    size: 256, color, smooth, snow, ext: "webp",
+    arrows: arrows ? ($("basemap").value === "light" ? "dark" : "light") : null,
+  });
+  const layer = L.tileLayer(url, { pane: "radar", opacity: 0, tileSize: 256, updateWhenIdle: false, keepBuffer: 2 });
+  radarLayers.set(frame.time, layer);
+  return layer;
+}
+function satLayer(frame) {
+  if (satLayers.has(frame.time)) return satLayers.get(frame.time);
+  const layer = L.tileLayer(satelliteTemplate(frame.time, { size: 256, ext: "webp" }),
+    { pane: "sat", opacity: 0, tileSize: 256 });
+  satLayers.set(frame.time, layer);
+  return layer;
+}
+
+function rebuildRadar() {                 // palette/smooth/snow/arrows changed
+  radarLayers.forEach((l) => map.removeLayer(l));
+  radarLayers.clear();
+  showFrame(tl ? tl.i : 0, true);
+}
+
+const radarOpacity = () => ($("opacity").value / 100);
+function showFrame(i, force) {
+  if (!tl) return;
+  tl.setIndex(i);
+  const cur = tl.current;
+  timeline.forEach((f) => {
+    const l = radarLayer(f);
+    if (f.time === cur.time) {
+      if (!map.hasLayer(l)) l.addTo(map);
+      l.setOpacity(radarOpacity());
+    } else if (map.hasLayer(l)) {
+      l.setOpacity(0);
+    }
+  });
+  // preload the next frame so play is smooth
+  const nxt = timeline[(tl.i + 1) % timeline.length];
+  if (nxt) { const nl = radarLayer(nxt); if (!map.hasLayer(nl)) { nl.setOpacity(0); nl.addTo(map); } }
+  $("scrub").value = tl.i;
+  const d = new Date(cur.time * 1000);
+  $("timeLabel").innerHTML = d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+    + (cur.kind === "nowcast" ? ' <span class="chip forecast">FORECAST</span>' : "");
+  if (showSat) showSatForTime(cur.time);
+  persistHash();
+}
+
+function showSatForTime(t) {
+  if (!satFrames.length) return;
+  // nearest satellite frame at/under t
+  let best = satFrames[0];
+  for (const f of satFrames) if (f.time <= t) best = f;
+  satFrames.forEach((f) => {
+    const l = satLayer(f);
+    if (f.time === best.time) { if (!map.hasLayer(l)) l.addTo(map); l.setOpacity(0.7); }
+    else if (map.hasLayer(l)) l.setOpacity(0);
+  });
+}
+
+// ---- animation --------------------------------------------------------------
+function play() { playing = true; $("playBtn").textContent = "❚❚"; clearInterval(timer);
+  timer = setInterval(() => showFrame((tl.i + 1) % timeline.length), speed); }
+function pause() { playing = false; $("playBtn").textContent = "▶︎"; clearInterval(timer); }
+function togglePlay() { playing ? pause() : play(); }
+
+// ---- palette selector + legend ---------------------------------------------
+function fillPalettes() {
+  const sel = $("palette");
+  sel.innerHTML = "";
+  palettes(manifest).forEach((p) => {
+    const o = document.createElement("option");
+    o.value = p.id; o.textContent = p.name; if (p.id === color) o.selected = true;
+    sel.appendChild(o);
+  });
+  updateLegend();
+}
+function updateLegend() {
+  const name = (palettes(manifest).find((p) => p.id === color) || {}).name || "";
+  $("paletteName").textContent = name;
+  // generic reflectivity ramp (LibreWXR has no per-palette legend endpoint)
+  $("legendBar").style.background =
+    "linear-gradient(90deg,#04e60422,#04e604,#e6e604,#e68a04,#e60404,#a004a0)";
+}
+
+// ---- coverage ---------------------------------------------------------------
+function setCoverage(on) {
+  showCov = on; $("covBtn").classList.toggle("active", on);
+  if (on && !covLayer) covLayer = L.tileLayer(coverageTemplate({ size: 256 }),
+    { pane: "cov", opacity: 0.35, tileSize: 256 });
+  if (on) covLayer.addTo(map); else if (covLayer) map.removeLayer(covLayer);
+  persist();
+}
+
+// ---- alerts -----------------------------------------------------------------
+let alertsGeo = L.geoJSON(null, {
+  pane: "alerts",
+  style: (f) => {
+    const c = alertColor(f.properties && f.properties.severity);
+    return { color: c, weight: 1.5, fillColor: c, fillOpacity: 0.12 };
+  },
+  onEachFeature: (f, layer) => {
+    const p = f.properties || {};
+    const ev = p.event || p.eventType || p.cap_event || "Weather alert";
+    const sev = p.severity || "Unknown";
+    const head = p.headline || p.description || "";
+    const exp = p.expires || p.ends || "";
+    layer.bindPopup(
+      `<div class="alert-pop"><b>${escapeHtml(ev)}</b>` +
+      `<span class="sev" style="color:${alertColor(sev)}">${escapeHtml(sev)}</span>` +
+      (head ? `<div style="margin-top:.3rem">${escapeHtml(String(head).slice(0, 240))}</div>` : "") +
+      (exp ? `<div class="dim" style="margin-top:.3rem">until ${escapeHtml(String(exp))}</div>` : "") +
+      `</div>`, { maxWidth: 300 });
+  },
+}).addTo(map);
+let alertTimer = null;
+function refreshAlerts() {
+  clearTimeout(alertTimer);
+  alertTimer = setTimeout(async () => {
+    const b = map.getBounds();
+    try {
+      const r = await fetch(alertsUrl([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]));
+      if (!r.ok) return;
+      const gj = await r.json();
+      alertsGeo.clearLayers();
+      alertsGeo.addData(gj);
+    } catch (e) { /* best-effort */ }
+  }, 400);
+}
+
+// ---- helpers ----------------------------------------------------------------
+function escapeHtml(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function updateArrowsForBase() { $("arrBtn").classList.toggle("active", arrows); if (arrows) rebuildRadar(); }
+function persist() {
+  localStorage.setItem("wxr.settings", JSON.stringify({
+    color, arrows, sat: showSat, coverage: showCov, smooth, snow, basemap: $("basemap").value,
+  }));
+  persistHash();
+}
+let hashTimer = null;
+function persistHash() {
+  clearTimeout(hashTimer);
+  hashTimer = setTimeout(() => {
+    const c = map.getCenter();
+    history.replaceState(null, "", encodeState({
+      lat: c.lat, lon: c.lng, z: map.getZoom(), color, sat: showSat, arrows, coverage: showCov,
+    }));
+  }, 300);
+}
+
+// ---- wire the controls ------------------------------------------------------
+$("playBtn").onclick = togglePlay;
+$("scrub").oninput = (e) => { pause(); showFrame(+e.target.value); };
+$("palette").onchange = (e) => { color = +e.target.value; updateLegend(); rebuildRadar(); persist(); };
+$("opacity").oninput = () => showFrame(tl ? tl.i : 0);
+$("basemap").onchange = (e) => setBase(e.target.value);
+$("satBtn").onclick = () => { showSat = !showSat; $("satBtn").classList.toggle("active", showSat);
+  if (showSat) showSatForTime(tl.current.time); else satLayers.forEach((l) => map.removeLayer(l)); persist(); };
+$("covBtn").onclick = () => setCoverage(!showCov);
+$("arrBtn").onclick = () => { arrows = !arrows; updateArrowsForBase(); persist(); };
+$("smoothBtn").onclick = () => { smooth = smooth ? 0 : 1; $("smoothBtn").classList.toggle("active", !!smooth); rebuildRadar(); persist(); };
+$("snowBtn").onclick = () => { snow = snow ? 0 : 1; $("snowBtn").classList.toggle("active", !!snow); rebuildRadar(); persist(); };
+$("geoBtn").onclick = () => navigator.geolocation.getCurrentPosition(
+  (pos) => map.setView([pos.coords.latitude, pos.coords.longitude], 9),
+  () => alert("Location unavailable"));
+$("shareBtn").onclick = () => { navigator.clipboard.writeText(location.href); $("shareBtn").textContent = "✓"; setTimeout(() => $("shareBtn").textContent = "🔗", 1200); };
+$("searchForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const q = $("searchInput").value.trim(); if (!q) return;
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`);
+    const j = await r.json();
+    if (j[0]) map.setView([+j[0].lat, +j[0].lon], 9);
+  } catch (e) { /* ignore */ }
+};
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT") return;
+  if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+  if (e.code === "ArrowRight") { pause(); showFrame((tl.i + 1) % timeline.length); }
+  if (e.code === "ArrowLeft") { pause(); showFrame((tl.i - 1 + timeline.length) % timeline.length); }
+});
+map.on("moveend", () => { refreshAlerts(); persistHash(); });
+
+// ---- boot -------------------------------------------------------------------
+async function boot() {
+  manifest = await loadManifest();
+  timeline = buildTimeline(manifest);
+  satFrames = satelliteFrames(manifest);
+  tl = new Timeline(timeline);
+  satTl = new Timeline(satFrames);
+  $("scrub").max = String(timeline.length - 1);
+  fillPalettes();
+  [["arrBtn", arrows], ["satBtn", showSat], ["smoothBtn", !!smooth], ["snowBtn", !!snow]]
+    .forEach(([id, on]) => $(id).classList.toggle("active", on));
+  if (showCov) setCoverage(true);
+  showFrame(tl.i, true);
+  refreshAlerts();
+  $("speed").textContent = "· " + timeline.length + " frames";
+  setInterval(async () => {                 // refresh manifest for new frames
+    try {
+      const m = await loadManifest();
+      const t2 = buildTimeline(m);
+      if (t2.length && t2[t2.length - 1].time !== timeline[timeline.length - 1].time) {
+        manifest = m; timeline = t2; satFrames = satelliteFrames(m);
+        tl = new Timeline(timeline); $("scrub").max = String(timeline.length - 1);
+        rebuildRadar();
+      }
+    } catch (e) { /* keep old frames */ }
+  }, 120000);
+}
+boot().catch((e) => {
+  document.body.insertAdjacentHTML("beforeend",
+    `<div class="panel" style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);padding:1rem;z-index:2000">Failed to load radar data: ${escapeHtml(e.message)}</div>`);
+});

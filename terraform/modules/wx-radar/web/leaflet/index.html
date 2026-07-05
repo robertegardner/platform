@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>Radar · Leaflet · LibreWXR</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="/shared/design.css">
+  <style>
+    #map { position: fixed; inset: 0; background: #05060a; }
+    .leaflet-container { background: #05060a; font-family: var(--font); }
+
+    /* ---- control panel (bottom sheet on mobile, floating card on desktop) ---- */
+    .controls {
+      position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 1000;
+      padding: .7rem .8rem; display: flex; flex-direction: column; gap: .6rem;
+    }
+    @media (min-width: 720px) {
+      .controls { left: 12px; right: auto; width: 560px; max-width: calc(100vw - 24px); }
+    }
+    .row { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+    .grow { flex: 1; min-width: 0; }
+    #scrub { flex: 1; min-width: 120px; }
+    .time { font-variant-numeric: tabular-nums; font-size: .82rem; min-width: 7.5em; text-align: right; }
+    .toggles { gap: .35rem; }
+    .toggles .btn { padding: .35rem .55rem; font-size: .78rem; }
+    .legend { display: flex; align-items: center; gap: .5rem; font-size: .72rem; color: var(--dim); }
+    .legend .bar { height: 10px; flex: 1; border-radius: 5px; }
+    #opacity { width: 90px; }
+    .topbar {
+      position: fixed; top: 12px; left: 12px; right: 12px; z-index: 1000;
+      display: flex; gap: .5rem; align-items: center; pointer-events: none;
+    }
+    .topbar > * { pointer-events: auto; }
+    .brand { font-weight: 650; font-size: .95rem; padding: .4rem .7rem; }
+    .search { flex: 1; max-width: 340px; display: flex; gap: .35rem; }
+    .search input { flex: 1; background: #1b2433cc; color: var(--text); border: 1px solid var(--line);
+      border-radius: 8px; padding: .4rem .6rem; font: inherit; font-size: .85rem; backdrop-filter: blur(8px); }
+    .spacer { flex: 1; }
+    .alert-pop b { display: block; font-size: .9rem; margin-bottom: .2rem; }
+    .alert-pop .sev { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; }
+    .leaflet-popup-content-wrapper { background: var(--panel-solid); color: var(--text); border: 1px solid var(--line); }
+    .leaflet-popup-tip { background: var(--panel-solid); }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div class="topbar">
+    <span class="brand panel">🌧️ Radar <span class="chip" id="modeChip">radar</span></span>
+    <form class="search" id="searchForm">
+      <input id="searchInput" placeholder="Search place…" autocomplete="off">
+      <button class="btn" type="submit">🔍</button>
+    </form>
+    <div class="spacer"></div>
+    <button class="btn" id="geoBtn" title="My location">📍</button>
+    <button class="btn" id="shareBtn" title="Copy shareable link">🔗</button>
+  </div>
+
+  <div class="controls panel">
+    <div class="row">
+      <button class="btn" id="playBtn" title="Play/Pause (space)">▶︎</button>
+      <input type="range" id="scrub" min="0" max="0" value="0" step="1">
+      <span class="time" id="timeLabel">—</span>
+    </div>
+    <div class="row toggles">
+      <select id="palette" title="Color palette"></select>
+      <button class="btn" id="satBtn" title="Satellite">🛰️ Sat</button>
+      <button class="btn" id="covBtn" title="Radar coverage">📡 Cov</button>
+      <button class="btn" id="arrBtn" title="Motion arrows">➤ Arrows</button>
+      <button class="btn" id="smoothBtn" title="Smoothing">Smooth</button>
+      <button class="btn" id="snowBtn" title="Snow colors">Snow</button>
+      <select id="basemap" title="Base map">
+        <option value="dark">Dark</option>
+        <option value="light">Light</option>
+        <option value="sat">Satellite</option>
+      </select>
+      <span class="grow"></span>
+      <label class="legend" title="Radar opacity">◐<input type="range" id="opacity" min="0" max="100" value="85"></label>
+    </div>
+    <div class="legend"><span id="paletteName" class="mono"></span><span class="bar" id="legendBar"></span><span id="speed" class="dim"></span></div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

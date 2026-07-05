@@ -260,6 +260,24 @@ module "dashboard" {
   comics_base  = "http://${var.comics_display_ip}:8080"
 }
 
+module "wx_radar" {
+  source = "./modules/wx-radar"
+
+  vmid                 = var.vmid_base + 9
+  ip                   = var.wx_radar_ip
+  prefix               = var.prefix
+  gw                   = var.gw_server
+  vlan_id              = var.vlan_server
+  node                 = var.pm_node
+  storage              = var.lxc_storage
+  template             = var.lxc_template
+  bridge               = var.pve_bridge
+  ssh_public_key       = var.ssh_public_key
+  ssh_private_key_path = var.ssh_private_key_path
+
+  librewxr_upstream = var.librewxr_upstream
+}
+
 # Tier 3 (extra) — comics-display LXC: scrapes a rotating pool of classic comics
 # (XKCD, Calvin and Hobbes, The Far Side, or any og:image page) and renders each
 # to the Seeed reTerminal E1002's 800x480 Spectra-6 palette, serving the current
