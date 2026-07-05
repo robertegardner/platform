@@ -33,6 +33,9 @@ locals {
   # served by the sdr-indoor LXC. Selected by HOST (not domain) — the NWR and
   # on-deck AIS dongles belong to different consumer domains but share the box.
   indoor_devices = { for id, d in local.present_devices : id => d if lookup(d, "host", "") == "sdr-indoor" }
+  # Extra dongles homed on the attic Pi itself (host == radio.srvr) outside the
+  # radio/scanner domains — e.g. the staged V4/AIS attic seat (rtl-tcp served).
+  pi_hosted_extras = { for id, d in local.present_devices : id => d if lookup(d, "host", "") == "radio.srvr" }
 }
 
 # Tier 1 — Acquisition (Pi, bare metal). NO container resource.
@@ -47,7 +50,7 @@ module "pi_acquisition" {
   # it ALL present_devices broke `templatefile` on any full plan/apply: the goes /
   # adsb-* / davis-vantage devices (served by pi_goes/pi_adsb/pi_weather) carry no
   # `port`, and provision-pi.sh.tpl dereferences `${dev.port}` unconditionally.
-  devices = merge(local.radio_devices, local.scanner_devices)
+  devices = merge(local.radio_devices, local.scanner_devices, local.pi_hosted_extras)
 }
 
 # Tier 1 (extra) — Weather-sat acquisition on the outdoor ADS-B Pi (p24). Bare

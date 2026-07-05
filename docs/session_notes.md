@@ -4,6 +4,25 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-05 — attic V4/AIS seat pre-plumbed; RF build-out hardware ordered
+
+Basement AIS verdict: **0 vessels in 6+ h** on the V4 (discone heard 2 in
+minutes) — antenna, not chain. USER ORDERED (arriving ~wk of 07-06):
+Mini-Circuits ZFSC-2-1B+ (2-way for the **Shakespeare 5120** — which is a
+MARINE VHF antenna doing FM duty; its pre-bandpass split leg becomes the AIS
+feed) + Nooelec LaNA + UCTRONICS PoE→5V + 4-way F-splitter (discone
+multicoupler — attic is PoE-only; every CATV distribution amp turned out to be
+powered over coax F-ports, so the USB-powered LaNA + passive split won).
+**Pre-plumbed today:** registry `rtl-v4-ais-attic` (present:false, host
+radio.srvr, rtl_tcp :1234, AIS001 — the _comment carries the full arrival
+runbook), main.tf `pi_hosted_extras` local, and the pi-acquisition provisioner
+learned transport=rtl-tcp (serial-pinned rtltcp@ + wrapper — the sdr-indoor
+pattern), APPLIED DORMANT to the Pi (units laid down, nothing enabled; all
+live sources verified untouched). Arrival = physical install + flip the two
+`present` booleans + apply pi_acquisition/indoor_acquisition + ais.env
+AIS_SOURCE_HOST=radio.srvr + restart ais.service. Full plan in the
+[[attic-rf-buildout-plan]] memory.
+
 ## 2026-07-04 PM(5) — VDL2 mode live: dumpvdl2 + a 2.5M→2.1M resampling feeder
 
 **r2-mode `vdl2`** on the discone: dumpvdl2 2.6.0 (+libacars 2.2.1, source

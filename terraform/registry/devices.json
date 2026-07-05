@@ -129,6 +129,26 @@
       "bias_tee": false,
       "usb_controller": "beelink"
     },
+    "rtl-v4-ais-attic": {
+      "_comment": "STAGED (present:false) — the RTL v4/AIS001's ATTIC seat, waiting on the antenna hardware ordered 2026-07-05 (Mini-Circuits ZFSC-2-1B+ 2-way for the Shakespeare 5120, + Nooelec LaNA + 4-way for the discone multicoupler). The basement V4 heard NOTHING in 6+ h; the 5120 is a MARINE VHF antenna (156-162 native) doing FM duty — its split AIS leg (pre-FM-bandpass) is the best 162 MHz aperture owned. ARRIVAL RUNBOOK: (1) install the 2-way splitter on the 5120 feed AHEAD of the FM bandpass — bandpass leg -> dx-R2 A as today, new leg -> V4; (2) move the V4 to the attic Pi USB (prefer a port away from the dx-R2's controller — 8 Msps hub budget); (3) flip THIS entry present:true and rtl-v4-ais (sdr-indoor) present:false; (4) rsync + terraform apply -target=module.pi_acquisition -target=module.indoor_acquisition; (5) on .83 edit /etc/scanner-compute/ais.env AIS_SOURCE_HOST=radio.srvr + restart ais.service; (6) verify: rtltcp@rtl-v4-ais-attic active on the Pi, AIS-catcher CPU ~10%, first vessels on ais.rg2.io; (7) update AIS_STATION_NAME + registry/docs. FM sanity check after splitter install: /fm.mp3 still clean (the split costs FM ~3.4 dB — strong local KGMO shrugs).",
+      "present": false,
+      "host": "radio.srvr",
+      "soapy_args": "driver=rtlsdr",
+      "serial": "AIS001",
+      "antenna": "single",
+      "feed": "Shakespeare 5120 marine whip (attic) via ZFSC-2-1B+ split, pre-FM-bandpass leg",
+      "filter": "none",
+      "role": "ais",
+      "domain": "ais",
+      "transport": "rtl-tcp",
+      "wire_format": "CU8",
+      "endpoint": "tcp://radio.srvr:1234",
+      "port": 1234,
+      "freq_hz": 162000000,
+      "sample_rate_default": 1536000,
+      "bias_tee": false,
+      "usb_controller": "B"
+    },
     "rtl-v4-ais": {
       "_comment": "RTL-SDR Blog V4 (RTL2832U/R828D) in the sdr-indoor LXC (908/.90) — dedicated AIS receiver, 161.975/162.025 MHz (channels A+B in one slice; AIS-catcher's default 1536k covers both). Serial to be BURNED to AIS001 (ships 00000001, which collides with p24's dump978 dongle scheme); remember the beelink VBUS gotcha — a serial burn needs a PHYSICAL replug to take. Served as serial-pinned rtl_tcp (rtltcp@rtl-v4-ais, the pi-wxsat hard-fail wrapper) because AIS-catcher speaks rtl_tcp natively; consumer = ais.service on scanner-compute (.83), web UI :8100. DRIVER NOTE: the V4's R828D + notch arrangement needs V4-aware librtlsdr — if noble's stock rtl-sdr tunes it wrong (sanity-check: broadcast-FM scan shows nothing on a connected antenna), build the rtl-sdr-blog fork in the LXC (install-if-absent). Antenna: 162 MHz whip/vertical (Cape Girardeau = Mississippi River barge traffic; the discone stays out of AIS duty). Bias tee available in-software if a masthead LNA ever appears.",
       "present": true,

@@ -107,11 +107,21 @@ mkdir -p /etc/sdr-source
 if [ -f /etc/sdr-source/${id}.env ]; then
   echo "    /etc/sdr-source/${id}.env exists - keeping it"
 else
+%{ if dev.transport == "rtl-tcp" ~}
+  cat > /etc/sdr-source/${id}.env <<'EOF'
+# rtl_tcp source config for device '${id}' (rendered from the device registry).
+# Tuning (freq/rate/gain) is driven by the CLIENT over the rtl_tcp protocol.
+# Selection is by serial, never index (index order is unstable multi-dongle).
+RTLTCP_SERIAL=${dev.serial}
+RTLTCP_PORT=${dev.port}
+EOF
+%{ else ~}
   cat > /etc/sdr-source/${id}.env <<'EOF'
 # Source server config for device '${id}' (rendered from the device registry).
 SOAPY_PORT=${dev.port}
 SOAPY_DEVICE_ARGS=${dev.soapy_args}
 EOF
+%{ endif ~}
   echo "    wrote /etc/sdr-source/${id}.env (port ${dev.port})"
 fi
 %{ endfor ~}
@@ -141,6 +151,45 @@ EOF
 # Substitute the detected server path (use # as delimiter — path has slashes).
 sed -i "s#__SERVER_BIN__#$${SERVER_BIN}#" /etc/systemd/system/sdr-source@.service
 
+echo "==> rtltcp@.service unit + serial-resolving wrapper (rtl-tcp transport)"
+# For registry devices with transport rtl-tcp (e.g. the V4/AIS001's attic seat):
+# a serial-pinned rtl_tcp server, hard-failing if the serial is absent so it can
+# never grab another dongle (the sdr-indoor / pi-wxsat pattern). Dormant until
+# such a device is present:true.
+command -v rtl_test >/dev/null 2>&1 || apt-get install -y -qq rtl-sdr
+cat > /usr/local/sbin/rtltcp-serve.sh <<'EOF'
+#!/usr/bin/env bash
+# Serve one RTL dongle (selected STRICTLY by serial) over rtl_tcp on the LAN.
+set -uo pipefail
+. "/etc/sdr-source/$1.env"
+idx="$(timeout 5 rtl_test 2>&1 | grep "SN: $${RTLTCP_SERIAL}" | grep -oE '^[[:space:]]*[0-9]+:' | tr -dc '0-9' | head -c3)"
+if [ -z "$${idx}" ]; then
+  echo "rtltcp-serve[$1]: no dongle with serial '$${RTLTCP_SERIAL}' — refusing to serve another device" >&2
+  exit 1
+fi
+echo "rtltcp-serve[$1]: serial=$${RTLTCP_SERIAL} (index $${idx}) on 0.0.0.0:$${RTLTCP_PORT}"
+exec rtl_tcp -d "$${idx}" -a 0.0.0.0 -p "$${RTLTCP_PORT}"
+EOF
+chmod +x /usr/local/sbin/rtltcp-serve.sh
+
+cat > /etc/systemd/system/rtltcp@.service <<'EOF'
+[Unit]
+# Soft-retry forever if the dongle isn't enumerated yet.
+StartLimitIntervalSec=0
+Description=rtl_tcp source server for %i (acquisition tier, serial-pinned)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/rtltcp-serve.sh %i
+Restart=always
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 systemctl daemon-reload
 
 # Intentionally NOT enabling/starting any sdr-source@ instance: the dx-R2 is
@@ -150,6 +199,17 @@ systemctl daemon-reload
 # Exception (by hand, at cutover — not here): sdr-source@rtl-2838 MAY be
 # enabled at boot once the Pi's EMS job is retired (SCHEDULER_EMS_DEFAULT=false)
 # — its only client is the rack scanner-compute, so there is no contention.
+#
+# rtl-tcp transport devices ARE enabled+started here: each is dedicated to
+# exactly one network consumer (no dx-R2-style contention), and the unit
+# soft-retries until its dongle appears.
+%{ for id, dev in devices ~}
+%{ if dev.transport == "rtl-tcp" ~}
+systemctl enable rtltcp@${id} >/dev/null 2>&1
+systemctl restart rtltcp@${id} || true
+echo "    rtltcp@${id} enabled+restarted (port ${dev.port}, serial ${dev.serial})"
+%{ endif ~}
+%{ endfor ~}
 echo "==> provisioning complete (units laid down, not started)"
 %{ for id, dev in devices ~}
 echo "    device '${id}' -> sdr-source@${id} on port ${dev.port} (${dev.soapy_args})"
