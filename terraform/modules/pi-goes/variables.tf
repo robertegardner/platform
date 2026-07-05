@@ -41,3 +41,28 @@ variable "goes_output_dir" {
   type        = string
   default     = "/home/rgardner/goes_output"
 }
+
+# --- AIS on the GOES Pi (temporary interim, 2026-07) ------------------------
+# The AIS RTL v4 (serial AIS001) is being relocated outdoors onto goes.srvr as a
+# stop-gap until the attic 5120-split seat (rtl-v4-ais-attic) is built. goes.srvr
+# reaches the rack over a jittery ~40 Mbps wireless bridge, so unlike the indoor
+# LXC we do NOT ship raw IQ (rtl_tcp) — AIS-catcher DECODES on the Pi and forwards
+# tiny NMEA to the rack (mirrors how GOES itself decodes local + ships small).
+# Present-gated: 0 devices (present:false) => the provisioner writes no AIS unit.
+variable "ais_devices" {
+  description = "The AIS device homed on goes.srvr (0 or 1: rtl-v4-ais-goes). Present-gated — empty means no AIS-catcher unit is laid down."
+  type        = any
+  default     = {}
+}
+
+variable "ais_nmea_host" {
+  description = "Rack host (scanner-compute .83) that AIS-catcher on the Pi forwards decoded NMEA to over UDP"
+  type        = string
+  default     = ""
+}
+
+variable "ais_nmea_port" {
+  description = "UDP port on ais_nmea_host that receives the Pi's decoded AIS NMEA"
+  type        = number
+  default     = 10110
+}

@@ -151,7 +151,7 @@
     },
     "rtl-v4-ais": {
       "_comment": "RTL-SDR Blog V4 (RTL2832U/R828D) in the sdr-indoor LXC (908/.90) — dedicated AIS receiver, 161.975/162.025 MHz (channels A+B in one slice; AIS-catcher's default 1536k covers both). Serial to be BURNED to AIS001 (ships 00000001, which collides with p24's dump978 dongle scheme); remember the beelink VBUS gotcha — a serial burn needs a PHYSICAL replug to take. Served as serial-pinned rtl_tcp (rtltcp@rtl-v4-ais, the pi-wxsat hard-fail wrapper) because AIS-catcher speaks rtl_tcp natively; consumer = ais.service on scanner-compute (.83), web UI :8100. DRIVER NOTE: the V4's R828D + notch arrangement needs V4-aware librtlsdr — if noble's stock rtl-sdr tunes it wrong (sanity-check: broadcast-FM scan shows nothing on a connected antenna), build the rtl-sdr-blog fork in the LXC (install-if-absent). Antenna: 162 MHz whip/vertical (Cape Girardeau = Mississippi River barge traffic; the discone stays out of AIS duty). Bias tee available in-software if a masthead LNA ever appears.",
-      "present": true,
+      "present": false,
       "host": "sdr-indoor",
       "soapy_args": "driver=rtlsdr",
       "serial": "AIS001",
@@ -168,6 +168,26 @@
       "sample_rate_default": 1536000,
       "bias_tee": false,
       "usb_controller": "beelink"
+    },
+    "rtl-v4-ais-goes": {
+      "_comment": "INTERIM (2026-07, present:false until the hardware moves) — the AIS RTL v4 (serial AIS001) relocated OUTDOORS onto goes.srvr as a stop-gap (the basement antenna heard 0 vessels), until the attic 5120-split seat (rtl-v4-ais-attic) is built. UNLIKE the indoor LXC seat this is NOT rtl_tcp: goes.srvr reaches the rack over a jittery ~40 Mbps wireless bridge, so streaming ~25 Mbps of raw IQ is untenable. Instead AIS-catcher DECODES on the Pi (pi-goes ais-catcher.service, serial-pinned + hard-fail like goes.service) and forwards decoded NMEA over UDP to scanner-compute :10110, which aggregates + feeds aiscatcher.org + serves ais.rg2.io (.83 ais.env AIS_INPUT_MODE=udp). MIGRATION: move the V4+whip to a free goes.srvr USB port + mount the whip outside; restart goes.service+wxsat-rtltcp (re-pin indices post-reenum); enable+start ais-catcher; flip THIS present:true and rtl-v4-ais present:false; on .90 disable rtltcp@rtl-v4-ais; on .83 set ais.env AIS_INPUT_MODE=udp + station name + restart ais.service. Do it when no Meteor pass is in progress. A local map is also served on goes.srvr:8100.",
+      "present": true,
+      "host": "goes.srvr",
+      "soapy_args": "driver=rtlsdr",
+      "serial": "AIS001",
+      "antenna": "single",
+      "feed": "162 MHz whip (outdoor, reused from the indoor seat)",
+      "filter": "none",
+      "role": "ais",
+      "domain": "ais",
+      "transport": "ais-catcher-nmea",
+      "wire_format": "CU8",
+      "endpoint": "udp://192.168.6.83:10110",
+      "web_port": 8100,
+      "freq_hz": 162000000,
+      "sample_rate_default": 1536000,
+      "bias_tee": false,
+      "usb_controller": "goes"
     },
     "goes": {
       "_comment": "GOES-19 HRIT/EMWIN geostationary downlink on goes.srvr (a dedicated Pi 5): Nooelec SmArTee RTL-SDR + Sawbird GOES LNA + dish. UNLIKE every other device, GOES is geostationary/continuous, so SatDump runs `live goes_hrit` ON THE PI (decode does NOT move to the rack). The Pi's goes.service command (gain/freq/samplerate) is hand-tuned and KEPT-IF-ABSENT by the pi-goes provisioner — do not auto-rewrite it from this registry (these values are documentary defaults used only on a fresh install). The rack LXC goes-archive (903/.85) rsync-PULLS goes_output and serves the gallery + goes.rg2.io API + the weather2 headline image. domain:goes keeps it out of the radio-compute device loops.",

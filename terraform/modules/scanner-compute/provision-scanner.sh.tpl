@@ -431,11 +431,20 @@ if [ -f /etc/scanner-compute/ais.env ]; then
 else
   cat > /etc/scanner-compute/ais.env <<'E'
 # AIS decode settings (SOURCED by bash — quote anything with spaces/parens).
-# Source = the indoor RTL v4's rtl_tcp on sdr-indoor. Station lat/lon center
-# the web-UI map. AIS_COMMUNITY_SHARE: on / off / <aiscatcher.org key>.
+# Default input = the indoor RTL v4's rtl_tcp on sdr-indoor. Station lat/lon
+# center the web-UI map. AIS_COMMUNITY_SHARE: on / off / <aiscatcher.org key>.
+#
+# AIS_INPUT_MODE: rtltcp (read a remote rtl_tcp SDR at AIS_SOURCE_*) or udp
+# (ingest already-decoded NMEA over UDP — e.g. AIS-catcher running ON goes.srvr
+# for the 2026-07 outdoor-whip trial, so raw IQ never crosses goes.srvr's flaky
+# wireless bridge). In udp mode AIS_SOURCE_* are ignored: this box only
+# aggregates the remote NMEA, feeds the community map, and serves the web UI.
+AIS_INPUT_MODE=rtltcp
 AIS_SOURCE_HOST=192.168.6.90
 AIS_SOURCE_PORT=1234
 AIS_SOURCE_RATE=1536000
+AIS_UDP_BIND=0.0.0.0
+AIS_UDP_PORT=10110
 AIS_WEB_PORT=8100
 AIS_STATION_NAME="Cape Girardeau (RTL v4 indoor)"
 AIS_LAT=
@@ -452,7 +461,13 @@ else
 #!/usr/bin/env bash
 set -euo pipefail
 . /etc/scanner-compute/ais.env
-exec AIS-catcher -t "$AIS_SOURCE_HOST" "$AIS_SOURCE_PORT" -s "$AIS_SOURCE_RATE" \
+if [ "$${AIS_INPUT_MODE:-rtltcp}" = udp ]; then
+  # Decode happens upstream (AIS-catcher on the receiver Pi); ingest its NMEA.
+  IN=(-x "$${AIS_UDP_BIND:-0.0.0.0}" "$${AIS_UDP_PORT:-10110}")
+else
+  IN=(-t "$AIS_SOURCE_HOST" "$AIS_SOURCE_PORT" -s "$AIS_SOURCE_RATE")
+fi
+exec AIS-catcher "$${IN[@]}" \
   -X "$${AIS_COMMUNITY_SHARE:-off}" -N "$AIS_WEB_PORT" \
   $${AIS_LAT:+LAT $AIS_LAT} $${AIS_LON:+LON $AIS_LON} \
   STATION "$${AIS_STATION_NAME:-Cape Girardeau}"

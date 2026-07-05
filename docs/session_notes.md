@@ -4,6 +4,44 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-05 PM(5) — AIS RTL v4 relocated to the GOES Pi (decode-on-Pi, NMEA to rack)
+
+The basement V4 heard 0 vessels, so AIS001 moved OUTDOORS onto goes.srvr as an
+INTERIM (until the attic 5120-split seat `rtl-v4-ais-attic`). USB/power analysis
+of BOTH candidate Pis first: **goes.srvr** (Pi 5, PoE) = GREEN — `throttled=0x0`,
+EXT5V steady, 2 dongles on separate USB2 hubs + 2 free ports; a 3rd dongle fits
+the 1.6 A cap easily (later CONFIRMED live: 3 dongles, throttled=0x0, +1 °C). The
+**attic Pi radio.srvr** = Pi 5 too but **thermally throttling** (`0xe0006`,
+84.5 °C, VDD_CORE 3.0 A) with a past USB over-current trip; its SDR hub is
+externally powered (user) so USB power is fine, and AIS adds only a low-CPU
+source server so thermals aren't an AIS blocker — but the 84.5 °C throttle is a
+pre-existing cooling issue worth addressing on its own.
+
+KEY design driver: **goes.srvr reaches the rack over a jittery ~40 Mbps wireless
+bridge** (6/13 ms RTT, ~5 MB/s), so streaming raw AIS IQ (~25 Mbps @1536k) is
+untenable. Chose **decode-on-Pi** (mirrors GOES: decode local, ship small):
+built AIS-catcher on goes.srvr; `ais-catcher.service` (serial-pinned + hard-fail
+like goes.service, `-d AIS001`, `-X off`) decodes locally and forwards NMEA →
+`.83:10110`; `.83` `ais.service` gained env `AIS_INPUT_MODE=udp` (`-x`) so it
+keeps the community feed (user key) + `ais.rg2.io` UNCHANGED — only the RF front
+end moved. Hot-plugging AIS001 shifted RTL indices (now 0=Meteor,1=AIS,2=GOES);
+GOES survived (handle persists) and both goes/wxsat-rtltcp re-pin by SERIAL on
+restart (did so cleanly). Disabled `.90` `rtltcp@rtl-v4-ais` (NWR001 untouched);
+registry `rtl-v4-ais-goes` present:true / `rtl-v4-ais` present:false; pi-goes
+gained a present-gated AIS block (`ais_devices` var, `ais_nmea_host`).
+`terraform validate` ✅.
+
+Chain PROVEN end-to-end (real decodes at 17:25, MMSI 366989830/367371410 at
+−45…−60 dBm). But currently **0 vessels** — diagnosed NOT a fault: antenna live
+(FM 96.5 very strong, NWR 162.55 strong), yet a gain sweep 49.6→22.9 gave 0 over
+~200 s, which RULES OUT front-end overload (low gains would've recovered AIS) and
+the NWR carrier is digitally rejected by the 25 kHz channel filter. → traffic-
+limited (river AIS is bursty; the 17:25 vessels transited out), or the just-
+elevated whip lost clean river line-of-sight while keeping strong local FM/NWR.
+Left at default gain (the known-good 17:25 config). OPEN: confirm vessels return
+over time on `goes.srvr:8100` / the community map; the Flamingo FM band-stop is a
+good weak-signal-headroom add (FM is 46 dB over floor) but won't create traffic.
+
 ## 2026-07-05 PM(4) — LOCAL GOES LAYERS in the radar GUI (geos→mercator warp)
 
 wxr.rg2.io now overlays the SELF-RECEIVED GOES-19 imagery under the radar as

@@ -9,6 +9,9 @@ locals {
   # being true, which is the signal we want.
   dev = one(values(var.devices))
 
+  # AIS on the GOES Pi is present-gated (0 or 1). null when absent.
+  ais_dev = length(var.ais_devices) > 0 ? one(values(var.ais_devices)) : null
+
   provision_script = templatefile("${path.module}/provision-goes.sh.tpl", {
     frequency_hz = try(local.dev.freq_hz, 1694100000)
     samplerate   = try(local.dev.sample_rate_default, 2400000)
@@ -23,6 +26,13 @@ locals {
     # watch_grace_min suppresses action right after a (re)start to avoid loops.
     watch_stale_min = 10
     watch_grace_min = 5
+    # AIS (interim): present-gated AIS-catcher decode + NMEA forward to the rack.
+    ais_present   = local.ais_dev != null
+    ais_serial    = try(local.ais_dev.serial, "AIS001")
+    ais_rate      = try(local.ais_dev.sample_rate_default, 1536000)
+    ais_web_port  = try(local.ais_dev.web_port, 8100)
+    ais_nmea_host = var.ais_nmea_host
+    ais_nmea_port = var.ais_nmea_port
   })
 }
 
@@ -33,6 +43,7 @@ resource "null_resource" "provision" {
   triggers = {
     provision_hash = sha256(local.provision_script)
     devices        = jsonencode(var.devices)
+    ais_devices    = jsonencode(var.ais_devices)
     goes_aim_hash  = filesha256("${path.module}/goes_aim.py")
   }
 

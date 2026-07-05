@@ -273,4 +273,75 @@ systemctl enable goes-watch.timer >/dev/null 2>&1 || true
 systemctl restart goes-watch.timer || true
 echo "    goes-watch.timer: $(systemctl is-active goes-watch.timer 2>/dev/null) (stale ${watch_stale_min}m, grace ${watch_grace_min}m)"
 
+# --- 7) AIS decode (interim 2026-07: AIS001 relocated outdoors onto this Pi) -
+%{ if ais_present ~}
+# The AIS RTL v4 (serial ${ais_serial}) was moved to goes.srvr as a stop-gap
+# until the attic 5120-split seat (rtl-v4-ais-attic) is built. This Pi's uplink
+# is a jittery wireless bridge, so we DECODE here (AIS-catcher) and forward tiny
+# NMEA to the rack rather than stream ~25 Mbps of raw IQ (mirrors GOES: decode
+# local, ship small). Serial-pinned + HARD-FAIL, same guard as goes.service /
+# wxsat-rtltcp — it never grabs the GOES SMArTee or the Meteor Nooelec.
+if ! command -v AIS-catcher >/dev/null 2>&1; then
+  echo "    WARN: AIS-catcher not installed — build it (source); ais-catcher.service will fail until then"
+fi
+install -d -m 0755 /etc/ais
+if [ -f /etc/ais/ais.env ]; then
+  echo "    /etc/ais/ais.env exists - keeping it"
+else
+  cat > /etc/ais/ais.env <<EOF
+# AIS-catcher on goes.srvr: decode AIS001 locally, forward NMEA to the rack.
+# Gain defaults to AIS-catcher's RTL AGC (good for AIS). NMEA dest = the
+# scanner-compute box, which aggregates + feeds the community + serves the map.
+AIS_SERIAL=${ais_serial}
+AIS_RATE=${ais_rate}
+AIS_WEB_PORT=${ais_web_port}
+AIS_NMEA_HOST=${ais_nmea_host}
+AIS_NMEA_PORT=${ais_nmea_port}
+EOF
+  echo "    wrote /etc/ais/ais.env"
+fi
+
+cat > /usr/local/sbin/ais-catcher.sh <<'EOF'
+#!/usr/bin/env bash
+# platform-managed (pi-goes): serial-pin AIS-catcher to the AIS V4 and HARD-FAIL
+# if it isn't enumerated — never fall back to another RTL (GOES / Meteor).
+set -u
+. /etc/ais/ais.env
+have="$(timeout 5 rtl_test 2>&1 | grep "SN: $${AIS_SERIAL}" || true)"
+if [ -z "$${have}" ]; then
+  echo "ais-catcher: no RTL with serial $${AIS_SERIAL} — refusing (would risk GOES/Meteor)" >&2
+  exit 1
+fi
+# -X off: the community feed (aiscatcher.org) belongs to the RACK station (.83),
+# which holds the sharing key + station coords — the Pi only decodes + forwards.
+exec /usr/local/bin/AIS-catcher -d $${AIS_SERIAL} -s $${AIS_RATE} \
+  -u $${AIS_NMEA_HOST} $${AIS_NMEA_PORT} -N $${AIS_WEB_PORT} -X off
+EOF
+chmod +x /usr/local/sbin/ais-catcher.sh
+
+cat > /etc/systemd/system/ais-catcher.service <<'EOF'
+[Unit]
+Description=AIS-catcher (AIS001 outdoor @ goes.srvr) — local decode, NMEA -> rack
+Documentation=https://github.com/robertegardner/platform
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/sbin/ais-catcher.sh
+Restart=always
+RestartSec=10
+StartLimitIntervalSec=0
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable ais-catcher.service >/dev/null 2>&1 || true
+systemctl restart ais-catcher.service || true
+echo "    ais-catcher: $(systemctl is-active ais-catcher.service) (serial ${ais_serial} -> NMEA ${ais_nmea_host}:${ais_nmea_port})"
+%{ else ~}
+echo "    AIS not homed on goes.srvr (rtl-v4-ais-goes present:false) — no AIS unit laid down"
+%{ endif ~}
+
 echo "==> pi-goes done."

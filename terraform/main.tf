@@ -36,6 +36,11 @@ locals {
   # Extra dongles homed on the attic Pi itself (host == radio.srvr) outside the
   # radio/scanner domains — e.g. the staged V4/AIS attic seat (rtl-tcp served).
   pi_hosted_extras = { for id, d in local.present_devices : id => d if lookup(d, "host", "") == "radio.srvr" }
+  # AIS temporarily relocated onto the GOES Pi (interim, 2026-07 — until the
+  # attic 5120 split). Served by pi_goes as a LOCAL AIS-catcher decode that
+  # forwards NMEA to the rack (goes.srvr's uplink is a wireless bridge, so no raw
+  # IQ). Present-gated: empty until rtl-v4-ais-goes flips present:true.
+  goes_ais_devices = { for id, d in local.present_devices : id => d if lookup(d, "host", "") == "goes.srvr" && d.domain == "ais" }
 }
 
 # Tier 1 — Acquisition (Pi, bare metal). NO container resource.
@@ -76,6 +81,9 @@ module "pi_goes" {
   ssh_user             = var.goes_ssh_user
   ssh_private_key_path = var.ssh_private_key_path
   devices              = local.goes_devices
+  # Interim AIS (present-gated): decode on the Pi, forward NMEA to scanner-compute.
+  ais_devices   = local.goes_ais_devices
+  ais_nmea_host = var.scanner_compute_ip
 }
 
 # NOTE: no proxmox_virtual_environment_pool here — the deploy API token lacks
