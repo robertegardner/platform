@@ -80,6 +80,17 @@ GEOCOLOR_CAPE_PATH = os.path.join(GEOCOLOR_DIR, "geocolor_cape.jpg")   # headlin
 GEOCOLOR_CONUS_PATH = os.path.join(GEOCOLOR_DIR, "geocolor_conus.jpg")
 CROP_BOX = tuple(int(x) for x in
                  os.environ.get("GOES_CROP_BOX", "1878,758,2321,1000").split(","))
+# Viewer zoom views (the dialog's Full/CONUS/Local pills, mirroring the GeoColor
+# inset): pixel boxes on the 5424² fixed-grid full disk, scaled fractionally to
+# each image's real size (L2 full-disk products render smaller). "local" is the
+# headline Cape box; "conus" is lat 23–51 / lon −127…−65 projected through the
+# GOES-East geos math (+12 px margin) — GOES is geostationary, so both are constant.
+VIEW_REF = 5424.0
+VIEW_BOXES = {
+    "local": CROP_BOX,
+    "conus": tuple(int(x) for x in os.environ.get(
+        "GOES_VIEW_CONUS_BOX", "570,402,3223,1578").split(",")),
+}
 HOME_LAT = float(os.environ.get("GOES_HOME_LAT", "37.30"))
 HOME_LON = float(os.environ.get("GOES_HOME_LON", "-89.52"))
 _win = os.environ.get("GOES_LOCAL_SCAN_WINDOW", "0.020,0.020").split(",")
@@ -597,6 +608,42 @@ def ensure_preview(relpath):
     return _scaled(relpath, PREVIEW_W, "preview")
 
 
+def ensure_view(relpath, view, overlay=False):
+    """Cached JPEG crop of a full-disk archive image to a named VIEW_BOXES box
+    (scaled from the 5424² reference grid to the image's real size). The crop is
+    NATIVE resolution — the whole point is local detail without shipping the raw
+    PNG. Returns the cached absolute path, or None."""
+    box = VIEW_BOXES.get(view)
+    src = _safe_path(relpath)
+    if not box or not src:
+        return None
+    out = os.path.join(DERIVED, "views", relpath.replace(os.sep, "__")
+                       + "__" + view + ("_ov" if overlay else "") + ".jpg")
+    try:
+        if os.path.exists(out) and os.path.getmtime(out) >= os.path.getmtime(src):
+            return out
+        with _GEN_SEM:                       # bound concurrent 5424² decodes
+            if os.path.exists(out) and os.path.getmtime(out) >= os.path.getmtime(src):
+                return out                   # built by another thread while we waited
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with Image.open(src) as im:
+                fx, fy = im.width / VIEW_REF, im.height / VIEW_REF
+                b = (max(0, int(box[0] * fx)), max(0, int(box[1] * fy)),
+                     min(im.width, int(box[2] * fx)), min(im.height, int(box[3] * fy)))
+                if b[2] - b[0] < 8 or b[3] - b[1] < 8:
+                    return None              # image too small / box degenerate
+                crop = im.crop(b)
+                if overlay:
+                    cfg = read_projection(os.path.dirname(src))
+                    if cfg:
+                        crop = draw_overlay(crop, cfg, b[0], b[1])
+                crop.convert("RGB").save(out, "JPEG", quality=JPEG_Q, optimize=True)
+        return out
+    except (OSError, ValueError) as e:
+        log(f"view crop failed {src}: {e}")
+        return None
+
+
 def _pregen_loop():
     """Background worker: pre-generate the grid thumbnail + viewer preview for each
     capture's preferred composite, so browsing never blocks on a ~1s PNG decode.
@@ -1007,7 +1054,7 @@ dialog .dh select,dialog .dh button{background:#1a2433;color:var(--text);border:
 <div class="tabs" id="tabs"></div>
 <div class="grid" id="grid"><div class="empty">loading…</div></div>
 </div>
-<dialog id="dlg"><div class="dh"><select id="comp"></select><label class="dim" style="display:flex;align-items:center;gap:.3rem"><input type="checkbox" id="ovl">overlay</label><button id="loopbtn" class="dim" style="background:#1a2433;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:.2rem .55rem;cursor:pointer">&#9654; Loop</button><span id="loopctl" style="display:none;align-items:center;gap:.4rem"><input type="range" id="lframes" min="6" max="48" value="18" style="width:88px"><span class="dim" id="lframesn">18f</span><select id="lspeed" style="background:#0d1420;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:.15rem"><option value="400">slow</option><option value="250" selected>med</option><option value="120">fast</option></select><a class="dim" id="gifdl" download="goes-loop.gif" style="text-decoration:underline">&#8595; GIF</a></span><a class="dim" id="full" target="_blank" rel="noopener" style="text-decoration:underline">full res &#8595;</a><span class="dim" id="dlgmeta"></span><button id="dlgx">close</button></div><div id="desc" style="color:var(--dim);font-size:.84rem;padding:.1rem .2rem .5rem;max-width:70ch"></div><img id="dlgimg" alt=""><div id="legend"></div></dialog>
+<dialog id="dlg"><div class="dh"><select id="comp"></select><span id="dviews" style="display:none;gap:.35rem"></span><label class="dim" style="display:flex;align-items:center;gap:.3rem"><input type="checkbox" id="ovl">overlay</label><button id="loopbtn" class="dim" style="background:#1a2433;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:.2rem .55rem;cursor:pointer">&#9654; Loop</button><span id="loopctl" style="display:none;align-items:center;gap:.4rem"><input type="range" id="lframes" min="6" max="48" value="18" style="width:88px"><span class="dim" id="lframesn">18f</span><select id="lspeed" style="background:#0d1420;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:.15rem"><option value="400">slow</option><option value="250" selected>med</option><option value="120">fast</option></select><a class="dim" id="gifdl" download="goes-loop.gif" style="text-decoration:underline">&#8595; GIF</a></span><a class="dim" id="full" target="_blank" rel="noopener" style="text-decoration:underline">full res &#8595;</a><span class="dim" id="dlgmeta"></span><button id="dlgx">close</button></div><div id="desc" style="color:var(--dim);font-size:.84rem;padding:.1rem .2rem .5rem;max-width:70ch"></div><img id="dlgimg" alt=""><div id="legend"></div></dialog>
 <script>
 var $=function(i){return document.getElementById(i)};var IMG="/api/goes/image/";
 var GROUPS=[];var cur=null;var CAPS=[];
@@ -1041,11 +1088,20 @@ function render(){var cs=CAPS;
     return '<div class="card" data-id="'+esc(c.id)+'"><img loading="lazy" src="'+t+'"><div class="m"><b>'+fmt(c.timestamp)+'</b>'+c.composites.length+' composite(s) · '+c.bands.length+' band(s)</div></div>'}).join(''):'<div class="empty">no captures in this group yet</div>';
   Array.prototype.forEach.call($('grid').children,function(el){el.addEventListener('click',function(){open(el.getAttribute('data-id'))})});}
 var looping=false;
+var DV_LABELS={full:'Full disk',conus:'CONUS',local:'Local'};
+var dlgView=localStorage.getItem('dlgView')||'full';
 function open(id){var c=CAPS.find(function(x){return x.id===id});if(!c)return;
   var opts=c.composites.concat(c.bands);
+  var zoomable=c.sector==='Full Disk';  // ABI Full Disk + the L2 full-disk products
   $('comp').innerHTML=opts.map(function(o){return '<option value="'+esc(o)+'">'+esc(o.replace('abi_rgb_','').replace(/_/g,' ').replace('.png',''))+'</option>'}).join('');
   $('dlgmeta').textContent=c.sector+' · '+fmt(c.timestamp);
   function animQS(fmt){return '/api/goes/anim?group='+encodeURIComponent(c.group||'')+'&comp='+encodeURIComponent($('comp').value)+'&n='+$('lframes').value+'&ms='+$('lspeed').value+'&fmt='+fmt;}
+  function viewPills(){if(!zoomable){$('dviews').style.display='none';return;}
+    $('dviews').style.display='inline-flex';
+    $('dviews').innerHTML=['full','conus','local'].map(function(k){
+      return '<button class="tab'+(k===dlgView?' on':'')+'" style="padding:.15rem .55rem;font-size:.72rem" data-v="'+k+'">'+DV_LABELS[k]+'</button>'}).join('');
+    Array.prototype.forEach.call($('dviews').children,function(b){b.onclick=function(){
+      if(looping)return;dlgView=b.getAttribute('data-v');localStorage.setItem('dlgView',dlgView);viewPills();show();}});}
   function show(){
     if(looping){$('lframesn').textContent=$('lframes').value+'f';$('gifdl').href=animQS('gif');
       $('loopbtn').innerHTML='&#8987; building…';
@@ -1054,14 +1110,18 @@ function open(id){var c=CAPS.find(function(x){return x.id===id});if(!c)return;
       $('dlgimg').src=animQS('webp');return;}
     $('dlgimg').onload=null;$('dlgimg').onerror=null;
     var rel=encodeURI(c.dir+'/'+$('comp').value);
-    $('dlgimg').src=$('ovl').checked?(IMG+rel+'?overlay=1'):(IMG+'preview/'+rel);  // light preview, not the 23MB raw
+    if(zoomable&&dlgView!=='full'){  // server-side crop — local detail, no 23MB PNG
+      $('dlgimg').onerror=function(){$('dlgimg').onerror=null;$('dlgimg').src=IMG+'preview/'+rel;};
+      $('dlgimg').src=IMG+'view/'+dlgView+'/'+rel+($('ovl').checked?'?overlay=1':'');}
+    else $('dlgimg').src=$('ovl').checked?(IMG+rel+'?overlay=1'):(IMG+'preview/'+rel);  // light preview, not the 23MB raw
     $('full').href=IMG+rel;}
   function setLoop(on){looping=on;$('loopctl').style.display=on?'inline-flex':'none';
-    $('loopbtn').innerHTML=on?'&#10073;&#10073; Still':'&#9654; Loop';$('ovl').parentNode.style.opacity=on?'.4':'1';show();}
+    $('loopbtn').innerHTML=on?'&#10073;&#10073; Still':'&#9654; Loop';$('ovl').parentNode.style.opacity=on?'.4':'1';
+    $('dviews').style.opacity=on?'.4':'1';show();}
   $('loopbtn').onclick=function(){setLoop(!looping)};
   $('lframes').oninput=function(){if(looping)show()};$('lspeed').onchange=function(){if(looping)show()};
   function loadDesc(){fetch('/api/goes/describe?comp='+encodeURIComponent($('comp').value),{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){$('desc').textContent=d.desc||'';}).catch(function(){$('desc').textContent=''})}
-  $('comp').value=c.preferred||opts[0];setLoop(false);loadDesc();$('comp').onchange=function(){show();loadDesc()};$('ovl').onchange=show;
+  $('comp').value=c.preferred||opts[0];viewPills();setLoop(false);loadDesc();$('comp').onchange=function(){show();loadDesc()};$('ovl').onchange=show;
   $('legend').innerHTML='';
   fetch('/api/goes/legend?group='+encodeURIComponent(c.group||''),{cache:'no-store'}).then(function(r){return r.json()}).then(function(g){
     if(!g||!g.colors)return;
@@ -1312,6 +1372,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/api/goes/image/preview/"):
             rel = path[len("/api/goes/image/preview/"):]
             p = ensure_preview(rel)
+            self._file(p) if p else self._json(404, {"error": "not found"})
+        elif path.startswith("/api/goes/image/view/"):
+            view, _, rel = path[len("/api/goes/image/view/"):].partition("/")
+            p = ensure_view(rel, view, overlay=params.get("overlay") == "1")
             self._file(p) if p else self._json(404, {"error": "not found"})
         elif path.startswith("/api/goes/image/"):
             rel = path[len("/api/goes/image/"):]
