@@ -865,7 +865,10 @@ Group=radio
 Environment=HOME=/var/lib/sdr-streams/wxsat
 EnvironmentFile=/etc/radio-compute/wxsat.env
 ExecStart=/usr/bin/python3 /opt/wxsat/wxsat_sync.py
-TimeoutStartSec=3600
+# One clean worst-case run = a slow-link rsync (up to 1800 s) + a no-lock
+# decode grind (2100 s backstop) — 3600 SIGKILLed mid-decode, skipping the
+# marker cleanup AND decode.done (the 2026-07-05 perpetual-redecode loop).
+TimeoutStartSec=7200
 EOF
 
 cat > /etc/systemd/system/wxsat-sync.timer <<'EOF'

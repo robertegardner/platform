@@ -166,6 +166,30 @@ def process(d, cfg):
         reason = (d / "capture.failed").read_text().strip()[:180]
         sched.record_outcome(meta, "failed", reason=f"Pi capture: {reason}", outdir=d.name)
     else:
+        # Bounded decode attempts. A no-lock baseband makes SatDump grind to
+        # the 2100 s backstop EVERY attempt, and if the sync unit is killed
+        # mid-grind (TimeoutStartSec) the finally-cleanup and decode.done are
+        # both skipped — so the same hopeless capture re-decodes every tick
+        # forever, pinning the relay's "decoding" status and burning 35 min of
+        # CPU per cycle (bit us 2026-07-05: a Jul-3 11-degree pass looped for
+        # ~2 days). Count the attempt BEFORE decoding so a kill still counts.
+        att_file = d / "decode.attempts"
+        try:
+            attempts = int(att_file.read_text().strip() or "0")
+        except (OSError, ValueError):
+            attempts = 0
+        if attempts >= 2:
+            sched.record_outcome(
+                meta, "failed",
+                reason=f"decode attempts exhausted ({attempts}; no lock? "
+                       f"see {d.name}/capture.log)",
+                outdir=d.name)
+            (d / "decode.done").touch()
+            return
+        try:
+            att_file.write_text(str(attempts + 1))
+        except OSError:
+            pass
         _mark_decoding(meta, d.name)
         try:
             rc, out, err = decode(d, meta)
