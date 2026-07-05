@@ -4,6 +4,33 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-05 PM — NWR wedge incident: 3 stall shapes, 3 watchdogs
+
+/wx-test.mp3 silently dead ~15 h (user caught it): **NWR001 WEDGED after
+~30 h continuous duty — indoors and cool, so heat is NOT the Nooelec's whole
+story** (device opens, tuner enumerates, rtl_test hangs at sampling; double
+`usbreset` revived it — its old signature). The outage exposed THREE distinct
+stall shapes and each got a net:
+1. **Client zero-read spin** (readStream returns 0 forever, 100% CPU, unit
+   "active") → `noaa_stream.py` stall guard: wall-clock starvation exit
+   (30 s after data / 120 s first-connect; NEVER count reads — zero-reads are
+   instant by the thousand) + 10 ms sleep so retries can't peg a core.
+2. **Spin INSIDE the SoapyRemote client lib** (state R, 100% CPU, sockets
+   CLOSE-WAIT, readStream never returns — no in-process guard can catch it)
+   → **wx-watch.timer on .84** (the fm-watch precedent): mount absent from
+   Icecast 3 checks with the unit active → restart. Covers wx-stream +
+   wx-test-stream; skips stopped/disabled chains; ignores Icecast-down.
+3. **The dongle wedge itself** (+ AIS-catcher half-open sockets after an
+   rtl_tcp bounce — "connected", 0 bytes forever) → **indoor-sdr-watch.timer
+   on .90**: per-source TCP bytes_acked flow; ESTAB + <1 MB/min twice →
+   usbreset x2 + unit restart, loud in the journal.
+All three provisioner-encoded (radio-compute wx_watch.sh + indoor-acquisition
+indoor_sdr_watch.py vendored; noaa_stream.py guard). Ops note: after ANY
+rtltcp@ bounce on .90, restart ais.service on .83 (half-open trap). Audition
+status: the Nooelec now has a recorded indoor wedge — usable WITH the
+watchdog stack, not trustworthy bare; watch wedge frequency in the
+indoor-sdr-watch journal before blessing the NWR cutover.
+
 ## 2026-07-05 — attic V4/AIS seat pre-plumbed; RF build-out hardware ordered
 
 Basement AIS verdict: **0 vessels in 6+ h** on the V4 (discone heard 2 in

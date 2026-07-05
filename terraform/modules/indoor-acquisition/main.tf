@@ -138,7 +138,8 @@ resource "null_resource" "provision" {
 
 locals {
   provision_script = templatefile("${path.module}/provision-indoor.sh.tpl", {
-    devices = var.devices
+    devices             = var.devices
+    indoor_sdr_watch_py = file("${path.module}/indoor_sdr_watch.py")
   })
 }
 

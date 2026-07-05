@@ -20,6 +20,7 @@ WX_DECIM1=20 (both must divide to the fixed 48k IF).
 import os
 import signal
 import sys
+import time
 
 import numpy as np
 import SoapySDR
@@ -122,10 +123,31 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
 
+    # Stall guard: SoapyRemote returns instant zero-reads by the thousand at
+    # startup (normal — retry), but a stream that stops YIELDING data forever
+    # (source bounce, USB re-enum on the serving host) also returns 0/timeout
+    # forever — upstream of 2026-07-05 this spun at 100% CPU for hours with the
+    # unit "active" while Icecast dropped the starved mount. Exit non-zero
+    # instead; Restart=always rebuilds the whole chain against a fresh source.
+    # Zero-reads are INSTANT (measured: thousands in <100 ms), so the guard
+    # counts wall-clock starvation, not reads: 30 s once data has flowed
+    # (120 s grace on first connect), with a small sleep so the retry loop
+    # can't busy-spin a core.
+    last_data = time.monotonic()
+    got_data = False
     while running[0]:
         sr = dev.readStream(st, [raw], chunk, timeoutUs=1_000_000)
         if sr.ret <= 0:
+            starved = time.monotonic() - last_data
+            if starved > (30.0 if got_data else 120.0):
+                sys.stderr.write(f"noaa_stream: no samples for {starved:.0f}s "
+                                 "— exiting for a clean unit restart\n")
+                sys.exit(1)
+            if sr.ret == 0:
+                time.sleep(0.01)
             continue
+        last_data = time.monotonic()
+        got_data = True
         n = sr.ret
         iq = (raw[:2 * n:2].astype(np.float32) + 1j * raw[1:2 * n:2].astype(np.float32)) / 32768.0
         iq = iq.astype(np.complex64)

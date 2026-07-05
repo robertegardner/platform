@@ -626,6 +626,42 @@ systemctl daemon-reload
 systemctl enable wx-stream.service >/dev/null 2>&1 || true
 systemctl restart wx-stream.service || true
 
+echo "==> wx-watch (NWR mount-presence watchdog)"
+# noaa_stream can stall with the unit active — including a spin INSIDE the
+# SoapyRemote client library (readStream never returns; no in-process guard
+# can catch it; bit us 2026-07-05 for 15 h). The mount vanishing from
+# Icecast covers every failure shape: absent 3 checks with the unit running
+# -> restart. Covers wx-stream and (when present) the wx-test chain.
+cat > /usr/local/sbin/wx-watch.sh <<'WXWATCHEOF'
+${wx_watch_sh}
+WXWATCHEOF
+chmod +x /usr/local/sbin/wx-watch.sh
+
+cat > /etc/systemd/system/wx-watch.service <<'EOF'
+[Unit]
+Description=NWR mount-presence watchdog (restarts a stalled wx chain)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wx-watch.sh
+EOF
+
+cat > /etc/systemd/system/wx-watch.timer <<'EOF'
+[Unit]
+Description=Run the NWR mount watchdog every minute
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=1min
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+systemctl enable wx-watch.timer >/dev/null 2>&1 || true
+systemctl restart wx-watch.timer || true
+echo "    wx-watch.timer enabled+restarted"
+
 echo "==> NOAA Weather Radio SAME alert decoder + page (wx.rg2.io)"
 # Decodes SAME/EAS alerts off /wx.mp3 (ffmpeg | multimon-ng EAS), serves a weather
 # page with a live alert banner, and on an alert fires a webhook (Home Assistant)

@@ -126,6 +126,42 @@ echo "    sdr-source@${id} enabled+restarted (port ${dev.port})"
 %{ endif ~}
 %{ endfor ~}
 
+echo "==> dongle-wedge watchdog (indoor-sdr-watch, 1-min timer)"
+# These dongles fail by WEDGING (device opens, tuner enumerates, sampling never
+# starts — first bite: NWR001 after ~30 h continuous duty, 2026-07-05). The
+# consumer-side guards recover their own processes but cannot usbreset the
+# dongle; this watchdog detects a connected-but-silent source by TCP
+# bytes_acked flow and runs the ladder that works: usbreset x2 + unit restart.
+cat > /usr/local/sbin/indoor-sdr-watch.py <<'WATCHPYEOF'
+${indoor_sdr_watch_py}
+WATCHPYEOF
+chmod +x /usr/local/sbin/indoor-sdr-watch.py
+
+cat > /etc/systemd/system/indoor-sdr-watch.service <<'EOF'
+[Unit]
+Description=Dongle-wedge watchdog (connected-but-silent sources -> usbreset + unit restart)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/indoor-sdr-watch.py
+EOF
+
+cat > /etc/systemd/system/indoor-sdr-watch.timer <<'EOF'
+[Unit]
+Description=Run the dongle-wedge watchdog every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+systemctl enable indoor-sdr-watch.timer >/dev/null 2>&1
+systemctl restart indoor-sdr-watch.timer
+echo "    indoor-sdr-watch.timer enabled+restarted"
+
 echo "==> USB visibility (informational — empty until the dongle is plugged + raw conf applied)"
 lsusb 2>/dev/null | grep -iv "root hub" || echo "    (no non-hub USB devices visible)"
 

@@ -136,6 +136,7 @@ locals {
     icecast_source_password = var.icecast_source_password
     pi_host                 = var.pi_host
     noaa_stream_py          = file("${path.module}/noaa_stream.py")
+    wx_watch_sh             = file("${path.module}/wx_watch.sh")
     wx_alert_py             = file("${path.module}/wx_alert.py")
 
     # Weather-sat (Meteor LRPT) — rack decode of p24's rtl_tcp. Empty wxsat
