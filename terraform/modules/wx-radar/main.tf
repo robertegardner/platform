@@ -130,6 +130,7 @@ resource "null_resource" "provision" {
 locals {
   provision_script = templatefile("${path.module}/provision-wx-radar.sh.tpl", {
     librewxr_upstream = var.librewxr_upstream
+    goes_upstream     = var.goes_upstream
   })
 }
 

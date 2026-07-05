@@ -102,6 +102,38 @@ export class Timeline {
   }
 }
 
+// ---- local GOES overlay (self-received imagery from the goes-archive) --------
+export function goesIndexUrl(o = {}) {
+  const { base = API_BASE } = o;
+  return `${base}/api/goes/wxlayer/index`;
+}
+
+/** Normalize the wxlayer index: constant mercator-window bounds + layers with
+ * time-ascending frames. Empty layers (or an unavailable upstream) drop out. */
+export function parseGoesIndex(json) {
+  if (!json || !json.available || !Array.isArray(json.layers)) {
+    return { bounds: null, layers: [] };
+  }
+  const layers = json.layers
+    .filter((l) => l && l.id && Array.isArray(l.frames) && l.frames.length)
+    .map((l) => ({
+      id: String(l.id),
+      label: String(l.label || l.id),
+      frames: [...l.frames].sort((a, b) => a.t - b.t),
+    }));
+  return { bounds: json.bounds || null, layers };
+}
+
+/** Newest frame with time <= t; the oldest frame when t precedes them all;
+ * the newest when t runs past the end (nowcast tail holds the last image);
+ * null when empty. */
+export function frameAtOrBefore(frames, t) {
+  if (!frames || !frames.length) return null;
+  let best = frames[0];
+  for (const f of frames) if (f.t <= t) best = f;
+  return best;
+}
+
 // ---- live-follow helpers -----------------------------------------------------
 /** Index of the newest OBSERVED (kind "past") frame — the "live" radar. The
  * timeline's last frames are nowcast forecasts, so `length-1` is NOT live.
@@ -140,6 +172,7 @@ export function encodeState(s = {}) {
   if (s.sat) p.set("sat", "1");
   if (s.arrows) p.set("arr", "1");
   if (s.coverage) p.set("cov", "1");
+  if (s.goes) p.set("g", String(s.goes));
   return "#" + p.toString();
 }
 
@@ -153,5 +186,6 @@ export function decodeState(hash) {
   if (p.has("sat")) out.sat = p.get("sat") === "1";
   if (p.has("arr")) out.arrows = p.get("arr") === "1";
   if (p.has("cov")) out.coverage = p.get("cov") === "1";
+  if (p.has("g")) out.goes = p.get("g");
   return out;
 }

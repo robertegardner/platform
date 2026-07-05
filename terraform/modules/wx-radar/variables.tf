@@ -68,3 +68,9 @@ variable "librewxr_upstream" {
   type        = string
   default     = "192.168.6.94:8080"
 }
+
+variable "goes_upstream" {
+  description = "host:port of the goes-archive gallery proxied at /api/goes/ (local GOES overlay layers)"
+  type        = string
+  default     = "192.168.6.85:8095"
+}

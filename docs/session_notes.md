@@ -4,6 +4,28 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-05 PM(4) — LOCAL GOES LAYERS in the radar GUI (geos→mercator warp)
+
+wxr.rg2.io now overlays the SELF-RECEIVED GOES-19 imagery under the radar as
+selectable layers (Clean IR / False Color / GeoColor 🌐 / L2 products). The
+projection gap (SatDump renders the geos ABI fixed grid; Leaflet needs
+EPSG:3857) is bridged SERVER-SIDE on .85: `ensure_wxwarp` inverse-maps a fixed
+mercator window (21–52 N, −130…−60, 2048×1159, rows equal-spaced in MERCATOR Y
+so L.imageOverlay's linear stretch is exact) through the validated
+`latlon_to_scan` geodesy — vectorized with numpy (NEW dep, provisioner
+install-if-absent), per-cfg mapping cached (one fancy-index per frame), RGBA
+WebP (~340 KB) cached under derived/wxlayer + pregen-warmed. New endpoints
+`/api/goes/wxlayer/{index,warp/<rel>}`; the CDN GeoColor jpg warps on a
+synthetic 5424² cfg mirrored from a real product.cbor (Cape ground-truth
+unit test locks the convention: 37.30,−89.52 ↔ px 2104.8,875.6). wx-radar
+nginx gained `location /api/goes/` → .85 (`goes_upstream` tf var). Client:
+`goesSel` dropdown, pane z345 (under radar), frames follow the radar timeline
+(`frameAtOrBefore`, nowcast tail holds newest), 60 s index refresh, persisted
+via settings + `#g=` hash (`?embed#g=ir` works in the Belchertown card).
+Tests: 8 warp (on .85) + 22 core node:test. Registration verified visually:
+Lake Superior's shoreline in our own False Color sits ON the basemap; radar
+cores ride the IR cold tops. .85 stayed at ~260 MB used through pregen.
+
 ## 2026-07-05 PM(3) — wxsat decode LEDGER (deletions stick) + pass details on the badge
 
 User-deleted failed passes kept RESURRECTING: the only "already handled"

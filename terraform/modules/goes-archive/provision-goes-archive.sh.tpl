@@ -18,9 +18,10 @@ echo "==> goes-archive provisioning on $(hostname) — pull $${GOES_USER}@$${GOE
 need=""
 for b in rsync python3 pip3; do command -v "$b" >/dev/null 2>&1 || need="yes"; done
 python3 -c "import PIL" 2>/dev/null || need="yes"
+python3 -c "import numpy" 2>/dev/null || need="yes"   # wxlayer geos->mercator warps
 if [ -n "$need" ]; then
   apt-get update -qq
-  apt-get install -y rsync python3 python3-pil python3-pip >/dev/null 2>&1 || echo "    WARN: apt install failed"
+  apt-get install -y rsync python3 python3-pil python3-pip python3-numpy >/dev/null 2>&1 || echo "    WARN: apt install failed"
 fi
 # cbor2 (reads SatDump's projection_cfg to place the roaming mesoscale sectors).
 # Same --break-system-packages pattern the radio-compute module uses for pyorbital

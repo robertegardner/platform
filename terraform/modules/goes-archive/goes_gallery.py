@@ -47,6 +47,11 @@ try:
 except ImportError:                       # mesoscale fallback degrades to crop-only
     cbor2 = None
 
+try:
+    import numpy as np
+except ImportError:                       # wxlayer warps degrade to unavailable
+    np = None
+
 PORT = int(os.environ.get("GOES_PORT", "8095"))
 ARCHIVE = os.environ.get("GOES_ARCHIVE_DIR", "/var/lib/goes-archive")
 SAT = os.environ.get("GOES_SAT", "GOES-19")
@@ -93,6 +98,16 @@ VIEW_BOXES = {
 }
 HOME_LAT = float(os.environ.get("GOES_HOME_LAT", "37.30"))
 HOME_LON = float(os.environ.get("GOES_HOME_LON", "-89.52"))
+# wxlayer (the radar app's satellite overlays): each frame is warped from the
+# geos fixed grid into a FIXED web-mercator window and served as an RGBA WebP
+# the Leaflet client drapes with L.imageOverlay. Output rows are equal-spaced
+# in MERCATOR Y (not latitude), so Leaflet's linear stretch between the corner
+# bounds is exact. Window: s,w,n,e degrees.
+WXLAYER_W = int(os.environ.get("GOES_WXLAYER_W", "2048"))
+_wxb = os.environ.get("GOES_WXLAYER_BOUNDS", "21,-130,52,-60").split(",")
+WXL_S, WXL_WEST, WXL_N, WXL_EAST = (float(x) for x in _wxb)
+WXLAYER_FRAMES = int(os.environ.get("GOES_WXLAYER_FRAMES", "8"))
+GEOCOLOR_FULLRES_PATH = os.path.join(GEOCOLOR_DIR, "geocolor_fd_full.jpg")
 _win = os.environ.get("GOES_LOCAL_SCAN_WINDOW", "0.020,0.020").split(",")
 LOCAL_DX, LOCAL_DY = float(_win[0]), float(_win[-1])
 MESO_MAX_AGE = int(os.environ.get("GOES_MESO_MAX_AGE_SEC", "1800"))
@@ -644,6 +659,214 @@ def ensure_view(relpath, view, overlay=False):
         return None
 
 
+# ---- wxlayer: geos -> web-mercator warps (the radar app's satellite layers) --
+def _merc_y(lat_deg):
+    """Unit-sphere web-mercator y (R cancels — only ratios matter here)."""
+    return math.log(math.tan(math.pi / 4.0 + math.radians(lat_deg) / 2.0))
+
+
+def wxlayer_shape():
+    """(W, H) of the fixed output window; H preserves the mercator aspect."""
+    h = round(WXLAYER_W * (_merc_y(WXL_N) - _merc_y(WXL_S))
+              / math.radians(WXL_EAST - WXL_WEST))
+    return WXLAYER_W, int(h)
+
+
+_WXGRID = {}
+
+
+def _wxgrid():
+    """Per-output-pixel (lat[H], lon[W]) 1-D arrays, pixel centers; cached."""
+    key = (WXLAYER_W, WXL_S, WXL_WEST, WXL_N, WXL_EAST)
+    g = _WXGRID.get(key)
+    if g is None:
+        w, h = wxlayer_shape()
+        dlon = (WXL_EAST - WXL_WEST) / w
+        lon = np.linspace(WXL_WEST + dlon / 2.0, WXL_EAST - dlon / 2.0, w)
+        y_n, y_s = _merc_y(WXL_N), _merc_y(WXL_S)
+        dy = (y_n - y_s) / h
+        y = np.linspace(y_n - dy / 2.0, y_s + dy / 2.0, h)      # top row first
+        lat = np.degrees(2.0 * np.arctan(np.exp(y)) - math.pi / 2.0)
+        g = _WXGRID[key] = (lat, lon)
+    return g
+
+
+def latlon_to_scan_np(lat_deg, lon_deg, lon0_deg=-75.0):
+    """Vectorized latlon_to_scan: broadcastable arrays -> (x, y, visible).
+    Same geodesy as the scalar original; off-disk cells are masked, not None."""
+    phi = np.radians(np.asarray(lat_deg, dtype=np.float64))
+    lam = np.radians(np.asarray(lon_deg, dtype=np.float64))
+    lam0 = math.radians(lon0_deg)
+    phi_c = np.arctan((R_POL ** 2 / R_EQ ** 2) * np.tan(phi))
+    rc = R_POL / np.sqrt(1.0 - E2 * np.cos(phi_c) ** 2)
+    sx = H - rc * np.cos(phi_c) * np.cos(lam - lam0)
+    sy = -rc * np.cos(phi_c) * np.sin(lam - lam0)
+    sz = rc * np.sin(phi_c)
+    visible = H * (H - sx) >= sy * sy + (R_EQ ** 2 / R_POL ** 2) * sz * sz
+    with np.errstate(invalid="ignore", divide="ignore"):
+        y = np.arctan(sz / sx)
+        x = np.arcsin(-sy / np.sqrt(sx * sx + sy * sy + sz * sz))
+    return x, y, visible
+
+
+def _synthetic_fd_cfg():
+    """projection_cfg for the canonical ABI 2 km full-disk fixed grid (5424²).
+    Values mirrored from a real SatDump product.cbor (2026-07-05_19-30-21) —
+    used for the CDN GeoColor jpg, which ships on this grid but carries no
+    cbor. Locked in by the Cape ground-truth unit test."""
+    return {"type": "geos", "altitude": 35786023.0, "lon0": -75.0,
+            "width": 5424, "height": 5424,
+            "offset_x": -5433892.697481886, "offset_y": 5433892.697481886,
+            "scalar_x": 2004.017288, "scalar_y": -2004.017288}
+
+
+_WMAP = {}          # cfg key -> (rows_i32, cols_i32, mask); ~21 MB per distinct grid
+
+
+def _cfg_key(cfg):
+    return (round(float(cfg["altitude"]), 3), round(float(cfg["offset_x"]), 3),
+            round(float(cfg["offset_y"]), 3), round(float(cfg["scalar_x"]), 6),
+            round(float(cfg["scalar_y"]), 6), round(float(cfg.get("lon0", -75.0)), 4),
+            int(cfg["width"]), int(cfg["height"]), WXLAYER_W)
+
+
+def _warp_mapping(cfg):
+    """Output-window -> source-pixel index arrays + validity mask for one geos
+    grid. Cached: the mapping is IDENTICAL for every frame of a product type
+    (GOES is geostationary), so per-frame warps reduce to a fancy-index."""
+    key = _cfg_key(cfg)
+    m = _WMAP.get(key)
+    if m is not None:
+        return m
+    lat, lon = _wxgrid()
+    x, y, vis = latlon_to_scan_np(lat[:, None], lon[None, :],
+                                  float(cfg.get("lon0", -75.0)))
+    alt = float(cfg["altitude"])
+    col = (x * alt - float(cfg["offset_x"])) / float(cfg["scalar_x"])
+    row = (y * alt - float(cfg["offset_y"])) / float(cfg["scalar_y"])
+    w, h = int(cfg["width"]), int(cfg["height"])
+    with np.errstate(invalid="ignore"):
+        mask = vis & (col >= 0) & (col <= w - 1) & (row >= 0) & (row <= h - 1)
+    cols = np.clip(np.nan_to_num(col), 0, w - 1).round().astype(np.int32)
+    rows = np.clip(np.nan_to_num(row), 0, h - 1).round().astype(np.int32)
+    if len(_WMAP) >= 6:                 # bound memory; a recompute is <1 s
+        _WMAP.pop(next(iter(_WMAP)))
+    _WMAP[key] = (rows, cols, mask)
+    return rows, cols, mask
+
+
+def ensure_wxwarp(rel):
+    """Warp one frame into the fixed mercator window; cache as RGBA WebP under
+    derived/wxlayer/ (alpha=0 off-disk/window). rel is '<capture dir>/<file>.png'
+    under ARCHIVE, or the token 'geocolor' (CDN full-res disk, synthetic grid).
+    Returns the cached absolute path, or None (no numpy / cfg / source)."""
+    if np is None:
+        return None
+    if rel == "geocolor":
+        src = GEOCOLOR_FULLRES_PATH if os.path.isfile(GEOCOLOR_FULLRES_PATH) else None
+        cfg = _synthetic_fd_cfg()
+        out = os.path.join(DERIVED, "wxlayer", "geocolor.webp")
+    else:
+        src = _safe_path(rel)
+        cfg = read_projection(os.path.dirname(src)) if src else None
+        out = os.path.join(DERIVED, "wxlayer", rel.replace(os.sep, "__") + ".webp")
+    if not src or not cfg:
+        return None
+    try:
+        if os.path.exists(out) and os.path.getmtime(out) >= os.path.getmtime(src):
+            return out
+        with _GEN_SEM:                       # bound concurrent 5424² decodes
+            if os.path.exists(out) and os.path.getmtime(out) >= os.path.getmtime(src):
+                return out                   # built by another thread while we waited
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            rows, cols, mask = _warp_mapping(cfg)
+            with Image.open(src) as im:
+                src_arr = np.asarray(im.convert("RGB"))
+            ih, iw = src_arr.shape[0], src_arr.shape[1]
+            if ih != int(cfg["height"]) or iw != int(cfg["width"]):
+                # cfg grid vs actual render size mismatch: scale indices (the
+                # fixed grid is linear, so this stays registered).
+                rows = np.minimum((rows * (ih / float(cfg["height"]))).astype(np.int32), ih - 1)
+                cols = np.minimum((cols * (iw / float(cfg["width"]))).astype(np.int32), iw - 1)
+            px = src_arr[rows, cols]
+            del src_arr
+            px[~mask] = 0
+            rgba = np.dstack([px, np.where(mask, 255, 0).astype(np.uint8)])
+            tmp = out + ".tmp"
+            Image.fromarray(rgba, "RGBA").save(tmp, "WEBP", quality=80, method=4)
+            os.replace(tmp, out)
+        return out
+    except (OSError, ValueError) as e:
+        log(f"wxwarp failed {src}: {e}")
+        try:
+            os.remove(out + ".tmp")
+        except OSError:
+            pass
+        return None
+
+
+# The radar app's layer menu. Full Disk layers name an exact composite (skip
+# captures missing it — same rule as _anim_sources); L2 layers take the
+# capture's preferred render; geocolor is CDN latest-only. Layers with no
+# frames on hand are simply omitted from the index.
+WXLAYERS = [
+    {"id": "ir", "label": "Clean IR", "group": "Full Disk",
+     "comp": "abi_rgb_Clean_Longwave_IR_Window_Band.png"},
+    {"id": "fc", "label": "False Color (day)", "group": "Full Disk",
+     "comp": "abi_rgb_ABI_False_Color.png"},
+    {"id": "geocolor", "label": "GeoColor 🌐"},
+    {"id": "rrqpe", "label": "Rain rate (L2)", "group": "L2 · Rain Rate Per Quarter Hour"},
+    {"id": "acht", "label": "Cloud-top temp (L2)", "group": "L2 · Cloud top Temperature (ACHT)"},
+    {"id": "acha", "label": "Cloud-top height (L2)", "group": "L2 · AWG Cloud Height Algorithm (ACHA)"},
+    {"id": "cape", "label": "CAPE (L2)", "group": "L2 · Derived Stability Indices - CAPE"},
+    {"id": "lst", "label": "Land temp (L2)", "group": "L2 · Land Surface Temperature"},
+    {"id": "sst", "label": "Sea temp (L2)", "group": "L2 · Sea Surface Temperature"},
+    {"id": "tpw", "label": "Precip water (L2)", "group": "L2 · Total Precipitable Water"},
+]
+
+
+def _wxlayer_frames(spec):
+    """Newest WXLAYER_FRAMES (rel, t) for a layer spec, oldest -> newest."""
+    comp = spec.get("comp")
+    out = []
+    for c in get_index():                       # newest first
+        if c["group"] != spec.get("group"):
+            continue
+        use = comp or c.get("preferred")
+        if not use or (comp and comp not in c["composites"]):
+            continue                            # keep the layer one product
+        out.append((os.path.join(c["dir"], use), c["timestamp"]))
+        if len(out) >= WXLAYER_FRAMES:
+            break
+    out.reverse()
+    return out
+
+
+def wxlayer_index():
+    """Layer catalog for the radar client: constant window bounds + per-layer
+    frame lists (unix time + warp URL). Archive warp URLs are content-immutable
+    (timestamped dirs); the geocolor URL is cache-busted with ?t=."""
+    layers = []
+    if np is not None:
+        for spec in WXLAYERS:
+            if spec["id"] == "geocolor":
+                try:
+                    t = int(os.path.getmtime(GEOCOLOR_FULLRES_PATH))
+                except OSError:
+                    continue
+                frames = [{"t": t, "url": f"/api/goes/wxlayer/warp/geocolor?t={t}"}]
+            else:
+                frames = [{"t": t, "url": "/api/goes/wxlayer/warp/"
+                           + quote(rel.replace(os.sep, "/"))}
+                          for rel, t in _wxlayer_frames(spec)]
+            if frames:
+                layers.append({"id": spec["id"], "label": spec["label"],
+                               "latest": frames[-1]["t"], "frames": frames})
+    return {"available": np is not None,
+            "bounds": [[WXL_S, WXL_WEST], [WXL_N, WXL_EAST]],
+            "layers": layers}
+
+
 def _pregen_loop():
     """Background worker: pre-generate the grid thumbnail + viewer preview for each
     capture's preferred composite, so browsing never blocks on a ~1s PNG decode.
@@ -659,6 +882,12 @@ def _pregen_loop():
                     if c.get("sector") == "Full Disk":   # warm the dialog zoom views
                         for v in VIEW_BOXES:             # (also the loop frame source)
                             ensure_view(rel, v)
+            for spec in WXLAYERS:                # warm the radar-app overlay warps
+                if spec["id"] == "geocolor":
+                    ensure_wxwarp("geocolor")
+                    continue
+                for rel, _t in _wxlayer_frames(spec):
+                    ensure_wxwarp(rel)
         except Exception as e:  # noqa: BLE001
             log(f"pregen: {e}")
         time.sleep(PREGEN_INTERVAL)
@@ -1372,6 +1601,12 @@ class Handler(BaseHTTPRequestHandler):
             p = ensure_anim(params.get("group", ""), params.get("comp", ""), n, ms, fmt,
                             view=params.get("view", ""))
             self._file(p, max_age=300) if p else self._json(404, {"error": "need >= 2 frames"})
+        elif path == "/api/goes/wxlayer/index":
+            self._json(200, wxlayer_index())
+        elif path.startswith("/api/goes/wxlayer/warp/"):
+            rel = path[len("/api/goes/wxlayer/warp/"):]
+            p = ensure_wxwarp(rel)
+            self._file(p, max_age=86400) if p else self._json(404, {"error": "not found"})
         elif path.startswith("/api/goes/image/thumb/"):
             rel = path[len("/api/goes/image/thumb/"):]
             t = ensure_thumb(rel)
@@ -1458,6 +1693,14 @@ def _geocolor_loop():
                 pass
             data, ts = _geocolor_fetch(GEOCOLOR_FULL_URL, mref)
             if data:
+                # Persist the raw full-res jpg (single overwritten file) — the
+                # wxlayer warp reads it on the synthetic 5424 fixed grid.
+                tmp = GEOCOLOR_FULLRES_PATH + ".tmp"
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, GEOCOLOR_FULLRES_PATH)
+                if ts:
+                    os.utime(GEOCOLOR_FULLRES_PATH, (ts, ts))
                 with _GEN_SEM:                 # 5424² decode — bounded like the rest
                     with Image.open(io.BytesIO(data)) as im:
                         im.load()

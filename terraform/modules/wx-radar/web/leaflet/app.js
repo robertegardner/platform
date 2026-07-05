@@ -3,6 +3,7 @@ import {
   radarTemplate, satelliteTemplate, coverageTemplate,
   alertsUrl, alertColor, Timeline, encodeState, decodeState,
   latestPastIndex, newestPastTime, nearestIndex,
+  goesIndexUrl, parseGoesIndex, frameAtOrBefore,
 } from "/shared/librewxr-core.js";
 
 /* global L */
@@ -10,7 +11,7 @@ const $ = (id) => document.getElementById(id);
 const HOME = { lat: 37.3012, lon: -89.5182, z: 7 }; // Cape Girardeau
 const SAVED = JSON.parse(localStorage.getItem("wxr.settings") || "{}");
 const init = { ...HOME, color: 2, arrows: false, sat: false, coverage: false,
-               smooth: 1, snow: 0, ...SAVED, ...decodeState(location.hash) };
+               smooth: 1, snow: 0, goes: "", ...SAVED, ...decodeState(location.hash) };
 // Embed mode (?embed) — minimal chrome + auto-loop, for the weewx radar card.
 const EMBED = new URLSearchParams(location.search).has("embed");
 if (EMBED) document.body.classList.add("embed");
@@ -31,6 +32,7 @@ const map = L.map("map", { zoomControl: false, attributionControl: true, minZoom
   .setView([init.lat, init.lon], init.z);
 L.control.zoom({ position: "topright" }).addTo(map);
 map.createPane("radar"); map.getPane("radar").style.zIndex = 350;
+map.createPane("goes");  map.getPane("goes").style.zIndex = 345;  // local GOES under radar
 map.createPane("sat");   map.getPane("sat").style.zIndex = 340;
 map.createPane("cov");   map.getPane("cov").style.zIndex = 330;
 map.createPane("labels"); map.getPane("labels").style.zIndex = 360; map.getPane("labels").style.pointerEvents = "none";
@@ -109,6 +111,7 @@ function showFrame(i, force) {
   $("timeLabel").innerHTML = lbl;
   const st = document.getElementById("stamp"); if (st) st.innerHTML = lbl;
   if (showSat) showSatForTime(cur.time);
+  if (goesId) showGoesForTime(cur.time);
   persistHash();
 }
 
@@ -122,6 +125,52 @@ function showSatForTime(t) {
     if (f.time === best.time) { if (!map.hasLayer(l)) l.addTo(map); l.setOpacity(0.7); }
     else if (map.hasLayer(l)) l.setOpacity(0);
   });
+}
+
+// ---- local GOES overlay (self-received imagery, warped server-side) ----------
+let goesId = init.goes || "";           // selected layer id ("" = off)
+let goesData = { bounds: null, layers: [] };
+const goesOverlays = new Map();         // "layerId:t" -> L.imageOverlay
+
+function goesLayerSpec() { return goesData.layers.find((l) => l.id === goesId) || null; }
+
+function goesOverlay(frame) {
+  const key = goesId + ":" + frame.t;
+  if (goesOverlays.has(key)) return goesOverlays.get(key);
+  const ov = L.imageOverlay(frame.url, goesData.bounds,
+    { pane: "goes", opacity: 0, interactive: false });
+  goesOverlays.set(key, ov);
+  return ov;
+}
+
+function showGoesForTime(t) {
+  const spec = goesLayerSpec();
+  if (!spec || !goesData.bounds) return;
+  const best = frameAtOrBefore(spec.frames, t);
+  spec.frames.forEach((f) => {
+    const ov = goesOverlay(f);
+    if (best && f.t === best.t) { if (!map.hasLayer(ov)) ov.addTo(map); ov.setOpacity(0.7); }
+    else if (map.hasLayer(ov)) ov.setOpacity(0);
+  });
+}
+
+function clearGoes() {
+  goesOverlays.forEach((ov) => { if (map.hasLayer(ov)) map.removeLayer(ov); });
+  goesOverlays.clear();
+}
+
+async function loadGoesIndex() {
+  try {
+    const d = parseGoesIndex(await (await fetch(goesIndexUrl(), { cache: "no-store" })).json());
+    goesData = d;
+    const sel = $("goesSel");
+    sel.innerHTML = '<option value="">GOES off</option>'
+      + d.layers.map((l) => `<option value="${l.id}"${l.id === goesId ? " selected" : ""}>${l.label}</option>`).join("");
+    sel.style.display = d.layers.length ? "" : "none";
+    if (goesId && !goesLayerSpec()) { goesId = ""; clearGoes(); persist(); }
+    // pick up a fresh 30-min frame even when the radar manifest didn't change
+    if (goesId && tl && tl.current) showGoesForTime(tl.current.time);
+  } catch (e) { /* keep the previous index */ }
 }
 
 // ---- animation --------------------------------------------------------------
@@ -208,7 +257,8 @@ function escapeHtml(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&am
 function updateArrowsForBase() { $("arrBtn").classList.toggle("active", arrows); if (arrows) rebuildRadar(); }
 function persist() {
   localStorage.setItem("wxr.settings", JSON.stringify({
-    color, arrows, sat: showSat, coverage: showCov, smooth, snow, basemap: $("basemap").value,
+    color, arrows, sat: showSat, coverage: showCov, smooth, snow, goes: goesId,
+    basemap: $("basemap").value,
   }));
   persistHash();
 }
@@ -219,6 +269,7 @@ function persistHash() {
     const c = map.getCenter();
     history.replaceState(null, "", encodeState({
       lat: c.lat, lon: c.lng, z: map.getZoom(), color, sat: showSat, arrows, coverage: showCov,
+      goes: goesId,
     }));
   }, 300);
 }
@@ -234,6 +285,12 @@ $("basemap").onchange = (e) => setBase(e.target.value);
 $("satBtn").onclick = () => { showSat = !showSat; $("satBtn").classList.toggle("active", showSat);
   if (showSat) showSatForTime(tl.current.time); else satLayers.forEach((l) => map.removeLayer(l)); persist(); };
 $("covBtn").onclick = () => setCoverage(!showCov);
+$("goesSel").onchange = (e) => {
+  goesId = e.target.value;
+  clearGoes();
+  if (goesId && tl && tl.current) showGoesForTime(tl.current.time);
+  persist();
+};
 $("arrBtn").onclick = () => { arrows = !arrows; updateArrowsForBase(); persist(); };
 $("smoothBtn").onclick = () => { smooth = smooth ? 0 : 1; $("smoothBtn").classList.toggle("active", !!smooth); rebuildRadar(); persist(); };
 $("snowBtn").onclick = () => { snow = snow ? 0 : 1; $("snowBtn").classList.toggle("active", !!snow); rebuildRadar(); persist(); };
@@ -276,7 +333,9 @@ async function boot() {
   refreshAlerts();
   if (EMBED) play();                 // auto-loop the radar in the weewx card
   $("speed").textContent = "· " + timeline.length + " frames";
+  loadGoesIndex();                   // best-effort; must not block radar boot
   setInterval(async () => {                 // auto-refresh: pull new frames
+    loadGoesIndex();
     try {
       const m = await loadManifest();
       const t2 = buildTimeline(m);
