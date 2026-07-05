@@ -656,6 +656,9 @@ def _pregen_loop():
                     rel = os.path.join(c["dir"], pref)
                     ensure_thumb(rel)
                     ensure_preview(rel)
+                    if c.get("sector") == "Full Disk":   # warm the dialog zoom views
+                        for v in VIEW_BOXES:             # (also the loop frame source)
+                            ensure_view(rel, v)
         except Exception as e:  # noqa: BLE001
             log(f"pregen: {e}")
         time.sleep(PREGEN_INTERVAL)
@@ -867,20 +870,24 @@ def _anim_sources(group, comp, n):
     return out
 
 
-def ensure_anim(group, comp, n, ms, fmt):
+def ensure_anim(group, comp, n, ms, fmt, view=""):
     """Build (and cache) an animated WebP/GIF loop from the recent frames. Frames
-    come from the cached previews (fast) downscaled to ANIM_W."""
+    come from the cached previews (fast) downscaled to ANIM_W — or, with a view,
+    from the cached VIEW_BOXES crops, so the loop follows the dialog's zoom."""
     fmt = "gif" if fmt == "gif" else "webp"
+    if view not in VIEW_BOXES:
+        view = ""
     srcs = _anim_sources(group, comp, n)
-    # keep (preview, ts) pairs that resolved
-    pv = [(ensure_preview(r), ts) for r, ts in srcs]
+    # keep (frame, ts) pairs that resolved
+    pv = [((ensure_view(r, view) if view else ensure_preview(r)), ts) for r, ts in srcs]
     pv = [(p, ts) for p, ts in pv if p]
     if fmt == "gif" and len(pv) > GIF_MAXN:        # cap gif length (most-recent N)
         pv = pv[-GIF_MAXN:]
     if len(pv) < 2:
         return None
     latest = max(os.path.getmtime(p) for p, _ in pv)
-    safe = (group + "_" + (comp or "pref")).replace("/", "_").replace(" ", "_").replace("·", "-")
+    safe = (group + "_" + (comp or "pref") + ("_" + view if view else "")) \
+        .replace("/", "_").replace(" ", "_").replace("·", "-")
     out = os.path.join(DERIVED, "anim", f"{safe}_n{len(pv)}_ms{ms}_ts.{fmt}")
     try:
         # getsize > 0 so a stray 0-byte file (e.g. from an older interrupted gen)
@@ -1095,13 +1102,13 @@ function open(id){var c=CAPS.find(function(x){return x.id===id});if(!c)return;
   var zoomable=c.sector==='Full Disk';  // ABI Full Disk + the L2 full-disk products
   $('comp').innerHTML=opts.map(function(o){return '<option value="'+esc(o)+'">'+esc(o.replace('abi_rgb_','').replace(/_/g,' ').replace('.png',''))+'</option>'}).join('');
   $('dlgmeta').textContent=c.sector+' · '+fmt(c.timestamp);
-  function animQS(fmt){return '/api/goes/anim?group='+encodeURIComponent(c.group||'')+'&comp='+encodeURIComponent($('comp').value)+'&n='+$('lframes').value+'&ms='+$('lspeed').value+'&fmt='+fmt;}
+  function animQS(fmt){return '/api/goes/anim?group='+encodeURIComponent(c.group||'')+'&comp='+encodeURIComponent($('comp').value)+'&n='+$('lframes').value+'&ms='+$('lspeed').value+'&fmt='+fmt+(zoomable&&dlgView!=='full'?'&view='+dlgView:'');}
   function viewPills(){if(!zoomable){$('dviews').style.display='none';return;}
     $('dviews').style.display='inline-flex';
     $('dviews').innerHTML=['full','conus','local'].map(function(k){
       return '<button class="tab'+(k===dlgView?' on':'')+'" style="padding:.15rem .55rem;font-size:.72rem" data-v="'+k+'">'+DV_LABELS[k]+'</button>'}).join('');
     Array.prototype.forEach.call($('dviews').children,function(b){b.onclick=function(){
-      if(looping)return;dlgView=b.getAttribute('data-v');localStorage.setItem('dlgView',dlgView);viewPills();show();}});}
+      dlgView=b.getAttribute('data-v');localStorage.setItem('dlgView',dlgView);viewPills();show();}});}
   function show(){
     if(looping){$('lframesn').textContent=$('lframes').value+'f';$('gifdl').href=animQS('gif');
       $('loopbtn').innerHTML='&#8987; building…';
@@ -1116,8 +1123,7 @@ function open(id){var c=CAPS.find(function(x){return x.id===id});if(!c)return;
     else $('dlgimg').src=$('ovl').checked?(IMG+rel+'?overlay=1'):(IMG+'preview/'+rel);  // light preview, not the 23MB raw
     $('full').href=IMG+rel;}
   function setLoop(on){looping=on;$('loopctl').style.display=on?'inline-flex':'none';
-    $('loopbtn').innerHTML=on?'&#10073;&#10073; Still':'&#9654; Loop';$('ovl').parentNode.style.opacity=on?'.4':'1';
-    $('dviews').style.opacity=on?'.4':'1';show();}
+    $('loopbtn').innerHTML=on?'&#10073;&#10073; Still':'&#9654; Loop';$('ovl').parentNode.style.opacity=on?'.4':'1';show();}
   $('loopbtn').onclick=function(){setLoop(!looping)};
   $('lframes').oninput=function(){if(looping)show()};$('lspeed').onchange=function(){if(looping)show()};
   function loadDesc(){fetch('/api/goes/describe?comp='+encodeURIComponent($('comp').value),{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){$('desc').textContent=d.desc||'';}).catch(function(){$('desc').textContent=''})}
@@ -1363,7 +1369,8 @@ class Handler(BaseHTTPRequestHandler):
                 n, ms = 18, 250
             ms = max(40, min(2000, ms))
             fmt = "gif" if params.get("fmt") == "gif" else "webp"
-            p = ensure_anim(params.get("group", ""), params.get("comp", ""), n, ms, fmt)
+            p = ensure_anim(params.get("group", ""), params.get("comp", ""), n, ms, fmt,
+                            view=params.get("view", ""))
             self._file(p, max_age=300) if p else self._json(404, {"error": "need >= 2 frames"})
         elif path.startswith("/api/goes/image/thumb/"):
             rel = path[len("/api/goes/image/thumb/"):]
