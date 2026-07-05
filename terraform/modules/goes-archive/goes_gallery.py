@@ -755,21 +755,42 @@ def _warp_mapping(cfg):
     return rows, cols, mask
 
 
+_WXWARP_V = "v2"     # bump when warp output logic changes: stale caches rebuild
+
+
+def _warp_rgba(px, mask, black_is_nodata):
+    """Warp-sampled RGBA pixels -> final RGBA. Alpha = window/limb mask AND the
+    SOURCE alpha (IR/FC/rain-rate PNGs ship alpha 0 off-disk). LUT-rendered L2
+    products additionally paint 'no retrieval' as pure black — color-key it to
+    transparent so land under SST / dry air under rain rate shows the map, not
+    a black shroud. NEVER key black for imagery layers: IR black is a valid
+    (warm) radiance."""
+    alpha = np.where(mask, px[..., 3], 0).astype(np.uint8)
+    if black_is_nodata:
+        nodata = (px[..., 0] == 0) & (px[..., 1] == 0) & (px[..., 2] == 0)
+        alpha[nodata] = 0
+    rgb = px[..., :3].copy()
+    rgb[alpha == 0] = 0
+    return np.dstack([rgb, alpha])
+
+
 def ensure_wxwarp(rel):
     """Warp one frame into the fixed mercator window; cache as RGBA WebP under
-    derived/wxlayer/ (alpha=0 off-disk/window). rel is '<capture dir>/<file>.png'
-    under ARCHIVE, or the token 'geocolor' (CDN full-res disk, synthetic grid).
-    Returns the cached absolute path, or None (no numpy / cfg / source)."""
+    derived/wxlayer/ (alpha=0 off-disk/window/no-data). rel is
+    '<capture dir>/<file>.png' under ARCHIVE, or the token 'geocolor' (CDN
+    full-res disk, synthetic grid). Returns the cached absolute path, or None
+    (no numpy / cfg / source)."""
     if np is None:
         return None
     if rel == "geocolor":
         src = GEOCOLOR_FULLRES_PATH if os.path.isfile(GEOCOLOR_FULLRES_PATH) else None
         cfg = _synthetic_fd_cfg()
-        out = os.path.join(DERIVED, "wxlayer", "geocolor.webp")
+        out = os.path.join(DERIVED, "wxlayer", f"geocolor.{_WXWARP_V}.webp")
     else:
         src = _safe_path(rel)
         cfg = read_projection(os.path.dirname(src)) if src else None
-        out = os.path.join(DERIVED, "wxlayer", rel.replace(os.sep, "__") + ".webp")
+        out = os.path.join(DERIVED, "wxlayer",
+                           rel.replace(os.sep, "__") + f".{_WXWARP_V}.webp")
     if not src or not cfg:
         return None
     try:
@@ -781,7 +802,7 @@ def ensure_wxwarp(rel):
             os.makedirs(os.path.dirname(out), exist_ok=True)
             rows, cols, mask = _warp_mapping(cfg)
             with Image.open(src) as im:
-                src_arr = np.asarray(im.convert("RGB"))
+                src_arr = np.asarray(im.convert("RGBA"))
             ih, iw = src_arr.shape[0], src_arr.shape[1]
             if ih != int(cfg["height"]) or iw != int(cfg["width"]):
                 # cfg grid vs actual render size mismatch: scale indices (the
@@ -790,8 +811,7 @@ def ensure_wxwarp(rel):
                 cols = np.minimum((cols * (iw / float(cfg["width"]))).astype(np.int32), iw - 1)
             px = src_arr[rows, cols]
             del src_arr
-            px[~mask] = 0
-            rgba = np.dstack([px, np.where(mask, 255, 0).astype(np.uint8)])
+            rgba = _warp_rgba(px, mask, black_is_nodata=rel.startswith("L2/"))
             tmp = out + ".tmp"
             Image.fromarray(rgba, "RGBA").save(tmp, "WEBP", quality=80, method=4)
             os.replace(tmp, out)

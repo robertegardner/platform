@@ -150,3 +150,35 @@ class WarpRoundtripTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(NUMPY, "numpy required")
+class NoDataAlphaTest(unittest.TestCase):
+    def _px(self):
+        np_ = gg.np
+        px = np_.zeros((2, 3, 4), dtype=np_.uint8)
+        px[0, 0] = (0, 0, 0, 255)       # pure black, opaque (L2 no-retrieval)
+        px[0, 1] = (137, 254, 0, 255)   # valid LUT color
+        px[0, 2] = (0, 0, 0, 0)         # source-transparent (off-disk in src)
+        px[1, 0] = (0, 0, 1, 255)       # near-black but VALID (not keyed)
+        px[1, 1] = (80, 80, 80, 255)
+        px[1, 2] = (10, 10, 10, 255)
+        mask = np_.ones((2, 3), dtype=bool)
+        mask[1, 2] = False              # outside window/limb
+        return px, mask
+
+    def test_l2_black_keys_to_transparent(self):
+        px, mask = self._px()
+        rgba = gg._warp_rgba(px, mask, black_is_nodata=True)
+        self.assertEqual(int(rgba[0, 0, 3]), 0)     # black no-data -> clear
+        self.assertEqual(int(rgba[0, 1, 3]), 255)   # LUT color kept
+        self.assertEqual(int(rgba[0, 2, 3]), 0)     # source alpha honored
+        self.assertEqual(int(rgba[1, 0, 3]), 255)   # near-black NOT keyed
+        self.assertEqual(int(rgba[1, 2, 3]), 0)     # window mask still wins
+
+    def test_imagery_keeps_black_opaque(self):
+        px, mask = self._px()
+        rgba = gg._warp_rgba(px, mask, black_is_nodata=False)
+        self.assertEqual(int(rgba[0, 0, 3]), 255)   # IR black = warm, valid
+        self.assertEqual(int(rgba[0, 2, 3]), 0)     # source alpha still honored
+        self.assertEqual(int(rgba[1, 2, 3]), 0)
