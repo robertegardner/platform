@@ -4,6 +4,22 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-05 PM(2) — wxsat perpetual-redecode loop fixed (stale "capturing")
+
+The gallery/dashboard showed a stale "capturing" pass: a no-lock 11-degree
+Jul-3 capture made SatDump grind to the 2100 s backstop EVERY wxsat-sync run,
+and `TimeoutStartSec=3600` SIGKILLed the unit mid-grind — skipping the
+decoding-marker cleanup AND `decode.done` — so the same capture re-decoded
+every 5-min tick for ~2 days (35 min CPU/cycle) while the relay faithfully
+reported its marker as "capturing". FIX (`8a5554a`): decode attempts counted
+in the capture dir BEFORE decoding (a SIGKILL still counts), capped at 2 —
+third encounter records failure + decode.done; unit timeout → 7200 s (one
+clean worst-case run = 1800 s rsync + 2100 s decode). The Pi's own status
+file was correct the whole time — the staleness was rack-side. Shell lesson:
+`pkill -f satdump` inside an ssh command MATCHES THE SSH COMMAND ITSELF and
+kills your shell — `pkill -x`. Post-fix the sync drains the Jul-3 backlog
+(bounded), then status returns to scheduled.
+
 ## 2026-07-05 PM — NWR wedge incident: 3 stall shapes, 3 watchdogs
 
 /wx-test.mp3 silently dead ~15 h (user caught it): **NWR001 WEDGED after
