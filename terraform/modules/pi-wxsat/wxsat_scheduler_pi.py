@@ -67,7 +67,10 @@ def do_capture(p, cfg):
                # Sky track for the live sidecar.
                WXSAT_AOS=str(int(p["aos_unix"])), WXSAT_LOS=str(int(p["los_unix"])),
                WXSAT_SAT=str(p.get("satellite") or ""),
-               WXSAT_NORAD=str(p.get("norad") or ""))
+               WXSAT_NORAD=str(p.get("norad") or ""),
+               # Peak elevation — the capture wrapper pauses RFI-coupling
+               # neighbours (e.g. AIS-catcher) for high-value passes only.
+               WXSAT_MAX_ELEV=str(p.get("max_elev") or 0))
     log.info("CAPTURE %s -> %s (%ss)", p["satellite"], out_dir, duration)
     write_status(cfg, "capturing", capturing=p)
     # Own process group so a backstop timeout can killpg the whole tree (the

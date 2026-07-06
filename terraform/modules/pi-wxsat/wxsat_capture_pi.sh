@@ -36,7 +36,49 @@ free_gb() { df -BG --output=avail "$OUT" 2>/dev/null | tail -1 | tr -dc '0-9'; }
 
 mark_failed() { echo "$1" > "$OUT/capture.failed"; echo "wxsat-pi: FAILED — $1" >&2; }
 
-cleanup() { [[ -n "${LIVE_PID:-}" ]] && kill "$LIVE_PID" 2>/dev/null; return 0; }
+# --- RFI pause: some local SDR services conduct broadband/USB noise into the
+# Meteor passband. The 2026-07-06 GOES×AIS on/off signal matrix proved
+# AIS-catcher — which shares USB bus 3 with the Meteor dongle (74111838) —
+# injects a ~+9 dB carrier at ±49 kHz that buries LRPT (GOES was exonerated:
+# on/off made no measurable difference). So for high-value passes we stop the
+# offenders for the pass and ALWAYS restart them via the cleanup trap (fires on
+# normal exit and on the scheduler's SIGTERM backstop). Defaults here so an
+# existing (write-if-absent) wxsat.env gets the behaviour without an edit;
+# override via WXSAT_RFI_PAUSE_UNITS (space list, empty=off) / WXSAT_RFI_PAUSE_ELEV.
+RFI_PAUSE_UNITS="${WXSAT_RFI_PAUSE_UNITS-ais-catcher.service}"
+RFI_PAUSE_ELEV="${WXSAT_RFI_PAUSE_ELEV:-30}"
+MAX_ELEV="${WXSAT_MAX_ELEV:-0}"
+PAUSED_UNITS=""
+
+rfi_pause() {
+  [[ -n "$RFI_PAUSE_UNITS" ]] || return 0
+  if ! awk -v e="$MAX_ELEV" -v t="$RFI_PAUSE_ELEV" 'BEGIN{exit !(e>=t)}'; then
+    echo "wxsat-pi: RFI-pause: ${MAX_ELEV}deg < ${RFI_PAUSE_ELEV}deg — neighbours left running"
+    return 0
+  fi
+  local u
+  for u in $RFI_PAUSE_UNITS; do
+    if systemctl is-active --quiet "$u" 2>/dev/null; then
+      echo "wxsat-pi: RFI-pause: stopping $u for ${MAX_ELEV}deg pass"
+      sudo systemctl stop "$u" && PAUSED_UNITS="$PAUSED_UNITS $u"
+    fi
+  done
+}
+
+rfi_resume() {
+  local u
+  for u in $PAUSED_UNITS; do
+    echo "wxsat-pi: RFI-pause: restarting $u"
+    sudo systemctl start "$u" || echo "wxsat-pi: WARN could not restart $u" >&2
+  done
+  PAUSED_UNITS=""
+}
+
+cleanup() {
+  [[ -n "${LIVE_PID:-}" ]] && kill "$LIVE_PID" 2>/dev/null
+  rfi_resume
+  return 0
+}
 trap cleanup EXIT INT TERM
 
 # Live telemetry sidecar (spectrum/level + sky track for /api/wxsat/live via
@@ -80,6 +122,8 @@ attempt_record() {  # $1 = attempt number, $2 = seconds
   echo "wxsat-pi: attempt $1 rc=$rc size=$(stat -c%s "$f" 2>/dev/null || echo 0)"
   return $rc
 }
+
+rfi_pause  # silence USB/RF-coupling neighbours for high-value passes (restored on exit)
 
 deadline=$(( $(date +%s) + DUR ))
 attempt=1

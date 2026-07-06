@@ -228,6 +228,14 @@ LRPT_PIPELINE=meteor_m2-x_lrpt
 WXSAT_MIN_FREE_GB=4
 AOS_BUFFER_S=45
 POST_LOS_S=15
+# RFI pause: stop these local SDR services for the duration of a high-value pass
+# (>= WXSAT_RFI_PAUSE_ELEV deg) and restart them after. The 2026-07-06 GOES×AIS
+# signal matrix proved AIS-catcher (shares USB bus 3 with the Meteor dongle)
+# adds a ~+9 dB conducted carrier at +/-49 kHz; GOES was exonerated. Space list,
+# empty to disable. Add goes.service too only if a borderline pass needs the
+# last ~1 dB (costs GOES imagery during the pass).
+WXSAT_RFI_PAUSE_UNITS=ais-catcher.service
+WXSAT_RFI_PAUSE_ELEV=30
 REFRESH_INTERVAL_S=1800
 WXSAT_DIR=/var/lib/wxsat
 WXSAT_PASSES_PATH=/run/wxsat/wxsat_passes.json
