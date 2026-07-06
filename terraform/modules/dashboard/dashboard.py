@@ -22,9 +22,11 @@ one slow/down backend never blocks the page — its tile degrades to "unknown".
 """
 import json
 import os
+import re
 import threading
 import time
 import urllib.request
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -45,6 +47,14 @@ ICECAST_BASE = os.environ.get("DASH_ICECAST_BASE", "http://192.168.6.82:8000")
 COMICS_BASE = os.environ.get("DASH_COMICS_BASE", "http://192.168.6.89:8080")
 # AIS-catcher's built-in web server on scanner-compute (dedicated indoor RTL v4).
 AIS_BASE = os.environ.get("DASH_AIS_BASE", "http://192.168.6.83:8100")
+# ACARS Hub (acars.rg2.io — 4th container on the adsb-feeder LXC). It's a React
+# SPA with NO REST API; its live datalink stream is read over socket.io (see
+# AcarsFeed). Same host as ADSB_BASE, different port.
+ACARS_BASE = os.environ.get("DASH_ACARS_BASE", "http://192.168.6.86:8342")
+# How many recent datalink messages the ADS-B tile's intercept log carries.
+ACARS_RECENT_MAX = int(os.environ.get("DASH_ACARS_RECENT", "40"))
+# A vessel counts as "in view" if AIS-catcher heard it this recently (seconds).
+AIS_INVIEW_SEC = int(os.environ.get("DASH_AIS_INVIEW_SEC", "600"))
 
 # Public "open" URLs (the dive-in target for each tile). TLS, via NPMplus.
 OPEN_RADIO = os.environ.get("DASH_OPEN_RADIO", "https://radio.rg2.io/dash")
@@ -153,6 +163,155 @@ def _ago(sec):
     return f"{sec // 86400}d ago"
 
 
+# ---- ACARS Hub live feed (socket.io polling client) -----------------------
+def _norm_acars(m):
+    """Normalize one ACARS Hub `msghtml` payload into a compact log row."""
+    mt = str(m.get("message_type") or "").upper()
+    if "VDL" in mt:
+        typ = "VDL2"
+    elif "HFDL" in mt:
+        typ = "HFDL"
+    elif "ACARS" in mt:
+        typ = "ACARS"
+    else:
+        typ = mt or "MSG"
+    hexid = str(m.get("icao_hex") or m.get("icao") or "").strip().lower() or None
+    flight = str(m.get("icao_flight") or m.get("flight")
+                 or m.get("iata_flight") or "").strip()
+    text = str(m.get("text") or "")
+    if not text.strip():
+        # Raw text is often empty (handshakes/ACKs) — fall back to the decoder's
+        # human description so the log row still says something.
+        dt = m.get("decodedText")
+        if isinstance(dt, dict) and isinstance(dt.get("formatted"), list):
+            text = "; ".join(str(f.get("value", "")) for f in dt["formatted"][:2]
+                             if isinstance(f, dict) and f.get("value"))
+    text = re.sub(r"\s+", " ", text).strip()[:90]
+    return {
+        "t": int(m.get("timestamp") or time.time()),
+        "type": typ,
+        "hex": hexid,
+        "flight": flight,
+        "tail": str(m.get("tail") or "").strip(),
+        "airline": str(m.get("airline") or "").strip(),
+        "label": str(m.get("label") or "").strip(),
+        "label_type": str(m.get("label_type") or "").strip(),
+        "text": text,
+        "station": str(m.get("station_id") or "").strip(),
+        "uid": str(m.get("uid")
+                   or f'{m.get("timestamp", "")}-{hexid or ""}-{m.get("msgno", "")}'),
+    }
+
+
+class AcarsFeed:
+    """Maintains a live socket.io connection to the ACARS Hub's /main namespace
+    and keeps a ring buffer of recent datalink messages.
+
+    The Hub is a React SPA with NO REST API, so the only server-side way to read
+    its live stream is to speak socket.io. We use the HTTP long-polling transport
+    (stdlib urllib — no websocket client needed):
+        GET  /socket.io/?EIO=4&transport=polling          -> open packet, get sid
+        POST .../&sid=<sid>  body '40/main,'               -> connect namespace
+        POST .../&sid=<sid>  body '42/main,["page_change",{"page":"live-messages"}]'
+        GET  .../&sid=<sid>  (repeat)                      -> 42/main,[event,data]
+    Engine.IO pings ('2') are answered with pongs ('3'); any error -> reconnect.
+    """
+
+    def __init__(self, base):
+        self.base = base.rstrip("/")
+        self.recent = deque(maxlen=ACARS_RECENT_MAX)
+        self.times = deque(maxlen=1200)   # arrival epochs -> rolling msg rate
+        self.total = 0
+        self.connected = False
+        self._lock = threading.Lock()
+
+    def _open(self):
+        url = f"{self.base}/socket.io/?EIO=4&transport=polling"
+        req = urllib.request.Request(url, headers={"User-Agent": "rg2-dashboard"})
+        with urllib.request.urlopen(req, timeout=TIMEOUT + 5) as r:
+            body = r.read().decode("utf-8", "replace")
+        return json.loads(body.split("\x1e")[0][1:])["sid"]
+
+    def _post(self, sid, payload):
+        url = f"{self.base}/socket.io/?EIO=4&transport=polling&sid={sid}"
+        req = urllib.request.Request(
+            url, data=payload.encode(), method="POST",
+            headers={"User-Agent": "rg2-dashboard",
+                     "Content-Type": "text/plain;charset=UTF-8"})
+        with urllib.request.urlopen(req, timeout=TIMEOUT + 5) as r:
+            r.read()
+
+    def _poll(self, sid):
+        url = f"{self.base}/socket.io/?EIO=4&transport=polling&sid={sid}"
+        req = urllib.request.Request(url, headers={"User-Agent": "rg2-dashboard"})
+        with urllib.request.urlopen(req, timeout=40) as r:
+            return r.read().decode("utf-8", "replace")
+
+    def _session(self):
+        sid = self._open()
+        self._post(sid, "40/main,")
+        self._poll(sid)                 # drain the connect batch (labels, etc.)
+        self._post(sid, '42/main,["page_change",{"page":"live-messages"}]')
+        with self._lock:
+            self.connected = True
+        while True:
+            for pkt in self._poll(sid).split("\x1e"):
+                if not pkt:
+                    continue
+                if pkt[0] == "2":                        # engine ping -> pong
+                    self._post(sid, "3")
+                elif pkt.startswith("42/main,"):
+                    try:
+                        ev = json.loads(pkt[len("42/main,"):])
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if ev and ev[0] == "acars_msg":
+                        self._ingest(ev[1] if len(ev) > 1 else {})
+                elif pkt.startswith(("41/main", "44/main")):
+                    return               # namespace closed/errored -> reconnect
+
+    def _ingest(self, data):
+        m = data.get("msghtml") if isinstance(data, dict) else None
+        if not isinstance(m, dict):
+            m = data if isinstance(data, dict) else {}
+        row = _norm_acars(m)
+        with self._lock:
+            self.recent.appendleft(row)
+            self.times.append(time.time())
+            self.total += 1
+
+    def run(self):
+        backoff = 3
+        while True:
+            try:
+                self._session()
+                backoff = 3
+            except Exception:  # noqa: BLE001 — any error -> back off + reconnect
+                with self._lock:
+                    self.connected = False
+                time.sleep(backoff)
+                backoff = min(30, backoff * 2)
+
+    def snapshot(self):
+        now = time.time()
+        with self._lock:
+            recent = list(self.recent)
+            rate = sum(1 for t in self.times if now - t <= 60)
+            return {"recent": recent, "rate_min": rate,
+                    "total": self.total, "connected": self.connected}
+
+
+ACARS = AcarsFeed(ACARS_BASE)
+
+
+def _nice_range(mx):
+    """Round a max plane range up to a tidy outer radar ring (nautical miles)."""
+    for step in (10, 20, 30, 40, 60, 80, 100, 150, 200, 300):
+        if mx <= step:
+            return step
+    return 400
+
+
 # ---- Per-domain pollers ---------------------------------------------------
 # Each returns a tile dict: {state, headline, detail, open_url, ...extras}.
 # state in {"ok","warn","down","unknown"}.
@@ -243,31 +402,41 @@ def poll_scanner():
 def poll_ais():
     """Maritime AIS — AIS-catcher on scanner-compute, fed by the dedicated
     indoor RTL v4 (sdr-indoor .90 rtl_tcp). 24/7, independent of the discone."""
-    data, err = _get_json(f"{AIS_BASE}/api/stat.json")
+    stat, err = _get_json(f"{AIS_BASE}/api/stat.json")
+    ships, _ = _get_json(f"{AIS_BASE}/api/ships.json")
     tile = {"title": "Maritime AIS", "icon": "\U0001F6A2", "open_url": OPEN_AIS}
-    if data is None:
+    if stat is None and ships is None:
         tile.update(state="down", headline="Offline", detail=err or "unreachable",
                     vessels=0)
         return tile
-    vessels = int(data.get("vessel_count") or 0)
-    tot = data.get("total") or {}
-    lm = data.get("last_minute") or {}
-    msgs = int(tot.get("count") or 0)
-    metrics = [{"label": "msgs", "value": f"{msgs}"},
-               {"label": "msg/min", "value": f"{int(lm.get('count') or 0)}"}]
+    # "In view" = actual mappable vessels AIS-catcher has heard recently. Its
+    # stat.json vessel_count is NOT that — it counts everything still held in
+    # memory (shore base stations, aids-to-navigation, positionless one-off
+    # contacts), so it reads far higher (~14) than what's on the water (~1-3).
+    # /api/ships.json is the real per-vessel list, each with a last_signal age.
+    ship_list = (ships or {}).get("ships") if isinstance(ships, dict) else None
+    ship_list = [s for s in (ship_list or []) if isinstance(s, dict)]
+    in_view = sum(1 for s in ship_list
+                  if s.get("last_signal") is not None
+                  and s["last_signal"] <= AIS_INVIEW_SEC)
+    tracked = int((stat or {}).get("vessel_count") or len(ship_list) or 0)
+    tot = (stat or {}).get("total") or {}
+    lm = (stat or {}).get("last_minute") or {}
+    metrics = [{"label": "msg/min", "value": f"{int(lm.get('count') or 0)}"},
+               {"label": "tracked", "value": f"{tracked}"}]
     dist = _num(tot.get("dist"))
     if dist:
         metrics.append({"label": "max range", "value": f"{dist:.1f} km"})
     lvl = _num(tot.get("level_max"))
     if lvl is not None:
         metrics.append({"label": "level", "value": f"{lvl:.0f} dB"})
-    if data.get("sharing"):
+    if (stat or {}).get("sharing"):
         metrics.append({"label": "aiscatcher.org", "value": "feeding"})
-    headline = (f"{vessels} vessel{'s' if vessels != 1 else ''} in view"
-                if vessels else "No vessels in range")
+    headline = (f"{in_view} vessel{'s' if in_view != 1 else ''} in view"
+                if in_view else "No vessels in view")
     tile.update(state="ok", headline=headline,
                 detail="161.975/162.025 · RTL v4 (indoor) · Mississippi River",
-                vessels=vessels, metrics=metrics)
+                vessels=in_view, metrics=metrics)
     return tile
 
 
@@ -479,9 +648,12 @@ def poll_weather():
 def poll_adsb():
     data, err = _get_json(f"{ADSB_BASE}/data/aircraft.json")
     tile = {"title": "ADS-B", "icon": "✈️", "open_url": OPEN_ADSB}
+    ac = ACARS.snapshot()
+    acars = {"recent": ac["recent"], "rate_min": ac["rate_min"],
+             "connected": ac["connected"]}
     if data is None:
         tile.update(state="down", headline="Offline", detail=err or "unreachable",
-                    count=0)
+                    count=0, scope={"range_nm": 0, "aircraft": []}, acars=acars)
         return tile
     craft = data.get("aircraft", []) or []
     count = len(craft)
@@ -499,7 +671,35 @@ def poll_adsb():
     detail = f"{with_pos} with position"
     if rate is not None and rate >= 0:
         detail += f" · {rate:.0f} msg/s"
-    tile.update(state="ok", headline=f"{count} aircraft", detail=detail, count=count)
+
+    # Radar scope: plot every plane by its range + bearing from the receiver
+    # (readsb precomputes r_dst in nautical miles, r_dir in degrees from north).
+    # Correlate with the ACARS feed by ICAO hex: the newest datalink message's
+    # aircraft is the "primary" (highlighted) blip; any plane currently in the
+    # intercept log gets a "talking" marker.
+    talk_hexes = {r["hex"] for r in ac["recent"] if r.get("hex")}
+    primary = next((r["hex"] for r in ac["recent"] if r.get("hex")), None)
+    scope = []
+    for a in craft:
+        rd, br = a.get("r_dst"), a.get("r_dir")
+        if rd is None or br is None:
+            continue
+        hx = str(a.get("hex") or "").strip().lower()
+        scope.append({
+            "hex": hx,
+            "flight": str(a.get("flight") or "").strip(),
+            "rng": round(float(rd), 1),
+            "brg": round(float(br), 1),
+            "trk": a.get("track"),
+            "alt": a.get("alt_baro"),
+            "hi": bool(primary and hx == primary),
+            "talk": hx in talk_hexes,
+        })
+    scope.sort(key=lambda s: s["rng"])
+    scope = scope[:80]
+    range_nm = _nice_range(max((s["rng"] for s in scope), default=0))
+    tile.update(state="ok", headline=f"{count} aircraft", detail=detail, count=count,
+                scope={"range_nm": range_nm, "aircraft": scope}, acars=acars)
     return tile
 
 
@@ -828,6 +1028,56 @@ audio{width:100%;height:34px;border-radius:var(--r-pill);filter:saturate(.9)}
 .state-label{font-size:.72rem;text-transform:uppercase;letter-spacing:.6px;
   color:var(--on-v);font-weight:600}
 footer{text-align:center;color:var(--dim);font-size:.76rem;padding:0 0 40px}
+/* ===== ADS-B featured radar panel ===== */
+.card.feature{grid-column:span 2}
+@media(max-width:900px){.card.feature{grid-column:span 1}}
+.adsb-body{display:grid;grid-template-columns:300px 1fr;gap:20px;align-items:start;margin-top:2px}
+@media(max-width:680px){.adsb-body{grid-template-columns:1fr}}
+.scope-wrap{position:relative;width:100%;max-width:300px;aspect-ratio:1;margin:0 auto}
+canvas.radar{display:block;width:100%;height:100%;border-radius:50%;
+  background:radial-gradient(circle at 50% 45%,#0a1a12 0%,#061109 62%,#03080600 100%);
+  box-shadow:inset 0 0 46px rgba(0,0,0,.7),0 0 0 1px var(--outline-v),
+    0 0 30px rgba(60,240,150,.07)}
+.scope-rng,.scope-meta{position:absolute;font:600 .62rem/1 ui-monospace,Menlo,Consolas,monospace;
+  letter-spacing:.6px;pointer-events:none;color:rgba(120,235,175,.7);
+  text-shadow:0 0 7px rgba(60,240,150,.45)}
+.scope-rng{right:10px;top:8px}
+.scope-meta{left:10px;bottom:8px}
+.aclog-col{min-width:0;display:flex;flex-direction:column}
+.aclog-h{display:flex;align-items:center;gap:8px;margin-bottom:8px;
+  font:700 .66rem/1 ui-monospace,Menlo,Consolas,monospace;letter-spacing:1.6px;
+  text-transform:uppercase;color:var(--on-v)}
+.aclog-h .live{margin-left:auto;display:inline-flex;align-items:center;gap:6px;
+  font-size:.62rem;letter-spacing:.4px;color:var(--dim);text-transform:none}
+.aclog-h .live b{color:var(--green);font-size:.7rem;text-shadow:0 0 8px var(--green)}
+.aclog{list-style:none;margin:0;padding:0;max-height:290px;overflow-y:auto;
+  font:400 .74rem/1.3 ui-monospace,Menlo,Consolas,monospace;scrollbar-width:thin;
+  scrollbar-color:var(--outline) transparent}
+.aclog::-webkit-scrollbar{width:8px}
+.aclog::-webkit-scrollbar-thumb{background:var(--outline);border-radius:8px}
+.aclog li{display:grid;grid-template-columns:auto auto 1fr;gap:9px;align-items:baseline;
+  padding:5px 9px;border-left:2px solid transparent;border-radius:0 7px 7px 0;
+  border-bottom:1px solid rgba(255,255,255,.035);cursor:default}
+.aclog li .ts{color:var(--dim);font-variant-numeric:tabular-nums;font-size:.68rem}
+.aclog li .ty{align-self:center;font-size:.58rem;font-weight:700;letter-spacing:.4px;
+  padding:2px 5px;border-radius:5px}
+.aclog li .ty.vdl2{background:rgba(80,192,255,.15);color:#8fd0ff}
+.aclog li .ty.acars{background:rgba(92,224,138,.15);color:#7fe6a6}
+.aclog li .ty.hfdl{background:rgba(255,192,74,.15);color:#ffce7a}
+.aclog li .body{min-width:0}
+.aclog li .fl{color:var(--on);font-weight:700}
+.aclog li .tail{color:var(--on-v);font-weight:400}
+.aclog li .lbl{color:var(--dim)}
+.aclog li .txt{color:var(--on-v);opacity:.82;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;margin-top:1px}
+.aclog li.tracked{border-left-color:var(--primary);
+  background:linear-gradient(90deg,rgba(127,192,255,.09),transparent 62%)}
+.aclog li.hl{background:linear-gradient(90deg,rgba(127,192,255,.2),transparent 62%)}
+.aclog li.new{animation:acin .5s ease}
+@keyframes acin{from{opacity:0;transform:translateX(-7px)}to{opacity:1}}
+.aclog .empty{color:var(--dim);padding:16px 9px;font-style:italic;
+  border-bottom:none;display:block}
+@media(prefers-reduced-motion:reduce){.aclog li.new{animation:none}}
 @media(max-width:560px){.appbar .sub{display:none}.big{font-size:2rem}}
 </style></head>
 <body>
@@ -879,8 +1129,6 @@ function preview(key,d){
     var au=d.audio_url?'<audio controls preload="none" src="'+esc(d.audio_url)+'"></audio>':'';
     return '<div class="preview"><div class="chips">'+pills+'</div>'+au+'</div>';
   }
-  if(key==="adsb")
-    return '<div class="preview"><div class="big">'+(d.count||0)+'<span class="u">aircraft tracked</span></div></div>';
   if(key==="ais"){
     var ap='<div class="big">'+(d.vessels||0)+'<span class="u">vessels in view</span></div>';
     if(d.metrics&&d.metrics.length)
@@ -915,36 +1163,187 @@ function preview(key,d){
   return "";
 }
 
-function card(key,d){
+function foot(d){
   var st=d.state||"unknown";
-  return '<article class="card"><div class="accent"></div>'+
-    '<div class="chead"><div class="ic">'+esc(d.icon||"")+'</div>'+
-      '<div class="t"><div class="title">'+esc(d.title||key)+'</div>'+
-        '<div class="headline">'+esc(d.headline||"")+'</div></div>'+
-      '<div class="dot '+st+'" title="'+STATES[st]+'"></div></div>'+
-    '<div class="detail">'+esc(d.detail||"")+'</div>'+
-    preview(key,d)+
-    '<div class="foot"><span class="state-label">'+STATES[st]+'</span>'+
-      '<div class="acts">'+
-        (d.aim_url?'<a class="open alt" href="'+esc(d.aim_url)+'" target="_blank" rel="noopener" title="Dish aiming + signal peaking">Aim</a>':'')+
-        '<a class="open" href="'+esc(d.open_url||"#")+'" target="_blank" rel="noopener">Open <span class="ar">→</span></a>'+
-      '</div></div>'+
-  '</article>';
+  return '<div class="foot"><span class="state-label">'+STATES[st]+'</span>'+
+    '<div class="acts">'+
+      (d.aim_url?'<a class="open alt" href="'+esc(d.aim_url)+'" target="_blank" rel="noopener" title="Dish aiming + signal peaking">Aim</a>':'')+
+      '<a class="open" href="'+esc(d.open_url||"#")+'" target="_blank" rel="noopener">Open <span class="ar">→</span></a>'+
+    '</div></div>';
 }
+
+function chead(d,key){
+  var st=d.state||"unknown";
+  return '<div class="chead"><div class="ic">'+esc(d.icon||"")+'</div>'+
+    '<div class="t"><div class="title">'+esc(d.title||key)+'</div>'+
+      '<div class="headline">'+esc(d.headline||"")+'</div></div>'+
+    '<div class="dot '+st+'" title="'+STATES[st]+'"></div></div>';
+}
+
+function cardShell(key,d){
+  return '<div class="accent"></div>'+chead(d,key)+
+    '<div class="detail">'+esc(d.detail||"")+'</div>'+preview(key,d)+foot(d);
+}
+
+/* ===== ADS-B radar scope (persistent canvas, phosphor PPI) ================= */
+var RADAR=(function(){
+  var cv=null,ctx=null,W=300,data={range_nm:0,aircraft:[]},ang=0,hover=null,
+      last=0,reduce=false;
+  var D2R=Math.PI/180;
+  function attach(canvas){cv=canvas;ctx=cv.getContext("2d");
+    reduce=matchMedia("(prefers-reduced-motion:reduce)").matches;
+    size();requestAnimationFrame(loop);addEventListener("resize",size)}
+  function size(){if(!cv)return;var w=cv.getBoundingClientRect().width||300;
+    var dpr=window.devicePixelRatio||1;W=w;cv.width=w*dpr;cv.height=w*dpr;
+    ctx.setTransform(dpr,0,0,dpr,0,0)}
+  function set(sc){data=sc||{range_nm:0,aircraft:[]}}
+  function setHover(h){hover=h}
+  function hexes(){return (data.aircraft||[]).map(function(a){return a.hex})}
+  function pos(rng,brg,c,R){var rr=R*Math.min(1,rng/(data.range_nm||1));
+    var a=(brg-90)*D2R;return {x:c+Math.cos(a)*rr,y:c+Math.sin(a)*rr,a:a}}
+  function loop(t){
+    if(!cv){return}
+    var bw=cv.getBoundingClientRect().width;if(bw&&Math.abs(bw-W)>1)size();
+    var dt=t-last;last=t;if(!reduce)ang=(ang+(dt||16)*0.0013)%(Math.PI*2);
+    var w=W,c=w/2,R=w*0.455,i,PH="70,210,150";
+    ctx.clearRect(0,0,w,w);
+    // range rings + crosshairs
+    ctx.lineWidth=1;
+    for(i=1;i<=3;i++){ctx.beginPath();ctx.arc(c,c,R*i/3,0,6.2832);
+      ctx.strokeStyle="rgba("+PH+","+(i===3?.3:.14)+")";ctx.stroke()}
+    ctx.strokeStyle="rgba("+PH+",.1)";ctx.beginPath();
+    ctx.moveTo(c,c-R);ctx.lineTo(c,c+R);ctx.moveTo(c-R,c);ctx.lineTo(c+R,c);ctx.stroke();
+    // sweep (trailing wedge + leading edge)
+    if(!reduce){
+      var trail=Math.PI*0.5,steps=26;
+      for(i=0;i<steps;i++){var a0=ang-trail*(i/steps),a1=ang-trail*((i+1)/steps);
+        ctx.beginPath();ctx.moveTo(c,c);ctx.arc(c,c,R,a1,a0);ctx.closePath();
+        ctx.fillStyle="rgba(90,240,165,"+(0.14*(1-i/steps))+")";ctx.fill()}
+      ctx.strokeStyle="rgba(150,255,200,.7)";ctx.lineWidth=1.4;ctx.beginPath();
+      ctx.moveTo(c,c);ctx.lineTo(c+Math.cos(ang)*R,c+Math.sin(ang)*R);ctx.stroke();
+    }
+    // blips
+    (data.aircraft||[]).forEach(function(a){
+      if(a.rng==null||a.brg==null)return;
+      var p=pos(a.rng,a.brg,c,R);
+      var diff=(ang-p.a);diff=((diff%6.2832)+6.2832)%6.2832;
+      var glow=reduce?.85:Math.min(1,Math.max(.3,1-diff/(Math.PI*0.9)));
+      var hi=a.hi||a.hex===hover,talk=a.talk;
+      var col=hi?"255,200,90":(talk?"130,210,255":"90,240,165");
+      if(hi){var pr=6+(reduce?0:2.5*Math.abs(Math.sin(t*0.005)));
+        ctx.beginPath();ctx.arc(p.x,p.y,pr,0,6.2832);
+        ctx.strokeStyle="rgba(255,200,90,.55)";ctx.lineWidth=1.2;ctx.stroke()}
+      if(a.trk!=null){var ta=(a.trk-90)*D2R;ctx.beginPath();ctx.moveTo(p.x,p.y);
+        ctx.lineTo(p.x+Math.cos(ta)*11,p.y+Math.sin(ta)*11);
+        ctx.strokeStyle="rgba("+col+","+(0.25+0.5*glow)+")";ctx.lineWidth=1;ctx.stroke()}
+      ctx.beginPath();ctx.arc(p.x,p.y,hi?3.6:2.5,0,6.2832);
+      ctx.fillStyle="rgba("+col+","+(0.4+0.6*glow)+")";
+      ctx.shadowColor="rgba("+col+",1)";ctx.shadowBlur=(hi?12:6)*glow;
+      ctx.fill();ctx.shadowBlur=0;
+      if(hi||a.hex===hover){ctx.font="700 9px ui-monospace,Menlo,monospace";
+        ctx.fillStyle="rgba(255,225,160,.95)";
+        ctx.fillText(a.flight||(a.hex||"").toUpperCase(),p.x+7,p.y-5)}
+    });
+    // receiver + N marker
+    ctx.fillStyle="rgba("+PH+",.9)";ctx.beginPath();ctx.arc(c,c,1.6,0,6.2832);ctx.fill();
+    ctx.font="700 8px ui-monospace,Menlo,monospace";ctx.fillStyle="rgba("+PH+",.6)";
+    ctx.textAlign="center";ctx.fillText("N",c,c-R+9);ctx.textAlign="start";
+    requestAnimationFrame(loop);
+  }
+  return {attach:attach,set:set,setHover:setHover,hexes:hexes};
+})();
+
+function adsbShell(d){
+  return '<div class="accent"></div>'+chead(d,"adsb")+
+    '<div class="detail">'+esc(d.detail||"")+'</div>'+
+    '<div class="adsb-body">'+
+      '<div class="scope-wrap"><canvas class="radar"></canvas>'+
+        '<div class="scope-rng"></div><div class="scope-meta"></div></div>'+
+      '<div class="aclog-col">'+
+        '<div class="aclog-h">Datalink intercept<span class="live"></span></div>'+
+        '<ol class="aclog"></ol></div>'+
+    '</div>'+foot(d);
+}
+
+function fmtT(ep){if(!ep)return"--:--:--";var d=new Date(ep*1000),p=function(n){
+  return(n<10?"0":"")+n};return p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds())}
+
+var AC_SEEN={};
+function renderAcLog(ol,recent){
+  if(!recent||!recent.length){
+    ol.innerHTML='<li class="empty">Listening on 130–131 &amp; 136–137 MHz — no intercepts yet…</li>';
+    return;
+  }
+  var tracked={};RADAR.hexes().forEach(function(h){if(h)tracked[h]=1});
+  var html="";
+  recent.forEach(function(m,i){
+    var ty=(m.type||"").toLowerCase(),tycls=ty==="vdl2"?"vdl2":(ty==="hfdl"?"hfdl":"acars");
+    var trk=(m.hex&&tracked[m.hex])?" tracked":"";
+    var isnew=m.uid&&!AC_SEEN[m.uid]&&i<8?" new":"";
+    var fl=esc(m.flight||m.tail||((m.hex||"").toUpperCase())||"—");
+    var tail=(m.tail&&m.flight&&m.tail!==m.flight)?'<span class="tail"> '+esc(m.tail)+'</span>':"";
+    var lbl=m.label_type?'<span class="lbl"> · '+esc(m.label_type)+'</span>':
+      (m.label?'<span class="lbl"> · '+esc(m.label)+'</span>':"");
+    var txt=m.text?'<div class="txt">'+esc(m.text)+'</div>':"";
+    html+='<li data-hex="'+esc(m.hex||"")+'" class="'+trk+isnew+'">'+
+      '<span class="ts">'+fmtT(m.t)+'</span>'+
+      '<span class="ty '+tycls+'">'+esc(m.type||"")+'</span>'+
+      '<div class="body"><span class="fl">'+fl+'</span>'+tail+lbl+txt+'</div></li>';
+  });
+  ol.innerHTML=html;
+  recent.forEach(function(m){if(m.uid)AC_SEEN[m.uid]=1});
+  var ks=Object.keys(AC_SEEN);if(ks.length>600)ks.slice(0,ks.length-300)
+    .forEach(function(k){delete AC_SEEN[k]});
+}
+
+function updateAdsb(el,d){
+  if(!el.dataset.init){
+    el.innerHTML=adsbShell(d);el.dataset.init="1";
+    RADAR.attach(el.querySelector("canvas.radar"));
+    var log=el.querySelector(".aclog");
+    log.addEventListener("mouseover",function(e){
+      var li=e.target.closest("li[data-hex]");
+      el.querySelectorAll(".aclog li.hl").forEach(function(n){n.classList.remove("hl")});
+      if(li&&li.getAttribute("data-hex")){li.classList.add("hl");
+        RADAR.setHover(li.getAttribute("data-hex"))}else{RADAR.setHover(null)}});
+    log.addEventListener("mouseleave",function(){RADAR.setHover(null);
+      el.querySelectorAll(".aclog li.hl").forEach(function(n){n.classList.remove("hl")})});
+  }
+  var st=d.state||"unknown";
+  var dot=el.querySelector(".dot");dot.className="dot "+st;dot.title=STATES[st];
+  el.querySelector(".headline").textContent=d.headline||"";
+  el.querySelector(".detail").textContent=d.detail||"";
+  var sl=el.querySelector(".state-label");if(sl)sl.textContent=STATES[st];
+  var sc=d.scope||{range_nm:0,aircraft:[]};RADAR.set(sc);
+  el.querySelector(".scope-rng").textContent=sc.range_nm?sc.range_nm+" nm":"";
+  el.querySelector(".scope-meta").textContent=(sc.aircraft?sc.aircraft.length:0)+" tracked";
+  var ac=d.acars||{},live=el.querySelector(".live");
+  live.innerHTML=ac.connected?
+    '<b>●</b> '+(ac.rate_min!=null?ac.rate_min+"/min":"live"):
+    '<span style="color:var(--dim)">○ link down</span>';
+  renderAcLog(el.querySelector(".aclog"),ac.recent||[]);
+}
+
+var CARDS={};
+function ensure(key){var el=CARDS[key];if(!el){el=document.createElement("article");
+  el.className="card"+(key==="adsb"?" feature":"");el.id="card-"+key;CARDS[key]=el}return el}
+
+function updateCard(key,d){var el=ensure(key);
+  if(key==="adsb"){updateAdsb(el,d);return}el.innerHTML=cardShell(key,d)}
 
 function render(s){
   var dom=s.domains||{};
-  // EAS banner
   var w=dom.weather||{}, eas=$("eas");
   if(w.alert){eas.hidden=false;eas.className="eas "+(w.alert.tier==="extreme"||w.alert.tier==="severe"?"":"warn");
     $("eastxt").textContent=w.alert.event+" — "+(w.alert.tier||"")+" alert active"+
       (w.alert.areas&&w.alert.areas.length?" ("+w.alert.areas.join(", ")+")":"");}
   else{eas.hidden=true;}
-  // cards
-  var html="",sum="";
-  ORDER.forEach(function(k){if(dom[k]){html+=card(k,dom[k]);
-    sum+='<span class="dot '+(dom[k].state||"unknown")+'" title="'+esc(dom[k].title)+'"></span>';}});
-  $("grid").innerHTML=html;$("summary").innerHTML=sum;
+  var grid=$("grid"),sum="";
+  ORDER.forEach(function(k){if(!dom[k])return;
+    var el=ensure(k);if(!el.parentNode)grid.appendChild(el);
+    try{updateCard(k,dom[k])}catch(e){/* one bad tile must never blank the rest */}
+    sum+='<span class="dot '+(dom[k].state||"unknown")+'" title="'+esc(dom[k].title)+'"></span>'});
+  $("summary").innerHTML=sum;
   if(s.updated){var ago=Math.max(0,Math.round(Date.now()/1000-s.updated));
     $("updated").textContent="updated "+(ago<2?"just now":ago+"s ago");}
 }
@@ -959,6 +1358,9 @@ poll();setInterval(poll,10000);
 
 
 def main():
+    # ACARS Hub live feed runs continuously (socket.io); the ADS-B poller reads
+    # its ring buffer each cycle. Start it before warming the snapshot.
+    threading.Thread(target=ACARS.run, daemon=True, name="acars").start()
     poll_once()  # warm the snapshot before serving
     threading.Thread(target=poller_loop, daemon=True, name="poller").start()
     print(f"dashboard on :{PORT} title={SITE_TITLE!r} interval={POLL_INTERVAL}s",
