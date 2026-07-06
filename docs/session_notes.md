@@ -32,15 +32,18 @@ gained a present-gated AIS block (`ais_devices` var, `ais_nmea_host`).
 `terraform validate` ✅.
 
 Chain PROVEN end-to-end (real decodes at 17:25, MMSI 366989830/367371410 at
-−45…−60 dBm). But currently **0 vessels** — diagnosed NOT a fault: antenna live
-(FM 96.5 very strong, NWR 162.55 strong), yet a gain sweep 49.6→22.9 gave 0 over
-~200 s, which RULES OUT front-end overload (low gains would've recovered AIS) and
-the NWR carrier is digitally rejected by the 25 kHz channel filter. → traffic-
-limited (river AIS is bursty; the 17:25 vessels transited out), or the just-
-elevated whip lost clean river line-of-sight while keeping strong local FM/NWR.
-Left at default gain (the known-good 17:25 config). OPEN: confirm vessels return
-over time on `goes.srvr:8100` / the community map; the Flamingo FM band-stop is a
-good weak-signal-headroom add (FM is 46 dB over floor) but won't create traffic.
+−45…−60 dBm). A spell of **0 vessels** followed — initially misread as traffic-
+limited because a gain sweep (49.6→22.9) stayed at 0, which I wrongly took to
+RULE OUT overload. **RESOLVED 2026-07-06 by adding the Flamingo FM band-stop**
+(user) to the AIS feed: it was FM-BROADCAST OVERLOAD all along — elevating the
+whip strengthened the very-strong local FM (96.5 MHz) enough to desense the front
+end. The filter dropped the 96.5 peak ~28 dB (+20.1 → −8.1 dB @ g40) and the VHF
+floor ~2 dB, and AIS decoding resumed (real US vessel MMSI 366990040, MSG 1+5,
+−45…−54 dBm, flowing goes→.83→community/ais.rg2.io). **LESSON: a gain sweep does
+NOT rule out overload when the interferer is OUTSIDE the tuned band** — tuner-gain
+reduction can't relieve a front-end/LNA compressed by a strong out-of-band signal;
+only a filter ahead of it does. Scan the FM band, don't just sweep gain. Left at
+default gain; now genuinely traffic-limited (bursty river).
 
 ## 2026-07-05 PM(4) — LOCAL GOES LAYERS in the radar GUI (geos→mercator warp)
 
