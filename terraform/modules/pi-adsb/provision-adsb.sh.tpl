@@ -82,8 +82,15 @@ echo "    readsb: $(systemctl is-active readsb 2>/dev/null)"
 systemctl enable dump978-fa >/dev/null 2>&1 || true
 echo "    dump978-fa: $(systemctl is-active dump978-fa 2>/dev/null)"
 
+# skyaware978 stays too (re-enabled 2026-07-07): the rack's tar1090 merges 978
+# into the 1090 traffic, so this is the only UAT-only view (:8978). It's just a
+# second client on dump978's multi-client raw port — not an SDR consumer.
+systemctl enable skyaware978 >/dev/null 2>&1 || true
+systemctl restart skyaware978 2>/dev/null || true
+echo "    skyaware978: $(systemctl is-active skyaware978 2>/dev/null)"
+
 # --- 6) Retire the on-Pi feeders + local maps (the rack owns these now) ------
-for u in piaware adsbexchange-feed adsbexchange-mlat adsbexchange-stats tar1090-adsbx skyaware978; do
+for u in piaware adsbexchange-feed adsbexchange-mlat adsbexchange-stats tar1090-adsbx; do
   if systemctl is-enabled "$u" >/dev/null 2>&1 || systemctl is-active "$u" >/dev/null 2>&1; then
     systemctl stop "$u" 2>/dev/null || true
     systemctl disable "$u" 2>/dev/null || true
