@@ -1,128 +1,819 @@
 {
-  "_comment": "PHYSICAL RF-layer registry — antennas, LNAs, filters, splitters, hosts, and the wires between them. Complements terraform/registry/devices.json (the Terraform provisioning contract, which is a flat per-device list and cannot express shared antennas/splitters). SDR nodes reference a device KEY in devices.json; the rf-inventory app flags drift between the two. Edited live at rf.rg2.io (Node-RED-style editor); the phone view is exported to docs/rf-inventory.html. Do NOT hand-merge into devices.json.",
-  "version": 1,
+  "_comment": "PHYSICAL RF-layer registry \u2014 antennas, LNAs, filters, splitters, hosts, and the wires between them. Complements terraform/registry/devices.json (the Terraform provisioning contract, which is a flat per-device list and cannot express shared antennas/splitters). SDR nodes reference a device KEY in devices.json; the rf-inventory app flags drift between the two. Edited live at rf.rg2.io (Node-RED-style editor); the phone view is exported to docs/rf-inventory.html. Do NOT hand-merge into devices.json.",
+  "version": 3,
   "updated": "2026-07-09",
   "hosts": [
-    { "id": "host-radio",   "name": "radio.srvr",   "host": "radio.srvr",   "ip": "192.168.6.18",  "model": "Raspberry Pi 5 (attic)",     "role": "FM/AM/scanner/NWR acquisition",   "usb_budget": "externally-powered SDR hub; thermally throttling (0xe0006, 84.5°C)", "notes": "Bare-metal acquisition node (pi-acquisition). Serves dx-R2/HF+/Airspy-R2 over SoapyRemote. wlan0 OFF." },
-    { "id": "host-goes",    "name": "goes.srvr",    "host": "goes.srvr",    "ip": "192.168.6.134", "model": "Raspberry Pi 5 (PoE, outdoor)", "role": "GOES + Meteor + AIS",             "usb_budget": "throttled=0x0; 3 dongles on separate USB2 hubs, usb_max_current_enable=1", "notes": "GOES decodes on-Pi (SatDump live). Meteor + AIS decode-on-Pi (jittery ~40 Mbps wireless bridge to rack)." },
-    { "id": "host-p24",     "name": "p24.srvr",     "host": "p24.srvr",     "ip": "192.168.6.141", "model": "Raspberry Pi 4",               "role": "ADS-B decode-only",               "usb_budget": "2 dongles; enumeration REVERSED — select by serial", "notes": "readsb (1090) + dump978-fa (978); ships Beast/UAT to the rack ultrafeeder." },
-    { "id": "host-indoor",  "name": "sdr-indoor",   "host": "192.168.6.90", "ip": "192.168.6.90",  "model": "LXC 908 on beelink-proxmox",   "role": "indoor USB audition",             "usb_budget": "privileged LXC, USB passthrough (the one sanctioned privileged CT)", "notes": "NWR001 audition on the 162.5 whip. AIS V4 previously here (now relocated to goes.srvr)." },
-    { "id": "host-weather", "name": "weather2.srvr","host": "weather2.srvr","ip": "192.168.6.32",  "model": "Raspberry Pi Zero 2 W",        "role": "Davis Vantage collector",         "usb_budget": "n/a (Bluetooth SPP, not SDR)", "notes": "Not RF — Davis console over BT rfcomm. Included for host completeness." }
+    {
+      "id": "host-radio",
+      "name": "radio.srvr",
+      "host": "radio.srvr",
+      "ip": "192.168.6.18",
+      "model": "Raspberry Pi 5 (attic)",
+      "role": "FM/AM/scanner/NWR acquisition",
+      "usb_budget": "externally-powered SDR hub; thermally throttling (0xe0006, 84.5\u00b0C)",
+      "notes": "Bare-metal acquisition node (pi-acquisition). Serves dx-R2/HF+/Airspy-R2 over SoapyRemote. wlan0 OFF."
+    },
+    {
+      "id": "host-goes",
+      "name": "goes.srvr",
+      "host": "goes.srvr",
+      "ip": "192.168.6.134",
+      "model": "Raspberry Pi 5 (PoE, outdoor)",
+      "role": "GOES + Meteor + AIS",
+      "usb_budget": "throttled=0x0; 3 dongles on separate USB2 hubs, usb_max_current_enable=1",
+      "notes": "GOES decodes on-Pi (SatDump live). Meteor + AIS decode-on-Pi (jittery ~40 Mbps wireless bridge to rack)."
+    },
+    {
+      "id": "host-p24",
+      "name": "p24.srvr",
+      "host": "p24.srvr",
+      "ip": "192.168.6.141",
+      "model": "Raspberry Pi 4",
+      "role": "ADS-B decode-only",
+      "usb_budget": "2 dongles; enumeration REVERSED \u2014 select by serial",
+      "notes": "readsb (1090) + dump978-fa (978); ships Beast/UAT to the rack ultrafeeder."
+    },
+    {
+      "id": "host-indoor",
+      "name": "sdr-indoor",
+      "host": "192.168.6.90",
+      "ip": "192.168.6.90",
+      "model": "LXC 908 on beelink-proxmox",
+      "role": "indoor USB audition",
+      "usb_budget": "privileged LXC, USB passthrough (the one sanctioned privileged CT)",
+      "notes": "NWR001 audition on the 162.5 whip. AIS V4 previously here (now relocated to goes.srvr)."
+    },
+    {
+      "id": "host-weather",
+      "name": "weather2.srvr",
+      "host": "weather2.srvr",
+      "ip": "192.168.6.32",
+      "model": "Raspberry Pi Zero 2 W",
+      "role": "Davis Vantage collector",
+      "usb_budget": "n/a (Bluetooth SPP, not SDR)",
+      "notes": "Not RF \u2014 Davis console over BT rfcomm. Included for host completeness."
+    }
   ],
   "antennas": [
-    { "id": "ant-5120",     "name": "Shakespeare 5120", "type": "marine VHF vertical", "band": "156–162 MHz (native); doing FM duty", "location": "attic", "notes": "Best 162 MHz aperture owned; its split leg (pre-FM-bandpass) becomes the AIS feed after the attic build-out." },
-    { "id": "ant-discone",  "name": "Discone",          "type": "discone",             "band": "wideband ~25–1300 MHz", "location": "attic", "notes": "Scanner/datalink workhorse (P25/ATC/ACARS/VDL2)." },
-    { "id": "ant-youloop",  "name": "HF+ YouLoop",      "type": "passive magnetic loop","band": "HF/MW", "location": "attic", "notes": "AM-broadcast aperture for the HF+. NOT a VHF antenna." },
-    { "id": "ant-vdipole",  "name": "Meteor V-dipole",  "type": "V-dipole",            "band": "137 MHz", "location": "over the pool (fiberglass diving board), goes.srvr", "notes": "≥30° elevation is the confirmed decode floor here. M2-4 is the reliable target (M2-3 tx antenna is weak)." },
-    { "id": "ant-goesdish", "name": "GOES dish",        "type": "parabolic + feed",    "band": "1694.1 MHz", "location": "goes.srvr (aimed az 158°mag / el 44°)", "notes": "Geostationary — aiming is a one-time job." },
-    { "id": "ant-1090",     "name": "1090 vertical",    "type": "vertical",            "band": "1090 MHz", "location": "p24", "notes": "ADS-B 1090ES." },
-    { "id": "ant-978",      "name": "978 vertical",     "type": "vertical",            "band": "978 MHz", "location": "p24", "notes": "UAT 978." },
-    { "id": "ant-nwrwhip",  "name": "NWR 162.5 whip",   "type": "quarter-wave whip",   "band": "162.550 MHz", "location": "indoor (sdr-indoor)", "notes": "KXI93; ~21 dB SNR once the SMA is seated." },
-    { "id": "ant-aiswhip",  "name": "AIS 162 whip",     "type": "vertical whip",       "band": "161.975/162.025 MHz", "location": "outdoor (goes.srvr)", "notes": "Reused from the indoor seat; needs the FM band-stop to beat local 96.5 FM overload." },
-    { "id": "ant-amloop",   "name": "AM loop",          "type": "tuned loop",          "band": "MW (AM broadcast)", "location": "attic (dx-R2 Antenna B)", "notes": "Feeds dx-R2 port B via a 9:1 balun." },
-    { "id": "ant-longwire", "name": "AM long-wire",     "type": "long-wire",           "band": "MW/HF", "location": "attic (dx-R2 Antenna C)", "notes": "Interim AM broadcast feed on dx-R2 port C." }
+    {
+      "id": "ant-5120",
+      "name": "Shakespeare 5120",
+      "type": "marine VHF vertical",
+      "band": "156\u2013162 MHz (native); doing FM duty",
+      "location": "attic",
+      "notes": "Best 162 MHz aperture owned; its split leg (pre-FM-bandpass) becomes the AIS feed after the attic build-out."
+    },
+    {
+      "id": "ant-discone",
+      "name": "Discone",
+      "type": "discone",
+      "band": "wideband ~25\u20131300 MHz",
+      "location": "attic",
+      "notes": "Scanner/datalink workhorse (P25/ATC/ACARS/VDL2)."
+    },
+    {
+      "id": "ant-youloop",
+      "name": "HF+ YouLoop",
+      "type": "passive magnetic loop",
+      "band": "HF/MW",
+      "location": "attic",
+      "notes": "AM-broadcast aperture for the HF+. NOT a VHF antenna."
+    },
+    {
+      "id": "ant-vdipole",
+      "name": "Meteor V-dipole",
+      "type": "V-dipole",
+      "band": "137 MHz",
+      "location": "over the pool (fiberglass diving board), goes.srvr",
+      "notes": "\u226530\u00b0 elevation is the confirmed decode floor here. M2-4 is the reliable target (M2-3 tx antenna is weak)."
+    },
+    {
+      "id": "ant-goesdish",
+      "name": "GOES dish",
+      "type": "parabolic + feed",
+      "band": "1694.1 MHz",
+      "location": "goes.srvr (aimed az 158\u00b0mag / el 44\u00b0)",
+      "notes": "Geostationary \u2014 aiming is a one-time job."
+    },
+    {
+      "id": "ant-1090",
+      "name": "1090 vertical",
+      "type": "vertical",
+      "band": "1090 MHz",
+      "location": "p24",
+      "notes": "ADS-B 1090ES."
+    },
+    {
+      "id": "ant-978",
+      "name": "978 vertical",
+      "type": "vertical",
+      "band": "978 MHz",
+      "location": "p24",
+      "notes": "UAT 978."
+    },
+    {
+      "id": "ant-nwrwhip",
+      "name": "NWR 162.5 whip",
+      "type": "quarter-wave whip",
+      "band": "162.550 MHz",
+      "location": "indoor (sdr-indoor)",
+      "notes": "KXI93; ~21 dB SNR once the SMA is seated."
+    },
+    {
+      "id": "ant-aiswhip",
+      "name": "AIS 162 whip",
+      "type": "vertical whip",
+      "band": "161.975/162.025 MHz",
+      "location": "outdoor (goes.srvr)",
+      "notes": "Reused from the indoor seat; needs the FM band-stop to beat local 96.5 FM overload."
+    },
+    {
+      "id": "ant-amloop",
+      "name": "AM loop",
+      "type": "tuned loop",
+      "band": "MW (AM broadcast)",
+      "location": "attic (dx-R2 Antenna B)",
+      "notes": "Feeds dx-R2 port B via a 9:1 balun."
+    },
+    {
+      "id": "ant-longwire",
+      "name": "AM long-wire",
+      "type": "long-wire",
+      "band": "MW/HF",
+      "location": "attic (dx-R2 Antenna C)",
+      "notes": "Interim AM broadcast feed on dx-R2 port C."
+    }
   ],
   "lnas": [
-    { "id": "lna-sawbird-goes", "name": "Sawbird GOES",    "gain_db": 40, "powered": "bias-tee (dongle)",   "notes": "In the GOES dish chain; goes.service sets bias_tee=true." },
-    { "id": "lna-sawbird-noaa", "name": "Sawbird+ NOAA",   "gain_db": 40, "powered": "XTR always-on bias-tee","notes": "Meteor chain. Gain MUST stay AGC on the E4000 — stacked gain rails the ADC." },
-    { "id": "lna-lana",         "name": "Nooelec LaNA",    "gain_db": 20, "powered": "5V micro-USB (PoE→USB)","notes": "STAGED — the attic discone multicoupler amp. Band-stop MUST sit ahead of it." }
+    {
+      "id": "lna-sawbird-goes",
+      "name": "Sawbird GOES",
+      "gain_db": 40,
+      "powered": "bias-tee (dongle)",
+      "notes": "In the GOES dish chain; goes.service sets bias_tee=true."
+    },
+    {
+      "id": "lna-sawbird-noaa",
+      "name": "Sawbird+ NOAA",
+      "gain_db": 40,
+      "powered": "XTR always-on bias-tee",
+      "notes": "Meteor chain. Gain MUST stay AGC on the E4000 \u2014 stacked gain rails the ADC."
+    },
+    {
+      "id": "lna-lana",
+      "name": "Nooelec LaNA",
+      "gain_db": 20,
+      "powered": "5V micro-USB (PoE\u2192USB)",
+      "notes": "STAGED \u2014 the attic discone multicoupler amp. Band-stop MUST sit ahead of it."
+    }
   ],
   "filters": [
-    { "id": "flt-fm-bandpass",     "name": "FM bandpass",         "type": "bandpass 88–108 MHz", "notes": "5120 → dx-R2 leg A (live FM / KGMO)." },
-    { "id": "flt-fm-bandstop",     "name": "Flamingo FM band-stop","type": "FM band-stop",        "notes": "Discone front-end — kills broadcast FM before the wideband front end (intermod)." },
-    { "id": "flt-fm-bandstop-ais", "name": "Flamingo FM band-stop","type": "FM band-stop",        "notes": "AIS feed (added 2026-07-06) — fixed FM-broadcast OVERLOAD from local 96.5. Second physical unit." },
-    { "id": "flt-balun-9-1",       "name": "9:1 balun",           "type": "balun/matching",      "notes": "AM loop → dx-R2 port B." }
+    {
+      "id": "flt-fm-bandpass",
+      "name": "FM bandpass",
+      "type": "bandpass 88\u2013108 MHz",
+      "notes": "5120 \u2192 dx-R2 leg A (live FM / KGMO)."
+    },
+    {
+      "id": "flt-fm-bandstop",
+      "name": "Flamingo FM band-stop",
+      "type": "FM band-stop",
+      "notes": "Discone front-end \u2014 kills broadcast FM before the wideband front end (intermod)."
+    },
+    {
+      "id": "flt-fm-bandstop-ais",
+      "name": "Flamingo FM band-stop",
+      "type": "FM band-stop",
+      "notes": "AIS feed (added 2026-07-06) \u2014 fixed FM-broadcast OVERLOAD from local 96.5. Second physical unit."
+    },
+    {
+      "id": "flt-balun-9-1",
+      "name": "9:1 balun",
+      "type": "balun/matching",
+      "notes": "AM loop \u2192 dx-R2 port B."
+    }
   ],
   "splitters": [
-    { "id": "spl-zfsc-2", "name": "Mini-Circuits ZFSC-2-1B+", "ways": 2, "loss_db": 3.4, "impedance": "50Ω", "connector": "SMA", "notes": "STAGED — passive 2-way on the 5120: leg A FM bandpass → dx-R2, leg B → V4/AIS. Ordered 2026-07-05." },
-    { "id": "spl-4way",   "name": "4-way CATV F-splitter",    "ways": 4, "loss_db": 7.0, "impedance": "75Ω", "connector": "F",   "notes": "STAGED — discone multicoupler after the LaNA. Port 1 = Airspy R2; ports 2–4 = 75Ω F term (dormant → ka9q future). Needs 2× SMA↔F adapters." }
+    {
+      "id": "spl-zfsc-2",
+      "name": "Mini-Circuits ZFSC-2-1B+",
+      "ways": 2,
+      "loss_db": 3.4,
+      "impedance": "50\u03a9",
+      "connector": "SMA",
+      "notes": "STAGED \u2014 passive 2-way on the 5120: leg A FM bandpass \u2192 dx-R2, leg B \u2192 V4/AIS. Ordered 2026-07-05."
+    },
+    {
+      "id": "spl-4way",
+      "name": "4-way CATV F-splitter",
+      "ways": 4,
+      "loss_db": 7,
+      "impedance": "75\u03a9",
+      "connector": "F",
+      "notes": "STAGED \u2014 discone multicoupler after the LaNA. Port 1 = Airspy R2; ports 2\u20134 = 75\u03a9 F term (dormant \u2192 ka9q future). Needs 2\u00d7 SMA\u2194F adapters."
+    }
   ],
   "nodes": [
-    { "id": "n-ant-5120",     "kind": "antenna",  "ref_id": "ant-5120",         "x": 60,   "y": 70 },
-    { "id": "n-flt-fmbp",     "kind": "filter",   "ref_id": "flt-fm-bandpass",  "x": 360,  "y": 70 },
-    { "id": "n-sdr-dxr2",     "kind": "sdr",      "ref_id": "dx-r2",            "x": 720,  "y": 120 },
-    { "id": "n-ant-amloop",   "kind": "antenna",  "ref_id": "ant-amloop",       "x": 60,   "y": 150 },
-    { "id": "n-flt-balun",    "kind": "filter",   "ref_id": "flt-balun-9-1",    "x": 360,  "y": 150 },
-    { "id": "n-ant-longwire", "kind": "antenna",  "ref_id": "ant-longwire",     "x": 60,   "y": 220 },
-    { "id": "n-ant-youloop",  "kind": "antenna",  "ref_id": "ant-youloop",      "x": 60,   "y": 300 },
-    { "id": "n-sdr-hfplus",   "kind": "sdr",      "ref_id": "hf-plus",          "x": 720,  "y": 300 },
-    { "id": "n-host-radio",   "kind": "host",     "ref_id": "host-radio",       "x": 980,  "y": 200 },
-
-    { "id": "n-ant-discone",  "kind": "antenna",  "ref_id": "ant-discone",      "x": 60,   "y": 390 },
-    { "id": "n-flt-bs-disc",  "kind": "filter",   "ref_id": "flt-fm-bandstop",  "x": 360,  "y": 390 },
-    { "id": "n-sdr-airspyr2", "kind": "sdr",      "ref_id": "airspy-r2",        "x": 720,  "y": 390 },
-
-    { "id": "n-ant-vdipole",  "kind": "antenna",  "ref_id": "ant-vdipole",      "x": 60,   "y": 470 },
-    { "id": "n-lna-noaa",     "kind": "lna",      "ref_id": "lna-sawbird-noaa", "x": 360,  "y": 470 },
-    { "id": "n-sdr-meteor",   "kind": "sdr",      "ref_id": "nooelec-wx",       "x": 720,  "y": 470 },
-    { "id": "n-ant-goesdish", "kind": "antenna",  "ref_id": "ant-goesdish",     "x": 60,   "y": 540 },
-    { "id": "n-lna-goes",     "kind": "lna",      "ref_id": "lna-sawbird-goes", "x": 360,  "y": 540 },
-    { "id": "n-sdr-goes",     "kind": "sdr",      "ref_id": "goes",             "x": 720,  "y": 540 },
-    { "id": "n-ant-aiswhip",  "kind": "antenna",  "ref_id": "ant-aiswhip",      "x": 60,   "y": 610 },
-    { "id": "n-flt-bs-ais",   "kind": "filter",   "ref_id": "flt-fm-bandstop-ais","x": 360,"y": 610 },
-    { "id": "n-sdr-aisgoes",  "kind": "sdr",      "ref_id": "rtl-v4-ais-goes",  "x": 720,  "y": 610 },
-    { "id": "n-host-goes",    "kind": "host",     "ref_id": "host-goes",        "x": 980,  "y": 540 },
-
-    { "id": "n-ant-nwrwhip",  "kind": "antenna",  "ref_id": "ant-nwrwhip",      "x": 60,   "y": 690 },
-    { "id": "n-sdr-nwr",      "kind": "sdr",      "ref_id": "nooelec-nwr",      "x": 720,  "y": 690 },
-    { "id": "n-host-indoor",  "kind": "host",     "ref_id": "host-indoor",      "x": 980,  "y": 690 },
-
-    { "id": "n-ant-1090",     "kind": "antenna",  "ref_id": "ant-1090",         "x": 60,   "y": 760 },
-    { "id": "n-sdr-adsb1090", "kind": "sdr",      "ref_id": "adsb-1090",        "x": 720,  "y": 760 },
-    { "id": "n-ant-978",      "kind": "antenna",  "ref_id": "ant-978",          "x": 60,   "y": 820 },
-    { "id": "n-sdr-adsb978",  "kind": "sdr",      "ref_id": "adsb-978",         "x": 720,  "y": 820 },
-    { "id": "n-host-p24",     "kind": "host",     "ref_id": "host-p24",         "x": 980,  "y": 790 },
-
-    { "id": "n-st-ant5120",   "kind": "antenna",  "ref_id": "ant-5120",         "x": 60,   "y": 940, "staged": true },
-    { "id": "n-st-zfsc",      "kind": "splitter", "ref_id": "spl-zfsc-2",        "x": 300,  "y": 940, "staged": true },
-    { "id": "n-st-fmbp",      "kind": "filter",   "ref_id": "flt-fm-bandpass",  "x": 540,  "y": 910, "staged": true },
-    { "id": "n-st-dxr2",      "kind": "sdr",      "ref_id": "dx-r2",            "x": 760,  "y": 910, "staged": true },
-    { "id": "n-st-v4attic",   "kind": "sdr",      "ref_id": "rtl-v4-ais-attic", "x": 760,  "y": 970, "staged": true },
-    { "id": "n-st-discone",   "kind": "antenna",  "ref_id": "ant-discone",      "x": 60,   "y": 1050, "staged": true },
-    { "id": "n-st-bs",        "kind": "filter",   "ref_id": "flt-fm-bandstop",  "x": 260,  "y": 1050, "staged": true },
-    { "id": "n-st-lana",      "kind": "lna",      "ref_id": "lna-lana",         "x": 460,  "y": 1050, "staged": true },
-    { "id": "n-st-4way",      "kind": "splitter", "ref_id": "spl-4way",          "x": 640,  "y": 1050, "staged": true },
-    { "id": "n-st-airspy",    "kind": "sdr",      "ref_id": "airspy-r2",        "x": 860,  "y": 1050, "staged": true }
+    {
+      "id": "n-ant-5120",
+      "kind": "antenna",
+      "ref_id": "ant-5120",
+      "x": 60,
+      "y": 70
+    },
+    {
+      "id": "n-flt-fmbp",
+      "kind": "filter",
+      "ref_id": "flt-fm-bandpass",
+      "x": 360,
+      "y": 70
+    },
+    {
+      "id": "n-sdr-dxr2",
+      "kind": "sdr",
+      "ref_id": "dx-r2",
+      "x": 719,
+      "y": 121,
+      "ports": {
+        "in": [
+          "A",
+          "B",
+          "C"
+        ]
+      }
+    },
+    {
+      "id": "n-ant-amloop",
+      "kind": "antenna",
+      "ref_id": "ant-amloop",
+      "x": 60,
+      "y": 150
+    },
+    {
+      "id": "n-flt-balun",
+      "kind": "filter",
+      "ref_id": "flt-balun-9-1",
+      "x": 360,
+      "y": 150
+    },
+    {
+      "id": "n-ant-longwire",
+      "kind": "antenna",
+      "ref_id": "ant-longwire",
+      "x": 60,
+      "y": 220
+    },
+    {
+      "id": "n-ant-youloop",
+      "kind": "antenna",
+      "ref_id": "ant-youloop",
+      "x": 60,
+      "y": 300
+    },
+    {
+      "id": "n-sdr-hfplus",
+      "kind": "sdr",
+      "ref_id": "hf-plus",
+      "x": 720,
+      "y": 300
+    },
+    {
+      "id": "n-host-radio",
+      "kind": "host",
+      "ref_id": "host-radio",
+      "x": 980,
+      "y": 200
+    },
+    {
+      "id": "n-ant-discone",
+      "kind": "antenna",
+      "ref_id": "ant-discone",
+      "x": 60,
+      "y": 390
+    },
+    {
+      "id": "n-flt-bs-disc",
+      "kind": "filter",
+      "ref_id": "flt-fm-bandstop",
+      "x": 360,
+      "y": 390
+    },
+    {
+      "id": "n-sdr-airspyr2",
+      "kind": "sdr",
+      "ref_id": "airspy-r2",
+      "x": 720,
+      "y": 390
+    },
+    {
+      "id": "n-ant-vdipole",
+      "kind": "antenna",
+      "ref_id": "ant-vdipole",
+      "x": 60,
+      "y": 470
+    },
+    {
+      "id": "n-lna-noaa",
+      "kind": "lna",
+      "ref_id": "lna-sawbird-noaa",
+      "x": 360,
+      "y": 470
+    },
+    {
+      "id": "n-sdr-meteor",
+      "kind": "sdr",
+      "ref_id": "nooelec-wx",
+      "x": 720,
+      "y": 470
+    },
+    {
+      "id": "n-ant-goesdish",
+      "kind": "antenna",
+      "ref_id": "ant-goesdish",
+      "x": 60,
+      "y": 540
+    },
+    {
+      "id": "n-lna-goes",
+      "kind": "lna",
+      "ref_id": "lna-sawbird-goes",
+      "x": 360,
+      "y": 540
+    },
+    {
+      "id": "n-sdr-goes",
+      "kind": "sdr",
+      "ref_id": "goes",
+      "x": 720,
+      "y": 540
+    },
+    {
+      "id": "n-ant-aiswhip",
+      "kind": "antenna",
+      "ref_id": "ant-aiswhip",
+      "x": 60,
+      "y": 610
+    },
+    {
+      "id": "n-flt-bs-ais",
+      "kind": "filter",
+      "ref_id": "flt-fm-bandstop-ais",
+      "x": 360,
+      "y": 610
+    },
+    {
+      "id": "n-sdr-aisgoes",
+      "kind": "sdr",
+      "ref_id": "rtl-v4-ais-goes",
+      "x": 720,
+      "y": 610
+    },
+    {
+      "id": "n-host-goes",
+      "kind": "host",
+      "ref_id": "host-goes",
+      "x": 980,
+      "y": 540
+    },
+    {
+      "id": "n-ant-nwrwhip",
+      "kind": "antenna",
+      "ref_id": "ant-nwrwhip",
+      "x": 60,
+      "y": 690
+    },
+    {
+      "id": "n-sdr-nwr",
+      "kind": "sdr",
+      "ref_id": "nooelec-nwr",
+      "x": 720,
+      "y": 690
+    },
+    {
+      "id": "n-host-indoor",
+      "kind": "host",
+      "ref_id": "host-indoor",
+      "x": 980,
+      "y": 690
+    },
+    {
+      "id": "n-ant-1090",
+      "kind": "antenna",
+      "ref_id": "ant-1090",
+      "x": 60,
+      "y": 760
+    },
+    {
+      "id": "n-sdr-adsb1090",
+      "kind": "sdr",
+      "ref_id": "adsb-1090",
+      "x": 720,
+      "y": 760
+    },
+    {
+      "id": "n-ant-978",
+      "kind": "antenna",
+      "ref_id": "ant-978",
+      "x": 60,
+      "y": 820
+    },
+    {
+      "id": "n-sdr-adsb978",
+      "kind": "sdr",
+      "ref_id": "adsb-978",
+      "x": 720,
+      "y": 820
+    },
+    {
+      "id": "n-host-p24",
+      "kind": "host",
+      "ref_id": "host-p24",
+      "x": 980,
+      "y": 790
+    },
+    {
+      "id": "n-st-ant5120",
+      "kind": "antenna",
+      "ref_id": "ant-5120",
+      "x": 60,
+      "y": 940,
+      "staged": true
+    },
+    {
+      "id": "n-st-zfsc",
+      "kind": "splitter",
+      "ref_id": "spl-zfsc-2",
+      "x": 300,
+      "y": 940,
+      "staged": true
+    },
+    {
+      "id": "n-st-fmbp",
+      "kind": "filter",
+      "ref_id": "flt-fm-bandpass",
+      "x": 540,
+      "y": 910,
+      "staged": true
+    },
+    {
+      "id": "n-st-dxr2",
+      "kind": "sdr",
+      "ref_id": "dx-r2",
+      "x": 760,
+      "y": 910,
+      "staged": true
+    },
+    {
+      "id": "n-st-v4attic",
+      "kind": "sdr",
+      "ref_id": "rtl-v4-ais-attic",
+      "x": 760,
+      "y": 970,
+      "staged": true
+    },
+    {
+      "id": "n-st-discone",
+      "kind": "antenna",
+      "ref_id": "ant-discone",
+      "x": 60,
+      "y": 1050,
+      "staged": true
+    },
+    {
+      "id": "n-st-bs",
+      "kind": "filter",
+      "ref_id": "flt-fm-bandstop",
+      "x": 260,
+      "y": 1050,
+      "staged": true
+    },
+    {
+      "id": "n-st-lana",
+      "kind": "lna",
+      "ref_id": "lna-lana",
+      "x": 460,
+      "y": 1050,
+      "staged": true
+    },
+    {
+      "id": "n-st-4way",
+      "kind": "splitter",
+      "ref_id": "spl-4way",
+      "x": 640,
+      "y": 1050,
+      "staged": true
+    },
+    {
+      "id": "n-st-airspy",
+      "kind": "sdr",
+      "ref_id": "airspy-r2",
+      "x": 860,
+      "y": 1050,
+      "staged": true
+    },
+    {
+      "id": "n-filter-1",
+      "kind": "filter",
+      "ref_id": "flt-balun-9-1",
+      "x": 361,
+      "y": 238
+    }
   ],
   "edges": [
-    { "id": "e1",  "from_node": "n-ant-5120",     "from_port": "out", "to_node": "n-flt-fmbp",   "to_port": "in",  "coax": "RG-8X", "connector": "SMA", "notes": "leg A — live FM" },
-    { "id": "e2",  "from_node": "n-flt-fmbp",     "from_port": "out", "to_node": "n-sdr-dxr2",   "to_port": "A",   "connector": "SMA" },
-    { "id": "e3",  "from_node": "n-ant-amloop",   "from_port": "out", "to_node": "n-flt-balun",  "to_port": "in",  "connector": "SMA" },
-    { "id": "e4",  "from_node": "n-flt-balun",    "from_port": "out", "to_node": "n-sdr-dxr2",   "to_port": "B",   "connector": "SMA", "notes": "AM loop → dx-R2 port B" },
-    { "id": "e5",  "from_node": "n-ant-longwire", "from_port": "out", "to_node": "n-sdr-dxr2",   "to_port": "C",   "connector": "SMA", "notes": "interim AM long-wire → port C" },
-    { "id": "e6",  "from_node": "n-sdr-dxr2",     "from_port": "usb", "to_node": "n-host-radio", "to_port": "usb", "notes": "SoapyRemote :55001" },
-    { "id": "e7",  "from_node": "n-ant-youloop",  "from_port": "out", "to_node": "n-sdr-hfplus", "to_port": "in",  "connector": "SMA" },
-    { "id": "e8",  "from_node": "n-sdr-hfplus",   "from_port": "usb", "to_node": "n-host-radio", "to_port": "usb", "notes": "SoapyRemote :55002 (AM / NWR whip role)" },
-
-    { "id": "e9",  "from_node": "n-ant-discone",  "from_port": "out", "to_node": "n-flt-bs-disc","to_port": "in",  "connector": "SMA" },
-    { "id": "e10", "from_node": "n-flt-bs-disc",  "from_port": "out", "to_node": "n-sdr-airspyr2","to_port": "in", "connector": "SMA" },
-    { "id": "e11", "from_node": "n-sdr-airspyr2", "from_port": "usb", "to_node": "n-host-radio", "to_port": "usb", "notes": "SoapyRemote :55003 (P25/ATC/ACARS/VDL2 time-share)" },
-
-    { "id": "e12", "from_node": "n-ant-vdipole",  "from_port": "out", "to_node": "n-lna-noaa",   "to_port": "in",  "connector": "SMA" },
-    { "id": "e13", "from_node": "n-lna-noaa",     "from_port": "out", "to_node": "n-sdr-meteor", "to_port": "in",  "connector": "SMA" },
-    { "id": "e14", "from_node": "n-sdr-meteor",   "from_port": "usb", "to_node": "n-host-goes",  "to_port": "usb", "notes": "rtl_tcp :1234 (Meteor decode on-Pi)" },
-    { "id": "e15", "from_node": "n-ant-goesdish", "from_port": "out", "to_node": "n-lna-goes",   "to_port": "in",  "connector": "SMA" },
-    { "id": "e16", "from_node": "n-lna-goes",     "from_port": "out", "to_node": "n-sdr-goes",   "to_port": "in",  "connector": "SMA" },
-    { "id": "e17", "from_node": "n-sdr-goes",     "from_port": "usb", "to_node": "n-host-goes",  "to_port": "usb", "notes": "SatDump live goes_hrit on-Pi" },
-    { "id": "e18", "from_node": "n-ant-aiswhip",  "from_port": "out", "to_node": "n-flt-bs-ais", "to_port": "in",  "connector": "SMA" },
-    { "id": "e19", "from_node": "n-flt-bs-ais",   "from_port": "out", "to_node": "n-sdr-aisgoes","to_port": "in",  "connector": "SMA" },
-    { "id": "e20", "from_node": "n-sdr-aisgoes",  "from_port": "usb", "to_node": "n-host-goes",  "to_port": "usb", "notes": "AIS-catcher decode-on-Pi → NMEA UDP :10110 to .83" },
-
-    { "id": "e21", "from_node": "n-ant-nwrwhip",  "from_port": "out", "to_node": "n-sdr-nwr",    "to_port": "in",  "connector": "SMA" },
-    { "id": "e22", "from_node": "n-sdr-nwr",      "from_port": "usb", "to_node": "n-host-indoor","to_port": "usb", "notes": "SoapyRemote :55006 (NWR audition)" },
-
-    { "id": "e23", "from_node": "n-ant-1090",     "from_port": "out", "to_node": "n-sdr-adsb1090","to_port": "in", "connector": "SMA" },
-    { "id": "e24", "from_node": "n-sdr-adsb1090", "from_port": "usb", "to_node": "n-host-p24",   "to_port": "usb", "notes": "readsb → Beast to rack" },
-    { "id": "e25", "from_node": "n-ant-978",      "from_port": "out", "to_node": "n-sdr-adsb978","to_port": "in",  "connector": "SMA" },
-    { "id": "e26", "from_node": "n-sdr-adsb978",  "from_port": "usb", "to_node": "n-host-p24",   "to_port": "usb", "notes": "dump978-fa → UAT to rack" },
-
-    { "id": "se1", "from_node": "n-st-ant5120", "from_port": "out",   "to_node": "n-st-zfsc",  "to_port": "in",     "connector": "SMA", "staged": true, "notes": "5120 → passive 2-way (−3.4 dB/leg)" },
-    { "id": "se2", "from_node": "n-st-zfsc",    "from_port": "portA", "to_node": "n-st-fmbp",  "to_port": "in",     "connector": "SMA", "staged": true, "notes": "leg A" },
-    { "id": "se3", "from_node": "n-st-fmbp",    "from_port": "out",   "to_node": "n-st-dxr2",  "to_port": "A",      "connector": "SMA", "staged": true },
-    { "id": "se4", "from_node": "n-st-zfsc",    "from_port": "portB", "to_node": "n-st-v4attic","to_port": "in",    "connector": "SMA", "staged": true, "notes": "leg B — no band-stop (FM is wanted on leg A)" },
-    { "id": "se5", "from_node": "n-st-discone", "from_port": "out",   "to_node": "n-st-bs",    "to_port": "in",     "connector": "SMA", "staged": true, "notes": "band-stop MUST be first" },
-    { "id": "se6", "from_node": "n-st-bs",      "from_port": "out",   "to_node": "n-st-lana",  "to_port": "in",     "connector": "SMA", "staged": true },
-    { "id": "se7", "from_node": "n-st-lana",    "from_port": "out",   "to_node": "n-st-4way",  "to_port": "in",     "connector": "SMA↔F", "staged": true, "notes": "SMA↔F adapter" },
-    { "id": "se8", "from_node": "n-st-4way",    "from_port": "port1", "to_node": "n-st-airspy","to_port": "in",     "connector": "F↔SMA", "staged": true, "notes": "port 1 active; ports 2–4 = 75Ω F term (dormant → ka9q)" }
+    {
+      "id": "e1",
+      "from_node": "n-ant-5120",
+      "from_port": "out",
+      "to_node": "n-flt-fmbp",
+      "to_port": "in",
+      "coax": "RG-8X",
+      "connector": "SMA",
+      "notes": "leg A \u2014 live FM"
+    },
+    {
+      "id": "e2",
+      "from_node": "n-flt-fmbp",
+      "from_port": "out",
+      "to_node": "n-sdr-dxr2",
+      "to_port": "A",
+      "connector": "SMA"
+    },
+    {
+      "id": "e3",
+      "from_node": "n-ant-amloop",
+      "from_port": "out",
+      "to_node": "n-flt-balun",
+      "to_port": "in",
+      "connector": "SMA"
+    },
+    {
+      "id": "e4",
+      "from_node": "n-flt-balun",
+      "from_port": "out",
+      "to_node": "n-sdr-dxr2",
+      "to_port": "B",
+      "connector": "SMA",
+      "notes": "AM loop \u2192 dx-R2 port B"
+    },
+    {
+      "id": "e6",
+      "from_node": "n-sdr-dxr2",
+      "from_port": "usb",
+      "to_node": "n-host-radio",
+      "to_port": "usb",
+      "notes": "SoapyRemote :55001"
+    },
+    {
+      "id": "e7",
+      "from_node": "n-ant-youloop",
+      "from_port": "out",
+      "to_node": "n-sdr-hfplus",
+      "to_port": "in",
+      "connector": "SMA"
+    },
+    {
+      "id": "e8",
+      "from_node": "n-sdr-hfplus",
+      "from_port": "usb",
+      "to_node": "n-host-radio",
+      "to_port": "usb",
+      "notes": "SoapyRemote :55002 (AM / NWR whip role)"
+    },
+    {
+      "id": "e9",
+      "from_node": "n-ant-discone",
+      "from_port": "out",
+      "to_node": "n-flt-bs-disc",
+      "to_port": "in",
+      "connector": "SMA"
+    },
+    {
+      "id": "e10",
+      "from_node": "n-flt-bs-disc",
+      "from_port": "out",
+      "to_node": "n-sdr-airspyr2",
+      "to_port": "in",
+      "connector": "SMA"
+    },
+    {
+      "id": "e11",
+      "from_node": "n-sdr-airspyr2",
+      "from_port": "usb",
+      "to_node": "n-host-radio",
+      "to_port": "usb",
+      "notes": "SoapyRemote :55003 (P25/ATC/ACARS/VDL2 time-share)"
+    },
+    {
+      "id": "e12",
+      "from_node": "n-ant-vdipole",
+      "from_port": "out",
+      "to_node": "n-lna-noaa",
+      "to_port": "in",
+      "connector": "SMA"
+    },
+    {
+      "id": "e13",
+      "from_node": "n-lna-noaa",
+      "from_port": "out",
+      "to_node": "n-sdr-meteor",
+      "to_port": "in",
+      "connector": "SMA"
+    },
+    {
+      "id": "e14",
+      "from_node": "n-sdr-meteor",
+      "from_port": "usb",
+      "to_node": "n-host-goes",
+      "to_port": "usb",
+      "notes": "rtl_tcp :1234 (Meteor decode on-Pi)"
+    },
+    {
+      "id": "e15",
+      "from_node": "n-ant-goesdish",
+      "from_port": "out",
+      "to_node": "n-lna-goes",
+      "to_port": "in",
+      "connector": "SMA"
+    },
+    {
+      "id": "e16",
+      "from_node": "n-lna-goes",
+      "from_port": "out",
+      "to_node": "n-sdr-goes",
+      "to_port": "in",
+      "connector": "SMA"
+    },
+    {
+      "id": "e17",
+      "from_node": "n-sdr-goes",
+      "from_port": "usb",
+      "to_node": "n-host-goes",
+      "to_port": "usb",
+      "notes": "SatDump live goes_hrit on-Pi"
+    },
+    {
+      "id": "e18",
+      "from_node": "n-ant-aiswhip",
+      "from_port": "out",
+      "to_node": "n-flt-bs-ais",
+      "to_port": "in",
+      "connector": "SMA"
+    },
+    {
+      "id": "e19",
+      "from_node": "n-flt-bs-ais",
+      "from_port": "out",
+      "to_node": "n-sdr-aisgoes",
+      "to_port": "in",
+      "connector": "SMA"
+    },
+    {
+      "id": "e20",
+      "from_node": "n-sdr-aisgoes",
+      "from_port": "usb",
+      "to_node": "n-host-goes",
+      "to_port": "usb",
+      "notes": "AIS-catcher decode-on-Pi \u2192 NMEA UDP :10110 to .83"
+    },
+    {
+      "id": "e21",
+      "from_node": "n-ant-nwrwhip",
+      "from_port": "out",
+      "to_node": "n-sdr-nwr",
+      "to_port": "in",
+      "connector": "SMA"
+    },
+    {
+      "id": "e22",
+      "from_node": "n-sdr-nwr",
+      "from_port": "usb",
+      "to_node": "n-host-indoor",
+      "to_port": "usb",
+      "notes": "SoapyRemote :55006 (NWR audition)"
+    },
+    {
+      "id": "e23",
+      "from_node": "n-ant-1090",
+      "from_port": "out",
+      "to_node": "n-sdr-adsb1090",
+      "to_port": "in",
+      "connector": "SMA"
+    },
+    {
+      "id": "e24",
+      "from_node": "n-sdr-adsb1090",
+      "from_port": "usb",
+      "to_node": "n-host-p24",
+      "to_port": "usb",
+      "notes": "readsb \u2192 Beast to rack"
+    },
+    {
+      "id": "e25",
+      "from_node": "n-ant-978",
+      "from_port": "out",
+      "to_node": "n-sdr-adsb978",
+      "to_port": "in",
+      "connector": "SMA"
+    },
+    {
+      "id": "e26",
+      "from_node": "n-sdr-adsb978",
+      "from_port": "usb",
+      "to_node": "n-host-p24",
+      "to_port": "usb",
+      "notes": "dump978-fa \u2192 UAT to rack"
+    },
+    {
+      "id": "se1",
+      "from_node": "n-st-ant5120",
+      "from_port": "out",
+      "to_node": "n-st-zfsc",
+      "to_port": "in",
+      "connector": "SMA",
+      "staged": true,
+      "notes": "5120 \u2192 passive 2-way (\u22123.4 dB/leg)"
+    },
+    {
+      "id": "se2",
+      "from_node": "n-st-zfsc",
+      "from_port": "portA",
+      "to_node": "n-st-fmbp",
+      "to_port": "in",
+      "connector": "SMA",
+      "staged": true,
+      "notes": "leg A"
+    },
+    {
+      "id": "se3",
+      "from_node": "n-st-fmbp",
+      "from_port": "out",
+      "to_node": "n-st-dxr2",
+      "to_port": "A",
+      "connector": "SMA",
+      "staged": true
+    },
+    {
+      "id": "se4",
+      "from_node": "n-st-zfsc",
+      "from_port": "portB",
+      "to_node": "n-st-v4attic",
+      "to_port": "in",
+      "connector": "SMA",
+      "staged": true,
+      "notes": "leg B \u2014 no band-stop (FM is wanted on leg A)"
+    },
+    {
+      "id": "se5",
+      "from_node": "n-st-discone",
+      "from_port": "out",
+      "to_node": "n-st-bs",
+      "to_port": "in",
+      "connector": "SMA",
+      "staged": true,
+      "notes": "band-stop MUST be first"
+    },
+    {
+      "id": "se6",
+      "from_node": "n-st-bs",
+      "from_port": "out",
+      "to_node": "n-st-lana",
+      "to_port": "in",
+      "connector": "SMA",
+      "staged": true
+    },
+    {
+      "id": "se7",
+      "from_node": "n-st-lana",
+      "from_port": "out",
+      "to_node": "n-st-4way",
+      "to_port": "in",
+      "connector": "SMA\u2194F",
+      "staged": true,
+      "notes": "SMA\u2194F adapter"
+    },
+    {
+      "id": "se8",
+      "from_node": "n-st-4way",
+      "from_port": "port1",
+      "to_node": "n-st-airspy",
+      "to_port": "in",
+      "connector": "F\u2194SMA",
+      "staged": true,
+      "notes": "port 1 active; ports 2\u20134 = 75\u03a9 F term (dormant \u2192 ka9q)"
+    },
+    {
+      "id": "e-1",
+      "from_node": "n-ant-longwire",
+      "from_port": "out",
+      "to_node": "n-filter-1",
+      "to_port": "in"
+    },
+    {
+      "id": "e-2",
+      "from_node": "n-filter-1",
+      "from_port": "out",
+      "to_node": "n-sdr-dxr2",
+      "to_port": "C"
+    }
   ]
 }
