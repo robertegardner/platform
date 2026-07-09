@@ -184,6 +184,7 @@
     border-radius:6px; padding:4px 7px; color:var(--ink); font-family:var(--mono); font-size:11.5px; }
   .portchip { flex:1; font-family:var(--mono); font-size:11px; color:var(--muted);
     background:var(--bg); border:1px dashed var(--line); border-radius:6px; padding:4px 7px; }
+  .btn.portmove { padding:2px 7px; line-height:1.2; border-color:var(--line); color:var(--muted); }
   .btn.portdel { padding:2px 9px; line-height:1.2; border-color:var(--line); }
   .btn.portdel.wired { border-color:var(--danger); color:var(--danger); }
   .btn.portadd { align-self:flex-start; padding:2px 9px; font-size:11px; color:var(--muted); }
@@ -433,13 +434,28 @@ function nodePorts(node){
 function isDefaultPort(node, port, side){
   return defaultPorts(node)[side].includes(port);
 }
-// persist a port onto the node so it exists independently of any wire
+// persist a port onto the node so it exists independently of any wire. Snapshot
+// the CURRENT effective order (minus kind-defaults) so persisting never reorders
+// the other ports — new ports land at the end.
 function ensurePort(nodeId, port, side){
   const n = nodeById(nodeId);
   if (!n || !port || isDefaultPort(n, port, side)) return;
+  const d = defaultPorts(n);
+  const eff = nodePorts(n)[side].filter(p => !d[side].includes(p));
+  if (!eff.includes(port)) eff.push(port);
   n.ports = n.ports || {};
-  const list = n.ports[side] = n.ports[side] || [];
-  if (!list.includes(port)) list.push(port);
+  n.ports[side] = eff;
+}
+// reorder a custom port within the node (kind-default ports stay pinned on top)
+function movePort(node, side, name, dir){
+  node.ports = node.ports || {};
+  if (!node.ports[side])
+    node.ports[side] = nodePorts(node)[side].filter(p => !defaultPorts(node)[side].includes(p));
+  const list = node.ports[side];
+  const i = list.indexOf(name), j = i + dir;
+  if (i < 0 || j < 0 || j >= list.length) return;
+  [list[i], list[j]] = [list[j], list[i]];
+  markDirty(); render();
 }
 function nodeHeight(node){
   const p = nodePorts(node);
@@ -746,6 +762,11 @@ function renderPortsEditor(node){
         inp.type="text"; inp.value=p; inp.className="portname"; inp.spellcheck=false;
         inp.addEventListener("change", ()=>renamePort(node, side, p, inp.value));
         row.appendChild(inp);
+        const up = el("button","btn portmove","↑"); up.title="move up";
+        up.addEventListener("click", ()=>movePort(node, side, p, -1));
+        const dn = el("button","btn portmove","↓"); dn.title="move down";
+        dn.addEventListener("click", ()=>movePort(node, side, p, 1));
+        row.appendChild(up); row.appendChild(dn);
         const wired = inv.edges.some(e=>
           (side==="in"  && e.to_node===node.id   && e.to_port===p) ||
           (side==="out" && e.from_node===node.id && e.from_port===p));
