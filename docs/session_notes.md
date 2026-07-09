@@ -4,6 +4,45 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-09 (PM) — rf-inventory: living RF-chain registry (rf.rg2.io) — BUILT, deploy pending
+
+New `modules/rf-inventory` LXC (vmid_base+10 / **192.168.6.92**), branch
+`feat/rf-inventory`. A stdlib-Python `http.server` documenting the physical RF
+layer that `devices.json` (a flat per-device list) can't: **antennas, LNAs,
+filters, splitters, hosts + the wires between them** in NEW
+`terraform/registry/rf_inventory.json`. Two surfaces: a **Node-RED-style editor**
+at `/` (drag components, port-to-port wiring, properties panel — `editor.html`,
+vanilla JS) and an **offline phone schematic** at `/view` (WYSIWYG SVG, exported
+to `docs/rf-inventory.html`, attic-diagram look). SDR nodes reference
+`devices.json` keys; **devices.json untouched**; app flags drift both ways (staged
+nodes excluded). `/api/commit` pushes `rf_inventory.json` + the phone page to a
+dedicated branch `rf-inventory` (never main) via a keep-if-absent deploy key;
+degrades to save-to-disk without it. Seeded from the whole current collection
+(goes/p24/radio/beelink hosts; 5120/discone/YouLoop/V-dipole/GOES-dish/1090/978/
+NWR/AIS/AM antennas; Sawbird×2/LaNA LNAs; FM bandpass/band-stop×2/balun filters;
+ZFSC + 4-way splitters) incl. the staged attic build-out. 14 unit tests +
+`terraform validate` + full server smoke (POST round-trips, version bump, commit
+degrades gracefully) all green. Spec:
+`docs/superpowers/specs/2026-07-09-rf-inventory-design.md`.
+
+**DEPLOY RUNBOOK (gated — needs an apply window + a deploy key):**
+1. `rsync -az terraform docs deploy@192.168.6.163:/home/deploy/platform/` (done).
+2. On thebeast: `cd terraform && terraform init` (new module) then
+   `terraform apply -target=module.rf_inventory` — creates LXC 910 / .92, serves
+   on :8080 (save-to-disk works immediately; commit/push shows "push unconfigured").
+3. **Deploy key** (for git write-back): create a GitHub deploy key WITH WRITE
+   access on `robertegardner/platform`; put its PRIVATE key on the LXC at
+   `/etc/rf-inventory/deploy_key` (chmod 600) — NEVER commit it. Re-provision
+   (`terraform taint module.rf_inventory.null_resource.provision && apply`) so the
+   provisioner clones the repo on that remote. Verify `/api/commit` returns
+   "committed + pushed to rf-inventory".
+4. **NPM**: new host `rf.rg2.io` → 192.168.6.92:8080 + per-domain LE cert
+   (built fresh, not cloned — cloned hosts carry the source's cert; `*.rg2.io`
+   DNS is wildcard so no record needed). See [[rg2io-npm-dns-certs]].
+5. Merge `feat/rf-inventory` → main once live. Thereafter the LXC's own
+   `/api/commit` keeps `rf_inventory.json` current on the `rf-inventory` branch;
+   merge it periodically to keep main (and Claude) current.
+
 ## 2026-07-05 PM(5) — AIS RTL v4 relocated to the GOES Pi (decode-on-Pi, NMEA to rack)
 
 The basement V4 heard 0 vessels, so AIS001 moved OUTDOORS onto goes.srvr as an
