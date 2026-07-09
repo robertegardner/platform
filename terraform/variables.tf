@@ -252,6 +252,18 @@ variable "indoor_acquisition_ip" {
   default     = "192.168.6.90"
 }
 
+variable "rf_inventory_ip" {
+  description = "Static IP of the rf-inventory LXC (vmid_base+10) — RF-chain registry, rf.rg2.io"
+  type        = string
+  default     = "192.168.6.92"
+}
+
+variable "rf_inventory_repo_url" {
+  description = "Git remote the rf-inventory LXC clones + pushes to (SSH form). Write-back needs a deploy key placed on-box at /etc/rf-inventory/deploy_key."
+  type        = string
+  default     = "git@github.com:robertegardner/platform.git"
+}
+
 variable "pm_node_beelink" {
   description = "Proxmox node hosting the indoor-acquisition LXC (the dongles are in its USB ports)"
   type        = string

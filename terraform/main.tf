@@ -307,6 +307,30 @@ module "comics_display" {
   ssh_private_key_path = var.ssh_private_key_path
 }
 
+# Tier 3 (extra) — rf-inventory LXC: the living RF-chain registry (rf.rg2.io).
+# A stdlib-Python http.server with a Node-RED-style editor + an offline phone
+# schematic over terraform/registry/rf_inventory.json (which references
+# devices.json, unchanged, and flags drift). Pure documentation app — no
+# depends_on anything. Git write-back to a dedicated branch needs a deploy key
+# placed on-box (keep-if-absent); until then it serves + saves-to-disk.
+module "rf_inventory" {
+  source = "./modules/rf-inventory"
+
+  vmid                 = var.vmid_base + 10
+  ip                   = var.rf_inventory_ip
+  prefix               = var.prefix
+  gw                   = var.gw_server
+  vlan_id              = var.vlan_server
+  node                 = var.pm_node
+  storage              = var.lxc_storage
+  template             = var.lxc_template
+  bridge               = var.pve_bridge
+  ssh_public_key       = var.ssh_public_key
+  ssh_private_key_path = var.ssh_private_key_path
+
+  repo_url = var.rf_inventory_repo_url
+}
+
 # Tier 1 (extra) — indoor-acquisition: privileged LXC on beelink-proxmox
 # hosting indoor USB dongles (NWR whip; AIS on deck) and serving raw samples
 # over SoapyRemote — the acquisition/compute split, indoors. The one sanctioned

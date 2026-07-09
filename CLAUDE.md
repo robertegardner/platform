@@ -497,3 +497,23 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   RG-KCGI-VDL2. VDL2 traffic ≈ 10x classic ACARS here. Discone coordinator
   menu = noaa/p25/atc/**acars**/**vdl2** (AIS left the rotation for its
   dedicated dongle 2026-07-04). NPM host 64 / cert 79.)
+- `rf.rg2.io` → **192.168.6.92:8080** (the **rf-inventory** LXC — vmid 910,
+  `modules/rf-inventory`. **LIVE 2026-07-09** (branch `feat/rf-inventory`, PR #18):
+  NPM host **68** / LE cert **86** (built fresh via API, not cloned; SSL forced),
+  GitHub write **deploy key id 156762594** generated ON the LXC at
+  `/etc/rf-inventory/deploy_key` — `/api/commit` push to branch `rf-inventory`
+  verified. A living RF-chain
+  registry: a stdlib-Python `http.server` (`rf_inventory.py`) with a **Node-RED-
+  style editor at `/`** (drag components, wire port-to-port, edit properties) and
+  an **offline phone schematic at `/view`** (auto-rendered SVG, exported to
+  `docs/rf-inventory.html`). Data lives in NEW **`terraform/registry/rf_inventory.json`**
+  — antennas/LNAs/filters/splitters/hosts + the wires between them, the RF GRAPH
+  that flat `devices.json` can't express (one antenna → splitter → two SDRs). SDR
+  nodes REFERENCE a `devices.json` key; **devices.json is UNCHANGED** and the app
+  flags **drift** both ways (present:true device with no node = unplaced; live node
+  → absent/present:false device = stale; staged nodes excluded). `/api/commit`
+  commits `rf_inventory.json` + the phone page and pushes to a **dedicated branch
+  `rf-inventory`, NEVER main** via the deploy key (keep-if-absent — degrades to
+  save-to-disk without it). Renderer is WYSIWYG off the editor node x/y; 14 unit
+  tests. Seeded from the full current collection incl. the staged attic build-out.
+  Design spec: `docs/superpowers/specs/2026-07-09-rf-inventory-design.md`.)

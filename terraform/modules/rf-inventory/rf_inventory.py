@@ -1,0 +1,477 @@
+#!/usr/bin/env python3
+"""rf-inventory — a living RF-chain registry (rf.rg2.io).
+
+A stdlib-only http.server (pattern copied from modules/dashboard/dashboard.py).
+It serves two surfaces over ONE data file (terraform/registry/rf_inventory.json):
+
+  /            the Node-RED-style editor (static editor.html)
+  /view        a read-only phone schematic (auto-rendered SVG, attic-diagram look)
+  /api/*       the editor's JSON API (inventory read/write, devices, drift,
+               git commit+push, static phone-page export)
+
+The phone renderer here is the single source of truth for both /view and the
+committed offline file docs/rf-inventory.html — the editor calls /api/export-phone
+to regenerate it. Config rides in /etc/rf-inventory/rf-inventory.env.
+"""
+
+import html
+import json
+import os
+import subprocess
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# --------------------------------------------------------------------------- #
+# Config (env-tunable; the provisioner writes rf-inventory.env keep-if-absent) #
+# --------------------------------------------------------------------------- #
+PORT = int(os.environ.get("RF_PORT", "8080"))
+REPO_DIR = os.environ.get("RF_REPO_DIR", "/opt/rf-inventory/repo")
+INVENTORY_PATH = os.environ.get(
+    "RF_INVENTORY_PATH", os.path.join(REPO_DIR, "terraform/registry/rf_inventory.json")
+)
+DEVICES_PATH = os.environ.get(
+    "RF_DEVICES_PATH", os.path.join(REPO_DIR, "terraform/registry/devices.json")
+)
+PHONE_HTML_PATH = os.environ.get(
+    "RF_PHONE_HTML_PATH", os.path.join(REPO_DIR, "docs/rf-inventory.html")
+)
+EDITOR_HTML_PATH = os.environ.get("RF_EDITOR_HTML", "/opt/rf-inventory/editor.html")
+GIT_BRANCH = os.environ.get("RF_GIT_BRANCH", "rf-inventory")
+DEPLOY_KEY = os.environ.get("RF_DEPLOY_KEY", "/etc/rf-inventory/deploy_key")
+GIT_AUTHOR = os.environ.get("RF_GIT_AUTHOR", "rf-inventory <rf-inventory@rg2.io>")
+
+# Kind colors — shared with editor.html (must match for a coherent look).
+KIND_COLORS = {
+    "antenna": "#e6a94b",
+    "lna": "#5bd08a",
+    "filter": "#b48bff",
+    "splitter": "#37c6d2",
+    "sdr": "#4aa3ff",
+    "host": "#9aa7b0",
+}
+LIBRARY_FOR_KIND = {
+    "antenna": "antennas",
+    "lna": "lnas",
+    "filter": "filters",
+    "splitter": "splitters",
+    "host": "hosts",
+}
+
+
+# --------------------------------------------------------------------------- #
+# Data access                                                                  #
+# --------------------------------------------------------------------------- #
+def load_json(path):
+    with open(path, "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def load_inventory():
+    return load_json(INVENTORY_PATH)
+
+
+def load_devices():
+    """Return devices.json's `devices` map (or {} if unreadable)."""
+    try:
+        return load_json(DEVICES_PATH).get("devices", {})
+    except (OSError, ValueError):
+        return {}
+
+
+def save_inventory(inv):
+    """Write atomically, bumping version + updated. Returns the new version."""
+    inv["version"] = int(inv.get("version", 0)) + 1
+    inv["updated"] = time.strftime("%Y-%m-%d")
+    tmp = INVENTORY_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(inv, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, INVENTORY_PATH)
+    return inv["version"]
+
+
+def validate_inventory(inv):
+    """Cheap structural guard — returns an error string, or None if OK."""
+    if not isinstance(inv, dict):
+        return "payload is not an object"
+    for key in ("hosts", "antennas", "lnas", "filters", "splitters", "nodes", "edges"):
+        if not isinstance(inv.get(key), list):
+            return f"missing or non-list '{key}'"
+    node_ids = set()
+    for n in inv["nodes"]:
+        if not isinstance(n, dict) or "id" not in n or "kind" not in n:
+            return "a node is missing id/kind"
+        if n["id"] in node_ids:
+            return f"duplicate node id {n['id']}"
+        node_ids.add(n["id"])
+        if n["kind"] not in KIND_COLORS:
+            return f"node {n['id']} has unknown kind {n['kind']}"
+    for e in inv["edges"]:
+        if not isinstance(e, dict) or "from_node" not in e or "to_node" not in e:
+            return "an edge is missing from_node/to_node"
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Drift vs devices.json                                                        #
+# --------------------------------------------------------------------------- #
+def compute_drift(inv, devices):
+    """unplaced: present:true SDR devices with no node; stale: SDR nodes pointing
+    at an absent/present:false device. Datalink-only 'devices' (weather, adsb are
+    still SDRs) count; non-SDR domains (weather) are excluded from 'unplaced'."""
+    placed = {
+        n.get("ref_id")
+        for n in inv.get("nodes", [])
+        if n.get("kind") == "sdr" and not n.get("staged")
+    }
+    unplaced = []
+    for key, dev in devices.items():
+        if not dev.get("present"):
+            continue
+        if dev.get("domain") == "weather":  # Davis is not an SDR chain
+            continue
+        if key not in placed:
+            unplaced.append(key)
+    stale = []
+    for key in placed:
+        dev = devices.get(key)
+        if dev is None or not dev.get("present"):
+            stale.append(key)
+    return {"unplaced": sorted(unplaced), "stale": sorted(stale)}
+
+
+# --------------------------------------------------------------------------- #
+# Renderer — the shared /view + docs/rf-inventory.html SVG                     #
+# --------------------------------------------------------------------------- #
+NODE_W, NODE_H = 156, 46
+
+
+def _component(inv, node):
+    """Resolve a node to (title, subline) from the library / devices map."""
+    kind = node.get("kind")
+    ref = node.get("ref_id", "")
+    if kind == "sdr":
+        dev = load_devices().get(ref, {})
+        sub = " · ".join(x for x in (dev.get("domain"), dev.get("role")) if x)
+        return ref, sub or "SDR"
+    lib = inv.get(LIBRARY_FOR_KIND.get(kind, ""), [])
+    comp = next((c for c in lib if c.get("id") == ref), None)
+    if comp is None:
+        return ref or "(unknown)", kind
+    name = comp.get("name", ref)
+    if kind == "antenna":
+        sub = comp.get("band") or comp.get("type") or ""
+    elif kind == "lna":
+        g = comp.get("gain_db")
+        sub = (f"+{g} dB" if g is not None else "") + (
+            f" · {comp['powered']}" if comp.get("powered") else ""
+        )
+    elif kind == "filter":
+        sub = comp.get("type") or ""
+    elif kind == "splitter":
+        sub = f"{comp.get('ways', '?')}-way · {comp.get('impedance', '')}".strip(" ·")
+    elif kind == "host":
+        sub = comp.get("model") or comp.get("ip") or ""
+    else:
+        sub = ""
+    return name, sub
+
+
+def _esc(s):
+    return html.escape(str(s), quote=True)
+
+
+def render_svg(inv):
+    """WYSIWYG render using each node's editor x,y (curved wires, kind colors,
+    staged = dashed/dim). Returns (svg_string, width, height)."""
+    nodes = inv.get("nodes", [])
+    by_id = {n["id"]: n for n in nodes if "id" in n}
+    if not nodes:
+        return ('<text x="20" y="30">empty inventory</text>', 400, 60)
+
+    xs = [n.get("x", 0) for n in nodes]
+    ys = [n.get("y", 0) for n in nodes]
+    pad = 40
+    minx, miny = min(xs) - pad, min(ys) - pad
+    width = max(xs) + NODE_W + pad - minx
+    height = max(ys) + NODE_H + pad - miny
+
+    def px(v):
+        return round(v - minx, 1)
+
+    def py(v):
+        return round(v - miny, 1)
+
+    parts = []
+    # ---- wires first (under nodes) ----
+    for e in inv.get("edges", []):
+        a, b = by_id.get(e.get("from_node")), by_id.get(e.get("to_node"))
+        if not a or not b:
+            continue
+        x1, y1 = px(a.get("x", 0)) + NODE_W, py(a.get("y", 0)) + NODE_H / 2
+        x2, y2 = px(b.get("x", 0)), py(b.get("y", 0)) + NODE_H / 2
+        dx = max(40, abs(x2 - x1) * 0.5)
+        color = KIND_COLORS.get(a.get("kind"), "#7f8c99")
+        staged = e.get("staged") or a.get("staged") or b.get("staged")
+        dash = ' stroke-dasharray="6 5"' if staged else ""
+        op = ' opacity="0.5"' if staged else ""
+        parts.append(
+            f'<path d="M{x1},{y1} C{x1 + dx},{y1} {x2 - dx},{y2} {x2},{y2}" '
+            f'fill="none" stroke="{color}" stroke-width="2"{dash}{op}/>'
+        )
+        lbl = e.get("connector") or e.get("coax")
+        if lbl:
+            parts.append(
+                f'<text class="wl" x="{round((x1 + x2) / 2, 1)}" '
+                f'y="{round((y1 + y2) / 2 - 4, 1)}" text-anchor="middle">{_esc(lbl)}</text>'
+            )
+    # ---- nodes ----
+    for n in nodes:
+        x, y = px(n.get("x", 0)), py(n.get("y", 0))
+        kind = n.get("kind")
+        color = KIND_COLORS.get(kind, "#7f8c99")
+        title, sub = _component(inv, n)
+        staged = n.get("staged")
+        cls = "node staged" if staged else "node"
+        parts.append(f'<g class="{cls}">')
+        parts.append(
+            f'<rect class="box" x="{x}" y="{y}" width="{NODE_W}" height="{NODE_H}" rx="7"/>'
+        )
+        parts.append(
+            f'<rect x="{x}" y="{y}" width="6" height="{NODE_H}" rx="2" fill="{color}"/>'
+        )
+        parts.append(
+            f'<text class="nk" x="{x + NODE_W - 8}" y="{y + 14}" '
+            f'text-anchor="end" fill="{color}">{_esc(kind.upper())}</text>'
+        )
+        parts.append(f'<text class="nt" x="{x + 14}" y="{y + 20}">{_esc(title)}</text>')
+        parts.append(f'<text class="ns" x="{x + 14}" y="{y + 36}">{_esc(sub)}</text>')
+        if staged:
+            parts.append(
+                f'<text class="stg" x="{x + NODE_W - 8}" y="{y + 40}" '
+                f'text-anchor="end">STAGED</text>'
+            )
+        parts.append("</g>")
+
+    svg = (
+        f'<svg viewBox="0 0 {round(width)} {round(height)}" '
+        f'xmlns="http://www.w3.org/2000/svg" role="img" '
+        f'aria-label="RF chain schematic">{"".join(parts)}</svg>'
+    )
+    return svg, round(width), round(height)
+
+
+def render_phone_html(inv, devices=None):
+    """Full standalone offline page wrapping render_svg — the attic-diagram look."""
+    devices = devices if devices is not None else load_devices()
+    svg, w, h = render_svg(inv)
+    drift = compute_drift(inv, devices)
+    updated = _esc(inv.get("updated", ""))
+    ver = _esc(inv.get("version", ""))
+    n_ch = len([e for e in inv.get("edges", []) if not e.get("staged")])
+    drift_note = ""
+    if drift["unplaced"] or drift["stale"]:
+        drift_note = (
+            '<p class="drift">drift · '
+            + (f'unplaced: {_esc(", ".join(drift["unplaced"]))}' if drift["unplaced"] else "")
+            + (" · " if drift["unplaced"] and drift["stale"] else "")
+            + (f'stale: {_esc(", ".join(drift["stale"]))}' if drift["stale"] else "")
+            + "</p>"
+        )
+    legend = "".join(
+        f'<span><i style="background:{c}"></i>{k}</span>' for k, c in KIND_COLORS.items()
+    )
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RF Inventory — chain schematic</title>
+<!-- Generated by rf_inventory.py (rf.rg2.io). Offline field reference; the live
+     editable source is rf.rg2.io + terraform/registry/rf_inventory.json. -->
+<style>
+  :root{{--bg:#e9eef1;--surface:#f6f9fa;--panel:#ffffff;--grid:#cfd9df;--ink:#15242b;--muted:#5b6f78;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;--sans:-apple-system,"Segoe UI",system-ui,sans-serif;}}
+  @media (prefers-color-scheme:dark){{:root{{--bg:#0c1215;--surface:#0f181c;--panel:#17242b;--grid:#26383f;--ink:#e0ebef;--muted:#8ba0aa;}}}}
+  :root[data-theme="dark"]{{--bg:#0c1215;--surface:#0f181c;--panel:#17242b;--grid:#26383f;--ink:#e0ebef;--muted:#8ba0aa;}}
+  :root[data-theme="light"]{{--bg:#e9eef1;--surface:#f6f9fa;--panel:#ffffff;--grid:#cfd9df;--ink:#15242b;--muted:#5b6f78;}}
+  *{{box-sizing:border-box}}
+  body{{background:var(--bg);color:var(--ink);font-family:var(--sans);margin:0;padding:24px 18px 48px;}}
+  .wrap{{max-width:1200px;margin:0 auto;}}
+  h1{{font-size:22px;margin:0 0 2px;letter-spacing:-.01em;}}
+  .sub{{color:var(--muted);font-family:var(--mono);font-size:12.5px;margin:0 0 14px;}}
+  .legend{{display:flex;flex-wrap:wrap;gap:12px 18px;margin:0 0 16px;font-family:var(--mono);font-size:12px;color:var(--muted);}}
+  .legend span{{display:inline-flex;align-items:center;gap:7px;}}
+  .legend i{{width:11px;height:11px;border-radius:3px;display:inline-block;}}
+  figure{{margin:0;background:var(--surface);border:1px solid var(--grid);border-radius:12px;padding:10px;overflow-x:auto;}}
+  svg{{display:block;width:100%;height:auto;min-width:760px;}}
+  .box{{fill:var(--panel);stroke:var(--grid);stroke-width:1.5;}}
+  .node.staged .box{{stroke-dasharray:4 3;opacity:.75;}}
+  .nt{{fill:var(--ink);font:600 12.5px var(--mono);}}
+  .ns{{fill:var(--muted);font:10.5px var(--mono);}}
+  .nk{{font:600 9px var(--mono);letter-spacing:.1em;}}
+  .stg{{fill:var(--muted);font:600 8.5px var(--mono);letter-spacing:.08em;}}
+  .wl{{fill:var(--muted);font:9.5px var(--mono);}}
+  .drift{{font-family:var(--mono);font-size:12px;color:#c2711a;margin:12px 4px 0;}}
+  .foot{{margin-top:18px;font-family:var(--mono);font-size:11px;color:var(--muted);text-align:center;}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>RF Inventory — chain schematic</h1>
+  <p class="sub">{n_ch} live chains · rev {ver} · updated {updated} · rf.rg2.io</p>
+  <div class="legend">{legend}</div>
+  <figure>{svg}</figure>
+  {drift_note}
+  <p class="foot">Offline field reference — the live editable source is rf.rg2.io. Generated from terraform/registry/rf_inventory.json.</p>
+</div>
+</body>
+</html>
+"""
+
+
+# --------------------------------------------------------------------------- #
+# Git write-back                                                               #
+# --------------------------------------------------------------------------- #
+def _git_env():
+    env = dict(os.environ)
+    if os.path.exists(DEPLOY_KEY):
+        env["GIT_SSH_COMMAND"] = (
+            f"ssh -i {DEPLOY_KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+        )
+    return env
+
+
+def _git(*args):
+    return subprocess.run(
+        ["git", "-C", REPO_DIR, *args],
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+        timeout=60,
+    )
+
+
+def git_commit_push():
+    """Add the inventory + phone page, commit, push to GIT_BRANCH. Returns (ok, msg)."""
+    if not os.path.isdir(os.path.join(REPO_DIR, ".git")):
+        return False, "no repo checkout on this host (push unconfigured)"
+    rel = [
+        os.path.relpath(INVENTORY_PATH, REPO_DIR),
+        os.path.relpath(PHONE_HTML_PATH, REPO_DIR),
+    ]
+    add = _git("add", *rel)
+    if add.returncode != 0:
+        return False, f"git add failed: {add.stderr.strip()}"
+    status = _git("status", "--porcelain", *rel)
+    if not status.stdout.strip():
+        return True, "nothing to commit (already up to date)"
+    msg = f"docs(rf-inventory): update RF chains (rev {load_inventory().get('version')})"
+    commit = _git("-c", f"user.name={GIT_AUTHOR.split(' <')[0]}", "-c",
+                  f"user.email={GIT_AUTHOR.split('<')[1].rstrip('>')}",
+                  "commit", "-m", msg, *rel)
+    if commit.returncode != 0:
+        return False, f"git commit failed: {commit.stderr.strip()}"
+    if not os.path.exists(DEPLOY_KEY):
+        return False, "committed locally, but no deploy key — push skipped"
+    push = _git("push", "origin", f"HEAD:refs/heads/{GIT_BRANCH}")
+    if push.returncode != 0:
+        return False, f"committed, push failed: {push.stderr.strip()}"
+    return True, f"committed + pushed to {GIT_BRANCH}"
+
+
+def export_phone():
+    inv = load_inventory()
+    with open(PHONE_HTML_PATH, "w", encoding="utf-8") as fh:
+        fh.write(render_phone_html(inv))
+    return PHONE_HTML_PATH
+
+
+# --------------------------------------------------------------------------- #
+# HTTP                                                                         #
+# --------------------------------------------------------------------------- #
+class Handler(BaseHTTPRequestHandler):
+    server_version = "rf-inventory/1.0"
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body)
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def _file(self, path, ctype):
+        try:
+            with open(path, "rb") as fh:
+                self._send(200, fh.read(), ctype)
+        except OSError:
+            self._send(404, {"error": f"not found: {path}"})
+
+    def log_message(self, *a):  # quieter journal
+        pass
+
+    def do_GET(self):
+        route = self.path.split("?", 1)[0]
+        try:
+            if route in ("/", "/index.html"):
+                return self._file(EDITOR_HTML_PATH, "text/html; charset=utf-8")
+            if route == "/view":
+                return self._send(200, render_phone_html(load_inventory()),
+                                  "text/html; charset=utf-8")
+            if route == "/healthz":
+                return self._send(200, {"ok": True})
+            if route == "/api/inventory":
+                return self._send(200, {"inventory": load_inventory()})
+            if route == "/api/devices":
+                return self._send(200, {"devices": load_devices()})
+            if route == "/api/drift":
+                return self._send(200, compute_drift(load_inventory(), load_devices()))
+        except Exception as exc:  # never 500-crash the field reference
+            return self._send(500, {"error": str(exc)})
+        self._send(404, {"error": "not found"})
+
+    do_HEAD = do_GET
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length", "0") or "0")
+        return self.rfile.read(n) if n else b""
+
+    def do_POST(self):
+        route = self.path.split("?", 1)[0]
+        try:
+            if route == "/api/inventory":
+                inv = json.loads(self._body() or b"{}")
+                err = validate_inventory(inv)
+                if err:
+                    return self._send(400, {"ok": False, "error": err})
+                current = load_inventory().get("version", 0)
+                if int(inv.get("version", current)) < current:
+                    return self._send(409, {"ok": False,
+                                            "error": f"version conflict (server at {current}) — reload"})
+                ver = save_inventory(inv)
+                return self._send(200, {"ok": True, "version": ver})
+            if route == "/api/export-phone":
+                path = export_phone()
+                return self._send(200, {"ok": True, "path": path})
+            if route == "/api/commit":
+                export_phone()  # keep the committed page in lockstep with the data
+                ok, msg = git_commit_push()
+                return self._send(200 if ok else 500, {"ok": ok, "message": msg})
+        except Exception as exc:
+            return self._send(500, {"ok": False, "error": str(exc)})
+        self._send(404, {"error": "not found"})
+
+
+def main():
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"rf-inventory serving on :{PORT} (repo {REPO_DIR})", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
