@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# rf-inventory provisioner — rack LXC (unprivileged). Serves the living RF-chain
+# registry (rf.rg2.io): a stdlib-Python http.server with a Node-RED-style editor
+# and an offline phone schematic, over terraform/registry/rf_inventory.json.
+#
+# Re-run safe / write-if-absent. NB: remote-exec runs WITHOUT `set -e`.
+set -uo pipefail
+
+REPO_DIR=/opt/rf-inventory/repo
+KEY=/etc/rf-inventory/deploy_key
+
+echo "==> rf-inventory provisioning on $(hostname) — port ${rf_port}"
+
+# --- 1) Packages (stdlib python + git for write-back) -----------------------
+NEED=""
+command -v python3 >/dev/null 2>&1 || NEED="$${NEED} python3"
+command -v git >/dev/null 2>&1     || NEED="$${NEED} git"
+if [ -n "$${NEED}" ]; then
+  apt-get update -qq
+  apt-get install -y $${NEED} >/dev/null 2>&1 || echo "    WARN: apt install$${NEED} failed"
+fi
+
+# --- 2) App (provisioner-managed — hashed triggers re-push these) ------------
+install -d -m 0755 /opt/rf-inventory /etc/rf-inventory
+cp /tmp/rf_inventory.py /opt/rf-inventory/rf_inventory.py
+cp /tmp/editor.html     /opt/rf-inventory/editor.html
+chmod 0755 /opt/rf-inventory/rf_inventory.py
+
+# --- 3) Repo checkout for read + git write-back -----------------------------
+# Full functionality (commit/push) needs a GitHub deploy key with write access
+# placed at $KEY by the user (keep-if-absent, NEVER in the repo). Without it we
+# still serve + save-to-disk against a fallback copy of the registry files.
+if [ ! -d "$${REPO_DIR}/.git" ] && [ -f "$${KEY}" ] && [ -n "${repo_url}" ]; then
+  echo "    cloning ${repo_url} (deploy key present)"
+  GIT_SSH_COMMAND="ssh -i $${KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+    git clone "${repo_url}" "$${REPO_DIR}" >/dev/null 2>&1 \
+    && echo "    cloned" || echo "    WARN: clone failed (check the deploy key)"
+fi
+if [ -d "$${REPO_DIR}/.git" ]; then
+  git config --global --add safe.directory "$${REPO_DIR}" 2>/dev/null || true
+  git -C "$${REPO_DIR}" checkout -B "${git_branch}" >/dev/null 2>&1 || true
+fi
+
+# Ensure the data files exist even before a clone (fallback seed, keep-if-absent
+# so a real checkout's versions always win).
+install -d -m 0755 "$${REPO_DIR}/terraform/registry" "$${REPO_DIR}/docs"
+[ -f "$${REPO_DIR}/terraform/registry/rf_inventory.json" ] || cp /tmp/rf_inventory.json "$${REPO_DIR}/terraform/registry/rf_inventory.json"
+[ -f "$${REPO_DIR}/terraform/registry/devices.json" ]      || cp /tmp/devices.json      "$${REPO_DIR}/terraform/registry/devices.json"
+
+# --- 4) Config (write-if-absent so on-box tuning survives a re-apply) --------
+if [ ! -f /etc/rf-inventory/rf-inventory.env ]; then
+  cat > /etc/rf-inventory/rf-inventory.env <<EOF
+# rf-inventory config. Edit + 'systemctl restart rf-inventory' to apply.
+RF_PORT=${rf_port}
+RF_REPO_DIR=$${REPO_DIR}
+RF_INVENTORY_PATH=$${REPO_DIR}/terraform/registry/rf_inventory.json
+RF_DEVICES_PATH=$${REPO_DIR}/terraform/registry/devices.json
+RF_PHONE_HTML_PATH=$${REPO_DIR}/docs/rf-inventory.html
+RF_EDITOR_HTML=/opt/rf-inventory/editor.html
+RF_GIT_BRANCH=${git_branch}
+RF_DEPLOY_KEY=$${KEY}
+RF_GIT_AUTHOR=rf-inventory <rf-inventory@rg2.io>
+EOF
+  echo "    wrote /etc/rf-inventory/rf-inventory.env"
+else
+  echo "    /etc/rf-inventory/rf-inventory.env present — keeping on-box tuning"
+fi
+
+# --- 5) systemd unit --------------------------------------------------------
+cat > /etc/systemd/system/rf-inventory.service <<'EOF'
+[Unit]
+Description=RF-chain inventory (rf.rg2.io)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+EnvironmentFile=/etc/rf-inventory/rf-inventory.env
+ExecStart=/usr/bin/python3 /opt/rf-inventory/rf_inventory.py
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# --- 6) Enable + (re)start --------------------------------------------------
+systemctl daemon-reload
+systemctl enable rf-inventory.service >/dev/null 2>&1 || true
+systemctl restart rf-inventory.service || echo "    WARN: rf-inventory did not start"
+
+echo "    rf-inventory: $(systemctl is-active rf-inventory.service 2>/dev/null)"
+if [ ! -f "$${KEY}" ]; then
+  echo "    NOTE: no deploy key at $${KEY} — commit/push disabled (save-to-disk still works)."
+  echo "          Place a GitHub write deploy key there + re-provision to enable write-back."
+fi
+echo "==> rf-inventory done. Browse: http://$(hostname -I | awk '{print $$1}'):${rf_port}/"

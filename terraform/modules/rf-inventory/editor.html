@@ -1,0 +1,1134 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RF Inventory — editor</title>
+<style>
+  /* ---- design tokens ---------------------------------------------------- */
+  :root {
+    --bg:#e9eef1; --surface:#f6f9fa; --panel:#ffffff; --grid:#cfd9df;
+    --ink:#15242b; --muted:#5b6f78;
+    --k-antenna:#e6a94b; --k-lna:#5bd08a; --k-filter:#b48bff;
+    --k-splitter:#37c6d2; --k-sdr:#4aa3ff; --k-host:#9aa7b0;
+    --accent:#4aa3ff; --danger:#e0555a; --ok:#3ca86b; --warn:#e6a94b;
+    --line:rgba(0,0,0,.12); --shadow:0 1px 3px rgba(0,0,0,.14);
+    --sans:-apple-system,"Segoe UI",system-ui,sans-serif;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:#0c1215; --surface:#0f181c; --panel:#17242b; --grid:#26383f;
+      --ink:#e0ebef; --muted:#8ba0aa;
+      --line:rgba(255,255,255,.10); --shadow:0 1px 4px rgba(0,0,0,.5);
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg:#0c1215; --surface:#0f181c; --panel:#17242b; --grid:#26383f;
+    --ink:#e0ebef; --muted:#8ba0aa;
+    --line:rgba(255,255,255,.10); --shadow:0 1px 4px rgba(0,0,0,.5);
+  }
+  :root[data-theme="light"] {
+    --bg:#e9eef1; --surface:#f6f9fa; --panel:#ffffff; --grid:#cfd9df;
+    --ink:#15242b; --muted:#5b6f78;
+    --line:rgba(0,0,0,.12); --shadow:0 1px 3px rgba(0,0,0,.14);
+  }
+
+  * { box-sizing:border-box; }
+  html, body { height:100%; margin:0; }
+  body {
+    font-family:var(--sans); color:var(--ink); background:var(--bg);
+    display:flex; flex-direction:column; overflow:hidden;
+    font-size:13px;
+  }
+  button, input, select, textarea { font-family:var(--sans); font-size:13px; color:var(--ink); }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+
+  /* ---- toolbar ---------------------------------------------------------- */
+  #toolbar {
+    display:flex; align-items:center; gap:8px; padding:8px 12px;
+    background:var(--surface); border-bottom:1px solid var(--line);
+    box-shadow:var(--shadow); z-index:30; flex:0 0 auto; flex-wrap:wrap;
+  }
+  #toolbar .title { font-weight:700; letter-spacing:.02em; margin-right:6px; }
+  #toolbar .title small { color:var(--muted); font-weight:500; font-family:var(--mono); }
+  .spacer { flex:1 1 auto; }
+  .btn {
+    background:var(--panel); border:1px solid var(--line); color:var(--ink);
+    padding:6px 12px; border-radius:7px; cursor:pointer; font-weight:600;
+    display:inline-flex; align-items:center; gap:6px; transition:background .12s,border-color .12s;
+  }
+  .btn:hover { border-color:var(--accent); }
+  .btn.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .btn.primary:hover { filter:brightness(1.06); }
+  .btn.ghost { background:transparent; }
+  .btn:disabled { opacity:.5; cursor:not-allowed; }
+  .badge {
+    font-family:var(--mono); font-size:11px; padding:2px 7px; border-radius:10px;
+    background:var(--bg); border:1px solid var(--line); color:var(--muted);
+  }
+  .badge.drift { cursor:pointer; }
+  .badge.drift.has { color:var(--warn); border-color:var(--warn); }
+  .badge.drift.clean { color:var(--ok); border-color:var(--ok); }
+  #saveState { font-family:var(--mono); font-size:11px; color:var(--muted); }
+  #dirtyDot { width:8px; height:8px; border-radius:50%; background:var(--warn); display:none; }
+  #dirtyDot.on { display:inline-block; }
+
+  /* ---- banner ----------------------------------------------------------- */
+  #banner {
+    display:none; padding:8px 12px; background:var(--danger); color:#fff;
+    font-family:var(--mono); font-size:12px; align-items:center; gap:12px;
+    flex:0 0 auto;
+  }
+  #banner.on { display:flex; }
+  #banner.info { background:var(--accent); }
+  #banner .close { margin-left:auto; cursor:pointer; font-weight:700; }
+  #banner .act { background:rgba(255,255,255,.2); border:1px solid rgba(255,255,255,.5);
+    color:#fff; border-radius:6px; padding:2px 10px; cursor:pointer; }
+
+  /* ---- main layout ------------------------------------------------------ */
+  #main { flex:1 1 auto; display:flex; min-height:0; }
+
+  /* palette */
+  #palette {
+    flex:0 0 132px; background:var(--surface); border-right:1px solid var(--line);
+    padding:10px; display:flex; flex-direction:column; gap:8px; overflow:auto;
+  }
+  #palette h3 { margin:0 0 2px; font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }
+  .pal-item {
+    display:flex; align-items:center; gap:8px; padding:8px 9px; border-radius:8px;
+    background:var(--panel); border:1px solid var(--line); cursor:grab; user-select:none;
+    font-weight:600; box-shadow:var(--shadow);
+  }
+  .pal-item:active { cursor:grabbing; }
+  .pal-item .swatch { width:12px; height:12px; border-radius:3px; flex:0 0 auto; }
+  #palette .hint { margin-top:auto; font-size:11px; color:var(--muted); line-height:1.5; }
+
+  /* canvas */
+  #canvasWrap { flex:1 1 auto; position:relative; overflow:auto; background:var(--bg); }
+  #canvas {
+    position:relative; width:2000px; height:1400px;
+    background-image:radial-gradient(var(--grid) 1.3px, transparent 1.3px);
+    background-size:22px 22px; background-position:0 0;
+  }
+  #wires { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  #wires path.wire { fill:none; stroke-width:2.4; pointer-events:stroke; cursor:pointer; }
+  #wires path.wire.staged { stroke-dasharray:7 5; opacity:.75; }
+  #wires path.wire.sel { stroke-width:3.6; filter:drop-shadow(0 0 3px var(--accent)); }
+  #wires path.hit { fill:none; stroke:transparent; stroke-width:14; pointer-events:stroke; cursor:pointer; }
+  #tempWire { fill:none; stroke:var(--accent); stroke-width:2.4; stroke-dasharray:4 4; pointer-events:none; }
+
+  .node {
+    position:absolute; width:172px; border-radius:9px; background:var(--panel);
+    border:1px solid var(--line); box-shadow:var(--shadow); user-select:none;
+    --kc:var(--k-host);
+  }
+  .node .hdr {
+    height:24px; border-top-left-radius:8px; border-top-right-radius:8px;
+    background:var(--kc); color:#0c1215; display:flex; align-items:center;
+    padding:0 8px; font-size:11px; font-weight:700; letter-spacing:.03em;
+    cursor:move; text-transform:uppercase; gap:6px;
+  }
+  .node .hdr .kicon { font-size:11px; }
+  .node .body { padding:6px 9px; min-height:30px; }
+  .node .nm { font-weight:700; font-size:12.5px; line-height:1.25; word-break:break-word; }
+  .node .sub { font-family:var(--mono); font-size:10.5px; color:var(--muted); margin-top:2px; word-break:break-word; }
+  .node.sel { outline:2px solid var(--accent); outline-offset:2px; }
+  .node.staged { border-style:dashed; opacity:.72; }
+  .node.unknown { --kc:var(--danger); }
+  .node .tag {
+    position:absolute; top:-9px; right:6px; font-family:var(--mono); font-size:9px;
+    background:var(--warn); color:#0c1215; padding:1px 5px; border-radius:6px; font-weight:700;
+    letter-spacing:.05em;
+  }
+  .port {
+    position:absolute; width:11px; height:11px; border-radius:50%;
+    background:var(--panel); border:2px solid var(--kc); cursor:crosshair; z-index:4;
+  }
+  .port.in { left:-6px; }
+  .port.out { right:-6px; }
+  .port:hover { background:var(--accent); border-color:var(--accent); transform:scale(1.25); }
+  .port .plbl {
+    position:absolute; font-family:var(--mono); font-size:9px; color:var(--muted);
+    white-space:nowrap; top:-3px; pointer-events:none;
+  }
+  .port.in .plbl { right:14px; text-align:right; }
+  .port.out .plbl { left:14px; }
+
+  /* properties */
+  #props {
+    flex:0 0 288px; background:var(--surface); border-left:1px solid var(--line);
+    padding:12px; overflow:auto; display:flex; flex-direction:column; gap:10px;
+  }
+  #props h2 { margin:0; font-size:13px; display:flex; align-items:center; gap:8px; }
+  #props .kindtag { font-family:var(--mono); font-size:10px; padding:2px 7px; border-radius:6px;
+    background:var(--kc,#888); color:#0c1215; font-weight:700; text-transform:uppercase; }
+  #props .empty { color:var(--muted); font-size:12px; line-height:1.6; }
+  .fld { display:flex; flex-direction:column; gap:3px; }
+  .fld label { font-size:10.5px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); font-weight:600; }
+  .fld input, .fld select, .fld textarea {
+    background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:6px 8px;
+    width:100%; color:var(--ink);
+  }
+  .fld textarea { resize:vertical; min-height:48px; font-family:var(--mono); font-size:11.5px; }
+  .fld.row { flex-direction:row; align-items:center; gap:8px; }
+  .fld.row input[type=checkbox] { width:auto; }
+  .fld .ro { font-family:var(--mono); font-size:11.5px; padding:6px 8px; background:var(--bg);
+    border:1px dashed var(--line); border-radius:6px; color:var(--muted); word-break:break-word; }
+  #props hr { border:none; border-top:1px solid var(--line); margin:2px 0; width:100%; }
+  #props .delrow { margin-top:auto; padding-top:8px; }
+
+  /* popover */
+  .pop {
+    position:absolute; z-index:50; background:var(--panel); border:1px solid var(--line);
+    border-radius:9px; box-shadow:0 6px 22px rgba(0,0,0,.28); padding:12px; width:240px;
+    display:flex; flex-direction:column; gap:8px;
+  }
+  .pop h4 { margin:0; font-size:12px; }
+  .pop .seg { display:flex; gap:4px; }
+  .pop .seg button { flex:1; padding:5px; border-radius:6px; border:1px solid var(--line);
+    background:var(--bg); cursor:pointer; font-weight:600; }
+  .pop .seg button.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .pop .row { display:flex; gap:6px; justify-content:flex-end; }
+
+  /* drift panel */
+  #driftPanel {
+    position:absolute; z-index:50; top:52px; right:300px; width:280px; max-height:60vh; overflow:auto;
+    background:var(--panel); border:1px solid var(--line); border-radius:9px;
+    box-shadow:0 6px 22px rgba(0,0,0,.28); padding:12px; display:none;
+  }
+  #driftPanel.on { display:block; }
+  #driftPanel h4 { margin:0 0 6px; font-size:12px; }
+  #driftPanel .grp { margin-bottom:10px; }
+  #driftPanel .grp .lbl { font-size:10.5px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); font-weight:700; margin-bottom:3px; }
+  #driftPanel .chip { font-family:var(--mono); font-size:11px; padding:3px 8px; margin:2px 3px 2px 0;
+    display:inline-block; border-radius:6px; border:1px solid var(--line); background:var(--bg); }
+  #driftPanel .chip.stale { border-color:var(--danger); color:var(--danger); }
+  #driftPanel .chip.unplaced { border-color:var(--warn); color:var(--warn); }
+  #driftPanel .none { color:var(--muted); font-size:11px; }
+
+  /* toast */
+  #toast {
+    position:fixed; bottom:16px; left:50%; transform:translateX(-50%);
+    background:var(--ink); color:var(--bg); padding:9px 16px; border-radius:8px;
+    font-family:var(--mono); font-size:12px; box-shadow:0 4px 16px rgba(0,0,0,.3);
+    opacity:0; pointer-events:none; transition:opacity .2s; z-index:80; max-width:80vw;
+  }
+  #toast.on { opacity:1; }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition:none !important; }
+    .port:hover { transform:none; }
+  }
+</style>
+
+<div id="toolbar">
+  <span class="title">RF&nbsp;Inventory <small id="verLbl"></small></span>
+  <span id="dirtyDot" title="unsaved changes"></span>
+  <button class="btn primary" id="btnSave">Save</button>
+  <button class="btn" id="btnCommit">Commit</button>
+  <button class="btn" id="btnExport">Export phone page</button>
+  <span class="badge drift clean" id="btnDrift" tabindex="0" role="button">drift…</span>
+  <span class="spacer"></span>
+  <span id="saveState"></span>
+  <button class="btn ghost" id="btnReload" title="Reload from server">Reload</button>
+  <button class="btn ghost" id="btnTheme" title="Toggle light/dark">◐ Theme</button>
+</div>
+
+<div id="banner"><span id="bannerMsg"></span><span class="close" id="bannerClose">✕</span></div>
+
+<div id="main">
+  <div id="palette">
+    <h3>Palette</h3>
+    <div class="pal-item" draggable="true" data-kind="antenna"><span class="swatch" style="background:var(--k-antenna)"></span>Antenna</div>
+    <div class="pal-item" draggable="true" data-kind="lna"><span class="swatch" style="background:var(--k-lna)"></span>LNA</div>
+    <div class="pal-item" draggable="true" data-kind="filter"><span class="swatch" style="background:var(--k-filter)"></span>Filter</div>
+    <div class="pal-item" draggable="true" data-kind="splitter"><span class="swatch" style="background:var(--k-splitter)"></span>Splitter</div>
+    <div class="pal-item" draggable="true" data-kind="sdr"><span class="swatch" style="background:var(--k-sdr)"></span>SDR</div>
+    <div class="pal-item" draggable="true" data-kind="host"><span class="swatch" style="background:var(--k-host)"></span>Host</div>
+    <div class="hint">Drag a kind onto the canvas to place a node.<br><br>Drag an output port (right) to an input port (left) to wire.<br><br>Click a node or wire to edit. Delete/Backspace removes the selection.</div>
+  </div>
+
+  <div id="canvasWrap">
+    <div id="canvas">
+      <svg id="wires" xmlns="http://www.w3.org/2000/svg"><path id="tempWire" style="display:none"></path></svg>
+      <!-- node divs injected here -->
+    </div>
+  </div>
+
+  <div id="props">
+    <div class="empty" id="propsEmpty">Nothing selected.<br><br>Click a node to edit its component and placement, or click a wire to edit the connection.</div>
+    <div id="propsBody" style="display:none; flex-direction:column; gap:10px;"></div>
+  </div>
+</div>
+
+<div id="driftPanel"></div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+/* ======================================================================
+   RF Inventory editor — single-file vanilla JS. No external requests.
+   ====================================================================== */
+
+const KINDS = ["antenna","lna","filter","splitter","sdr","host"];
+const KIND_COLOR = {
+  antenna:"var(--k-antenna)", lna:"var(--k-lna)", filter:"var(--k-filter)",
+  splitter:"var(--k-splitter)", sdr:"var(--k-sdr)", host:"var(--k-host)"
+};
+const KIND_ICON = { antenna:"⌇", lna:"▲", filter:"≈", splitter:"⑂", sdr:"▦", host:"▤" };
+// which library array holds a kind's components
+const LIB = { host:"hosts", antenna:"antennas", lna:"lnas", filter:"filters", splitter:"splitters" };
+
+const NODE_W = 172, HDR_H = 24;
+
+// field definitions for the properties form (per library kind)
+const FIELDS = {
+  antenna:  [["name","Name"],["type","Type"],["band","Band"],["location","Location"],["notes","Notes","area"]],
+  lna:      [["name","Name"],["gain_db","Gain (dB)","num"],["powered","Powered"],["notes","Notes","area"]],
+  filter:   [["name","Name"],["type","Type"],["notes","Notes","area"]],
+  splitter: [["name","Name"],["ways","Ways","num"],["loss_db","Loss (dB)","num"],["impedance","Impedance"],["connector","Connector"],["notes","Notes","area"]],
+  host:     [["name","Name"],["host","Host"],["ip","IP"],["model","Model"],["role","Role"],["usb_budget","USB budget"],["notes","Notes","area"]],
+};
+
+// ---- state --------------------------------------------------------------
+let inv = null;          // full inventory object
+let devices = {};        // devices.json map
+let drift = { unplaced:[], stale:[] };
+let sel = null;          // {type:'node'|'edge', id}
+let dirty = false;
+let baseVersion = 0;     // version we loaded (for conflict detection UI)
+
+// ---- element refs -------------------------------------------------------
+const $ = (id)=>document.getElementById(id);
+const canvas = $("canvas"), wires = $("wires"), tempWire = $("tempWire");
+const propsEmpty = $("propsEmpty"), propsBody = $("propsBody");
+
+// ======================================================================
+//  boot
+// ======================================================================
+(function initTheme(){
+  const saved = localStorage.getItem("rfinv-theme");
+  if (saved) document.documentElement.setAttribute("data-theme", saved);
+})();
+
+async function boot(){
+  await loadAll();
+  wireToolbar();
+  wirePalette();
+  wireCanvas();
+  wireKeyboard();
+  render();
+}
+
+async function fetchJSON(url, opts){
+  const r = await fetch(url, opts);
+  const txt = await r.text();
+  let data; try { data = txt ? JSON.parse(txt) : {}; } catch(e){ data = {}; }
+  return { ok:r.ok, status:r.status, data };
+}
+
+async function loadAll(){
+  const results = await Promise.allSettled([
+    fetchJSON("/api/inventory"),
+    fetchJSON("/api/devices"),
+    fetchJSON("/api/drift"),
+  ]);
+  const problems = [];
+  // inventory
+  const invR = results[0];
+  if (invR.status === "fulfilled" && invR.value.ok && invR.value.data.inventory){
+    inv = invR.value.data.inventory;
+  } else {
+    problems.push("inventory");
+    if (!inv) inv = blankInventory();
+  }
+  // devices
+  const devR = results[1];
+  if (devR.status === "fulfilled" && devR.value.ok && devR.value.data.devices){
+    devices = devR.value.data.devices;
+  } else { problems.push("devices"); devices = devices || {}; }
+  // drift
+  const drR = results[2];
+  if (drR.status === "fulfilled" && drR.value.ok){
+    drift = { unplaced: drR.value.data.unplaced||[], stale: drR.value.data.stale||[] };
+  } else { problems.push("drift"); }
+
+  normalizeInventory();
+  baseVersion = inv.version || 0;
+  dirty = false;
+  if (problems.length){
+    showBanner("Could not load: " + problems.join(", ") + " — showing what loaded. Reload to retry.", "info");
+  } else { hideBanner(); }
+  updateSaveState("loaded v" + (inv.version||0));
+}
+
+function blankInventory(){
+  return { version:0, updated:"", hosts:[], antennas:[], lnas:[], filters:[], splitters:[], nodes:[], edges:[] };
+}
+function normalizeInventory(){
+  for (const a of ["hosts","antennas","lnas","filters","splitters","nodes","edges"]){
+    if (!Array.isArray(inv[a])) inv[a] = [];
+  }
+  if (typeof inv.version !== "number") inv.version = 0;
+}
+
+// ======================================================================
+//  lookups + ports
+// ======================================================================
+function libArray(kind){ return inv[LIB[kind]] || []; }
+function findComp(kind, id){ return (libArray(kind)||[]).find(c=>c.id===id); }
+
+// resolve a node's display component (may be undefined => unknown)
+function nodeComp(node){
+  if (node.kind === "sdr") return devices[node.ref_id]; // device record or undefined
+  return findComp(node.kind, node.ref_id);
+}
+function nodeById(id){ return inv.nodes.find(n=>n.id===id); }
+function edgeById(id){ return inv.edges.find(e=>e.id===id); }
+
+// default ports by kind
+function defaultPorts(node){
+  const comp = nodeComp(node);
+  switch(node.kind){
+    case "antenna": return { in:[], out:["out"] };
+    case "lna":     return { in:["in"], out:["out"] };
+    case "filter":  return { in:["in"], out:["out"] };
+    case "splitter": {
+      let ways = comp && Number(comp.ways) ? Number(comp.ways) : 2;
+      ways = Math.max(1, Math.min(8, ways));
+      let out = ways === 2 ? ["portA","portB"] : Array.from({length:ways},(_,i)=>"port"+(i+1));
+      return { in:["in"], out };
+    }
+    case "sdr":     return { in:["in"], out:["usb"] };
+    case "host":    return { in:["usb"], out:[] };
+    default:        return { in:["in"], out:["out"] };
+  }
+}
+// full ports = defaults + any referenced by existing edges
+function nodePorts(node){
+  const d = defaultPorts(node);
+  const ins = d.in.slice(), outs = d.out.slice();
+  for (const e of inv.edges){
+    if (e.to_node === node.id && e.to_port && !ins.includes(e.to_port)) ins.push(e.to_port);
+    if (e.from_node === node.id && e.from_port && !outs.includes(e.from_port)) outs.push(e.from_port);
+  }
+  return { in:ins, out:outs };
+}
+function nodeHeight(node){
+  const p = nodePorts(node);
+  const rows = Math.max(p.in.length, p.out.length, 1);
+  const body = Math.max(rows*18, 34);
+  return HDR_H + body;
+}
+// absolute canvas coords of a port
+function portPos(node, port, side){
+  const p = nodePorts(node);
+  const list = side === "in" ? p.in : p.out;
+  const idx = list.indexOf(port);
+  const count = list.length || 1;
+  const h = nodeHeight(node);
+  const body = h - HDR_H;
+  const i = idx < 0 ? 0 : idx;
+  const y = node.y + HDR_H + ((i + 0.5) * body / count);
+  const x = side === "in" ? node.x : node.x + NODE_W;
+  return { x, y };
+}
+
+// ======================================================================
+//  rendering
+// ======================================================================
+function render(){
+  renderCanvas();
+  renderProps();
+  renderDrift();
+  updateDirty();
+  $("verLbl").textContent = "v" + (inv.version||0) + (inv.updated ? " · " + inv.updated : "");
+  resizeCanvas();
+}
+
+function resizeCanvas(){
+  let mx = 1200, my = 900;
+  for (const n of inv.nodes){
+    mx = Math.max(mx, n.x + NODE_W + 240);
+    my = Math.max(my, n.y + nodeHeight(n) + 240);
+  }
+  canvas.style.width = mx + "px";
+  canvas.style.height = my + "px";
+}
+
+function renderCanvas(){
+  // remove old node elements (keep the svg)
+  canvas.querySelectorAll(".node").forEach(el=>el.remove());
+  for (const node of inv.nodes) canvas.appendChild(buildNode(node));
+  renderWires();
+}
+
+function el(tag, cls, txt){
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (txt != null) e.textContent = txt;
+  return e;
+}
+
+function nodeTitleSub(node){
+  const comp = nodeComp(node);
+  if (node.kind === "sdr"){
+    if (!comp) return { title:node.ref_id||"(unknown device)", sub:"device not in devices.json", unknown:true };
+    const bits = [comp.domain, comp.role].filter(Boolean).join(" · ");
+    return { title:node.ref_id, sub:bits || "sdr", unknown:false };
+  }
+  if (!comp) return { title:node.ref_id||"(unknown)", sub:"missing "+node.kind, unknown:true };
+  let sub = "";
+  switch(node.kind){
+    case "antenna": sub = comp.band || comp.type || ""; break;
+    case "lna":     sub = (comp.gain_db!=null? comp.gain_db+" dB":"") + (comp.powered? " · "+comp.powered : ""); break;
+    case "filter":  sub = comp.type || ""; break;
+    case "splitter":sub = (comp.ways||"?")+"-way" + (comp.loss_db!=null? " · -"+comp.loss_db+" dB":""); break;
+    case "host":    sub = comp.ip || comp.model || ""; break;
+  }
+  return { title:comp.name||node.ref_id, sub, unknown:false };
+}
+
+function buildNode(node){
+  const info = nodeTitleSub(node);
+  const wrap = el("div", "node");
+  wrap.style.setProperty("--kc", KIND_COLOR[node.kind] || "var(--k-host)");
+  wrap.style.left = node.x + "px";
+  wrap.style.top  = node.y + "px";
+  wrap.style.height = nodeHeight(node) + "px";
+  wrap.dataset.id = node.id;
+  if (node.staged) wrap.classList.add("staged");
+  if (info.unknown) wrap.classList.add("unknown");
+  if (sel && sel.type==="node" && sel.id===node.id) wrap.classList.add("sel");
+
+  if (node.staged){ const t = el("div","tag","STAGED"); wrap.appendChild(t); }
+
+  const hdr = el("div","hdr");
+  hdr.appendChild(el("span","kicon", KIND_ICON[node.kind]||""));
+  hdr.appendChild(el("span",null, node.kind));
+  wrap.appendChild(hdr);
+
+  const body = el("div","body");
+  body.appendChild(el("div","nm", info.title));
+  if (info.sub) body.appendChild(el("div","sub", info.sub));
+  wrap.appendChild(body);
+
+  // ports
+  const p = nodePorts(node);
+  addPorts(wrap, node, p.in, "in");
+  addPorts(wrap, node, p.out, "out");
+
+  // select on click (not when starting a drag on a port)
+  hdr.addEventListener("pointerdown", (ev)=>startNodeDrag(ev, node, wrap));
+  body.addEventListener("pointerdown", (ev)=>{ selectNode(node.id); });
+  wrap.addEventListener("click", (ev)=>{ ev.stopPropagation(); });
+
+  return wrap;
+}
+
+function addPorts(wrap, node, list, side){
+  const h = nodeHeight(node), body = h - HDR_H, count = list.length || 1;
+  list.forEach((port, i)=>{
+    const pe = el("div", "port "+side);
+    const y = HDR_H + ((i + 0.5) * body / count);
+    pe.style.top = (y - 5.5) + "px";
+    pe.dataset.node = node.id;
+    pe.dataset.port = port;
+    pe.dataset.side = side;
+    const lbl = el("span","plbl", port);
+    pe.appendChild(lbl);
+    pe.addEventListener("pointerdown", (ev)=>startWireDrag(ev, node, port, side));
+    wrap.appendChild(pe);
+  });
+}
+
+function bezier(x1,y1,x2,y2){
+  const dx = Math.max(40, Math.abs(x2-x1)*0.5);
+  return `M ${x1} ${y1} C ${x1+dx} ${y1}, ${x2-dx} ${y2}, ${x2} ${y2}`;
+}
+
+function renderWires(){
+  // clear existing wire paths (keep tempWire)
+  wires.querySelectorAll("path.wire, path.hit").forEach(p=>p.remove());
+  for (const e of inv.edges){
+    const fn = nodeById(e.from_node), tn = nodeById(e.to_node);
+    if (!fn || !tn) continue;
+    const a = portPos(fn, e.from_port, "out");
+    const b = portPos(tn, e.to_port, "in");
+    const d = bezier(a.x, a.y, b.x, b.y);
+    const color = KIND_COLOR[fn.kind] || "var(--k-host)";
+    // invisible fat hit path
+    const hit = document.createElementNS("http://www.w3.org/2000/svg","path");
+    hit.setAttribute("class","hit"); hit.setAttribute("d",d); hit.dataset.id = e.id;
+    hit.addEventListener("pointerdown",(ev)=>{ ev.stopPropagation(); selectEdge(e.id); });
+    wires.appendChild(hit);
+    // visible wire
+    const path = document.createElementNS("http://www.w3.org/2000/svg","path");
+    let cls = "wire"; if (e.staged) cls += " staged";
+    if (sel && sel.type==="edge" && sel.id===e.id) cls += " sel";
+    path.setAttribute("class", cls); path.setAttribute("d", d);
+    path.setAttribute("stroke", color); path.dataset.id = e.id;
+    path.addEventListener("pointerdown",(ev)=>{ ev.stopPropagation(); selectEdge(e.id); });
+    wires.appendChild(path);
+  }
+}
+
+// lightweight path update during drag (no rebuild)
+function updateWirePaths(){
+  const map = {};
+  wires.querySelectorAll("path.wire, path.hit").forEach(p=>{
+    (map[p.dataset.id] = map[p.dataset.id] || []).push(p);
+  });
+  for (const e of inv.edges){
+    const fn = nodeById(e.from_node), tn = nodeById(e.to_node);
+    if (!fn || !tn) continue;
+    const a = portPos(fn, e.from_port, "out");
+    const b = portPos(tn, e.to_port, "in");
+    const d = bezier(a.x, a.y, b.x, b.y);
+    (map[e.id]||[]).forEach(p=>p.setAttribute("d", d));
+  }
+}
+
+// ======================================================================
+//  selection + properties panel
+// ======================================================================
+function selectNode(id){ sel = { type:"node", id }; render(); }
+function selectEdge(id){ sel = { type:"edge", id }; render(); }
+function deselect(){ sel = null; render(); }
+
+function renderProps(){
+  propsBody.innerHTML = "";
+  if (!sel){ propsEmpty.style.display = "block"; propsBody.style.display = "none"; return; }
+  propsEmpty.style.display = "none"; propsBody.style.display = "flex";
+  if (sel.type === "node") renderNodeProps(nodeById(sel.id));
+  else renderEdgeProps(edgeById(sel.id));
+}
+
+function fldInput(label, value, onInput, type){
+  const f = el("div","fld");
+  f.appendChild(el("label",null,label));
+  let inp;
+  if (type === "area"){ inp = document.createElement("textarea"); }
+  else { inp = document.createElement("input"); inp.type = type==="num"?"number":"text"; }
+  inp.value = value==null?"":value;
+  inp.addEventListener("input", ()=>onInput(type==="num" ? (inp.value===""?"":Number(inp.value)) : inp.value));
+  f.appendChild(inp);
+  return f;
+}
+function fldCheck(label, checked, onChange){
+  const f = el("div","fld row");
+  const inp = document.createElement("input"); inp.type="checkbox"; inp.checked=!!checked;
+  inp.addEventListener("change", ()=>onChange(inp.checked));
+  f.appendChild(inp); f.appendChild(el("label",null,label));
+  return f;
+}
+function fldRO(label, value){
+  const f = el("div","fld");
+  f.appendChild(el("label",null,label));
+  f.appendChild(el("div","ro", value==null||value===""?"—":String(value)));
+  return f;
+}
+
+function renderNodeProps(node){
+  if (!node) return;
+  const comp = nodeComp(node);
+  const head = el("h2");
+  const kt = el("span","kindtag", node.kind);
+  kt.style.setProperty("--kc", KIND_COLOR[node.kind]);
+  kt.style.background = KIND_COLOR[node.kind];
+  head.appendChild(kt);
+  head.appendChild(document.createTextNode(nodeTitleSub(node).title));
+  propsBody.appendChild(head);
+
+  if (node.kind === "sdr"){
+    // ref_id = device key; editable via dropdown of device keys
+    const f = el("div","fld");
+    f.appendChild(el("label",null,"Device key (devices.json)"));
+    const selEl = document.createElement("select");
+    const keys = Object.keys(devices);
+    if (!keys.includes(node.ref_id) && node.ref_id) keys.unshift(node.ref_id);
+    for (const k of keys){
+      const o = document.createElement("option"); o.value=k; o.textContent=k;
+      if (k===node.ref_id) o.selected=true; selEl.appendChild(o);
+    }
+    selEl.addEventListener("change", ()=>{ node.ref_id = selEl.value; markDirty(); render(); });
+    f.appendChild(selEl);
+    propsBody.appendChild(f);
+    if (comp){
+      propsBody.appendChild(fldRO("present", comp.present));
+      propsBody.appendChild(fldRO("domain", comp.domain));
+      propsBody.appendChild(fldRO("role", comp.role));
+      propsBody.appendChild(fldRO("feed", comp.feed));
+      propsBody.appendChild(fldRO("filter", comp.filter));
+      propsBody.appendChild(fldRO("endpoint", comp.endpoint));
+    } else {
+      const w = el("div","empty","⚠ Not present in devices.json (stale reference).");
+      w.style.color = "var(--danger)"; propsBody.appendChild(w);
+    }
+  } else {
+    // editable library component form
+    if (!comp){
+      const w = el("div","empty","⚠ Missing "+node.kind+" component \""+node.ref_id+"\". Cannot edit.");
+      w.style.color = "var(--danger)"; propsBody.appendChild(w);
+    } else {
+      for (const [key,label,type] of FIELDS[node.kind]){
+        propsBody.appendChild(fldInput(label, comp[key], (v)=>{
+          if (v==="" && type==="num") delete comp[key]; else comp[key]=v;
+          markDirty();
+          if (key==="name" || key==="ways") render(); else refreshNodeText(node);
+        }, type));
+      }
+    }
+  }
+
+  propsBody.appendChild(document.createElement("hr"));
+  // node-level fields
+  propsBody.appendChild(fldCheck("Staged (not-yet-built)", node.staged, (c)=>{
+    if (c) node.staged=true; else delete node.staged; markDirty(); render();
+  }));
+  propsBody.appendChild(fldRO("node id", node.id));
+  propsBody.appendChild(fldRO("position", "x "+Math.round(node.x)+"  y "+Math.round(node.y)));
+
+  const del = el("div","fld delrow");
+  const b = el("button","btn","Delete node");
+  b.style.borderColor="var(--danger)"; b.style.color="var(--danger)";
+  b.addEventListener("click", ()=>deleteNode(node.id));
+  del.appendChild(b); propsBody.appendChild(del);
+}
+
+function refreshNodeText(node){
+  const info = nodeTitleSub(node);
+  const eln = canvas.querySelector('.node[data-id="'+cssEsc(node.id)+'"]');
+  if (!eln) { render(); return; }
+  const nm = eln.querySelector(".nm"); if (nm) nm.textContent = info.title;
+  let sub = eln.querySelector(".sub");
+  if (info.sub){ if (!sub){ sub = el("div","sub"); eln.querySelector(".body").appendChild(sub);} sub.textContent = info.sub; }
+  else if (sub) sub.remove();
+}
+function cssEsc(s){ return (window.CSS && CSS.escape) ? CSS.escape(s) : s.replace(/["\\]/g,"\\$&"); }
+
+function renderEdgeProps(edge){
+  if (!edge){ return; }
+  const fn = nodeById(edge.from_node), tn = nodeById(edge.to_node);
+  const head = el("h2");
+  const kt = el("span","kindtag","wire"); kt.style.background="var(--accent)";
+  head.appendChild(kt); head.appendChild(document.createTextNode("Connection"));
+  propsBody.appendChild(head);
+
+  propsBody.appendChild(fldRO("from", (fn?nodeTitleSub(fn).title:edge.from_node)+" : "+edge.from_port));
+  propsBody.appendChild(fldRO("to", (tn?nodeTitleSub(tn).title:edge.to_node)+" : "+edge.to_port));
+  propsBody.appendChild(fldInput("Coax", edge.coax, v=>{ if(v==="")delete edge.coax; else edge.coax=v; markDirty(); }));
+  propsBody.appendChild(fldInput("Connector", edge.connector, v=>{ if(v==="")delete edge.connector; else edge.connector=v; markDirty(); }));
+  propsBody.appendChild(fldInput("Notes", edge.notes, v=>{ if(v==="")delete edge.notes; else edge.notes=v; markDirty(); }, "area"));
+  propsBody.appendChild(document.createElement("hr"));
+  propsBody.appendChild(fldCheck("Staged (not-yet-built)", edge.staged, c=>{
+    if (c) edge.staged=true; else delete edge.staged; markDirty(); renderWires();
+  }));
+  propsBody.appendChild(fldRO("edge id", edge.id));
+
+  const del = el("div","fld delrow");
+  const b = el("button","btn","Delete wire");
+  b.style.borderColor="var(--danger)"; b.style.color="var(--danger)";
+  b.addEventListener("click", ()=>deleteEdge(edge.id));
+  del.appendChild(b); propsBody.appendChild(del);
+}
+
+// ======================================================================
+//  drift panel
+// ======================================================================
+function renderDrift(){
+  const badge = $("btnDrift");
+  const nu = drift.unplaced.length, ns = drift.stale.length;
+  badge.classList.remove("has","clean");
+  if (nu||ns){
+    badge.classList.add("has");
+    badge.textContent = nu + " unplaced · " + ns + " stale";
+  } else {
+    badge.classList.add("clean");
+    badge.textContent = "drift: clean";
+  }
+  const p = $("driftPanel");
+  if (p.classList.contains("on")) fillDriftPanel();
+}
+function fillDriftPanel(){
+  const p = $("driftPanel"); p.innerHTML = "";
+  p.appendChild(el("h4","","Drift vs devices.json"));
+  const g1 = el("div","grp"); g1.appendChild(el("div","lbl","Unplaced (present, no node)"));
+  if (drift.unplaced.length) drift.unplaced.forEach(k=>g1.appendChild(el("span","chip unplaced",k)));
+  else g1.appendChild(el("div","none","none"));
+  p.appendChild(g1);
+  const g2 = el("div","grp"); g2.appendChild(el("div","lbl","Stale (node → absent device)"));
+  if (drift.stale.length) drift.stale.forEach(k=>g2.appendChild(el("span","chip stale",k)));
+  else g2.appendChild(el("div","none","none"));
+  p.appendChild(g2);
+  p.appendChild(el("div","none","Advisory only — never auto-edits either file."));
+}
+
+// ======================================================================
+//  node drag
+// ======================================================================
+let dragState = null;
+function startNodeDrag(ev, node, wrap){
+  if (ev.button !== 0) return;
+  ev.preventDefault();
+  selectNode(node.id);
+  const startX = ev.clientX, startY = ev.clientY, ox = node.x, oy = node.y;
+  const eln = canvas.querySelector('.node[data-id="'+cssEsc(node.id)+'"]') || wrap;
+  dragState = { node, eln, startX, startY, ox, oy, moved:false };
+  window.addEventListener("pointermove", onNodeDrag);
+  window.addEventListener("pointerup", endNodeDrag);
+}
+function onNodeDrag(ev){
+  if (!dragState) return;
+  let nx = dragState.ox + (ev.clientX - dragState.startX);
+  let ny = dragState.oy + (ev.clientY - dragState.startY);
+  nx = Math.max(0, Math.round(nx)); ny = Math.max(0, Math.round(ny));
+  dragState.node.x = nx; dragState.node.y = ny;
+  dragState.eln.style.left = nx + "px";
+  dragState.eln.style.top  = ny + "px";
+  dragState.moved = true;
+  updateWirePaths();
+}
+function endNodeDrag(){
+  window.removeEventListener("pointermove", onNodeDrag);
+  window.removeEventListener("pointerup", endNodeDrag);
+  if (dragState && dragState.moved){ markDirty(); resizeCanvas(); renderProps(); }
+  dragState = null;
+}
+
+// ======================================================================
+//  wire drag (create edge)
+// ======================================================================
+let wireDrag = null;
+function startWireDrag(ev, node, port, side){
+  if (ev.button !== 0) return;
+  ev.preventDefault(); ev.stopPropagation();
+  // only allow starting from an output port
+  if (side !== "out"){ selectNode(node.id); return; }
+  const start = portPos(node, port, "out");
+  wireDrag = { node, port, start };
+  tempWire.style.display = "";
+  window.addEventListener("pointermove", onWireDrag);
+  window.addEventListener("pointerup", endWireDrag);
+}
+function canvasPoint(ev){
+  const r = canvas.getBoundingClientRect();
+  return { x: ev.clientX - r.left, y: ev.clientY - r.top };
+}
+function onWireDrag(ev){
+  if (!wireDrag) return;
+  const pt = canvasPoint(ev);
+  tempWire.setAttribute("d", bezier(wireDrag.start.x, wireDrag.start.y, pt.x, pt.y));
+}
+function endWireDrag(ev){
+  window.removeEventListener("pointermove", onWireDrag);
+  window.removeEventListener("pointerup", endWireDrag);
+  tempWire.style.display = "none";
+  if (!wireDrag) return;
+  const target = document.elementFromPoint(ev.clientX, ev.clientY);
+  const portEl = target && target.closest ? target.closest(".port") : null;
+  if (portEl && portEl.dataset.side === "in"){
+    const toNode = portEl.dataset.node, toPort = portEl.dataset.port;
+    if (!(toNode === wireDrag.node.id)){   // don't self-connect same node
+      createEdge(wireDrag.node.id, wireDrag.port, toNode, toPort);
+    }
+  }
+  wireDrag = null;
+}
+
+// ======================================================================
+//  mutations
+// ======================================================================
+function markDirty(){ dirty = true; updateDirty(); }
+function updateDirty(){ $("dirtyDot").classList.toggle("on", dirty); }
+
+function uniqueId(prefix){
+  const used = new Set();
+  inv.nodes.forEach(n=>used.add(n.id));
+  inv.edges.forEach(e=>used.add(e.id));
+  for (const k of ["hosts","antennas","lnas","filters","splitters"])
+    (inv[k]||[]).forEach(c=>used.add(c.id));
+  let i = 1, id;
+  do { id = prefix + i; i++; } while (used.has(id));
+  return id;
+}
+
+function createEdge(fromNode, fromPort, toNode, toPort){
+  // avoid exact duplicate
+  const dup = inv.edges.find(e=>e.from_node===fromNode&&e.from_port===fromPort&&e.to_node===toNode&&e.to_port===toPort);
+  if (dup){ selectEdge(dup.id); toast("Wire already exists"); return; }
+  const id = uniqueId("e-");
+  const edge = { id, from_node:fromNode, from_port:fromPort, to_node:toNode, to_port:toPort };
+  inv.edges.push(edge);
+  markDirty(); sel = { type:"edge", id }; render();
+}
+
+function deleteNode(id){
+  inv.nodes = inv.nodes.filter(n=>n.id!==id);
+  inv.edges = inv.edges.filter(e=>e.from_node!==id && e.to_node!==id);
+  sel = null; markDirty(); render();
+}
+function deleteEdge(id){
+  inv.edges = inv.edges.filter(e=>e.id!==id);
+  sel = null; markDirty(); render();
+}
+
+// create node from palette drop
+function addNode(kind, x, y, refId){
+  const id = uniqueId("n-"+kind+"-");
+  const node = { id, kind, ref_id:refId, x:Math.max(0,Math.round(x)), y:Math.max(0,Math.round(y)) };
+  inv.nodes.push(node);
+  markDirty(); sel={type:"node",id}; render();
+}
+function createComponent(kind, name){
+  const prefix = { host:"host-", antenna:"ant-", lna:"lna-", filter:"flt-", splitter:"spl-" }[kind] || (kind+"-");
+  const id = uniqueId(prefix);
+  const base = { id, name:name||("New "+kind) };
+  if (kind==="lna"){ base.gain_db=0; base.powered=""; }
+  if (kind==="splitter"){ base.ways=2; base.loss_db=0; base.impedance="50Ω"; base.connector="SMA"; }
+  if (kind==="host"){ base.host=""; base.ip=""; base.model=""; base.role=""; base.usb_budget=""; }
+  if (kind==="antenna"){ base.type=""; base.band=""; base.location=""; }
+  if (kind==="filter"){ base.type=""; }
+  base.notes = base.notes || "";
+  libArray(kind).push(base);
+  return id;
+}
+
+// ======================================================================
+//  palette drag + drop popover
+// ======================================================================
+function wirePalette(){
+  document.querySelectorAll(".pal-item").forEach(item=>{
+    item.addEventListener("dragstart", ev=>{
+      ev.dataTransfer.setData("text/plain", item.dataset.kind);
+      ev.dataTransfer.effectAllowed = "copy";
+    });
+  });
+}
+
+let popEl = null;
+function closePopover(){ if (popEl){ popEl.remove(); popEl=null; } }
+
+function wireCanvas(){
+  const wrap = $("canvasWrap");
+  wrap.addEventListener("dragover", ev=>{ ev.preventDefault(); ev.dataTransfer.dropEffect="copy"; });
+  wrap.addEventListener("drop", ev=>{
+    ev.preventDefault();
+    const kind = ev.dataTransfer.getData("text/plain");
+    if (!KINDS.includes(kind)) return;
+    const pt = canvasPoint(ev);
+    openDropPopover(kind, pt.x, pt.y, ev.clientX, ev.clientY);
+  });
+  // deselect on canvas background click
+  $("canvasWrap").addEventListener("pointerdown", ev=>{
+    if (ev.target === canvas || ev.target === wires || ev.target === $("canvasWrap")) { closePopover(); deselect(); }
+  });
+}
+
+function openDropPopover(kind, cx, cy, screenX, screenY){
+  closePopover();
+  const pop = el("div","pop");
+  popEl = pop;
+  pop.style.left = Math.min(screenX, window.innerWidth-260) + "px";
+  pop.style.top  = Math.min(screenY, window.innerHeight-220) + "px";
+  pop.appendChild(el("h4","","Place "+kind+" node"));
+
+  let mode = "existing";
+  const seg = el("div","seg");
+  const bEx = el("button",null,"Existing"), bNew = el("button",null,"New");
+  bEx.classList.add("active");
+  seg.appendChild(bEx); seg.appendChild(bNew);
+  pop.appendChild(seg);
+
+  // existing selector
+  const exFld = el("div","fld");
+  const selEl = document.createElement("select");
+  populateExisting(kind, selEl);
+  exFld.appendChild(selEl);
+  pop.appendChild(exFld);
+
+  // new name field
+  const newFld = el("div","fld"); newFld.style.display="none";
+  newFld.appendChild(el("label",null,"Name"));
+  const nameInp = document.createElement("input"); nameInp.placeholder="component name";
+  newFld.appendChild(nameInp);
+  pop.appendChild(newFld);
+
+  bEx.addEventListener("click", ()=>{ mode="existing"; bEx.classList.add("active"); bNew.classList.remove("active"); exFld.style.display=""; newFld.style.display=(kind==="sdr")?"none":"none"; });
+  bNew.addEventListener("click", ()=>{ mode="new"; bNew.classList.add("active"); bEx.classList.remove("active"); exFld.style.display="none"; newFld.style.display=""; nameInp.focus(); });
+  if (kind === "sdr"){ bNew.disabled = true; bNew.style.opacity=.4; bNew.title="SDR nodes reference devices.json keys"; }
+
+  const row = el("div","row");
+  const cancel = el("button","btn ghost","Cancel");
+  const ok = el("button","btn primary","Place");
+  cancel.addEventListener("click", closePopover);
+  ok.addEventListener("click", ()=>{
+    let refId;
+    if (mode === "new" && kind !== "sdr"){
+      refId = createComponent(kind, nameInp.value.trim());
+    } else {
+      refId = selEl.value;
+      if (!refId){ toast("Pick a component"); return; }
+    }
+    addNode(kind, cx, cy, refId);
+    closePopover();
+  });
+  row.appendChild(cancel); row.appendChild(ok);
+  pop.appendChild(row);
+
+  document.body.appendChild(pop);
+  selEl.focus();
+}
+
+function populateExisting(kind, selEl){
+  selEl.innerHTML = "";
+  if (kind === "sdr"){
+    const keys = Object.keys(devices);
+    if (!keys.length){ const o=document.createElement("option"); o.textContent="(no devices loaded)"; o.value=""; selEl.appendChild(o); return; }
+    for (const k of keys){
+      const d = devices[k];
+      const o = document.createElement("option"); o.value=k;
+      o.textContent = k + (d && d.domain ? "  ("+d.domain+")" : "") + (d && d.present===false ? "  ·absent" : "");
+      selEl.appendChild(o);
+    }
+  } else {
+    const arr = libArray(kind);
+    if (!arr.length){ const o=document.createElement("option"); o.value=""; o.textContent="(none yet — use New)"; selEl.appendChild(o); }
+    for (const c of arr){
+      const o = document.createElement("option"); o.value=c.id; o.textContent=c.name||c.id; selEl.appendChild(o);
+    }
+  }
+}
+
+// ======================================================================
+//  toolbar actions
+// ======================================================================
+function wireToolbar(){
+  $("btnSave").addEventListener("click", doSave);
+  $("btnCommit").addEventListener("click", doCommit);
+  $("btnExport").addEventListener("click", doExport);
+  $("btnReload").addEventListener("click", ()=>{
+    if (dirty && !confirm("Discard unsaved changes and reload from server?")) return;
+    boot2Reload();
+  });
+  $("btnTheme").addEventListener("click", toggleTheme);
+  const db = $("btnDrift");
+  db.addEventListener("click", toggleDriftPanel);
+  db.addEventListener("keydown", e=>{ if (e.key==="Enter"||e.key===" "){ e.preventDefault(); toggleDriftPanel(); }});
+}
+async function boot2Reload(){ await loadAll(); sel=null; render(); toast("Reloaded"); }
+
+function toggleDriftPanel(){
+  const p = $("driftPanel");
+  const on = p.classList.toggle("on");
+  if (on) fillDriftPanel();
+}
+
+async function doSave(){
+  updateSaveState("saving…");
+  const r = await fetchJSON("/api/inventory", {
+    method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify(inv)
+  });
+  if (r.ok && r.data.ok){
+    inv.version = r.data.version != null ? r.data.version : (inv.version||0);
+    baseVersion = inv.version;
+    dirty = false; updateDirty();
+    updateSaveState("saved v"+inv.version+" · "+timeNow());
+    hideBanner();
+    $("verLbl").textContent = "v"+inv.version+(inv.updated?" · "+inv.updated:"");
+    toast("Saved v"+inv.version);
+    // refresh drift after save
+    refreshDrift();
+  } else {
+    const err = (r.data && r.data.error) || ("HTTP "+r.status);
+    updateSaveState("save failed");
+    showConflictBanner(err);
+  }
+}
+function showConflictBanner(err){
+  showBanner("Save failed: "+err, "err", [
+    { label:"Reload server copy", act:()=>{ boot2Reload(); } }
+  ]);
+}
+
+async function refreshDrift(){
+  const r = await fetchJSON("/api/drift");
+  if (r.ok){ drift = { unplaced:r.data.unplaced||[], stale:r.data.stale||[] }; renderDrift(); }
+}
+
+async function doCommit(){
+  updateSaveState("committing…");
+  const r = await fetchJSON("/api/commit", { method:"POST" });
+  if (r.ok && r.data.ok){ updateSaveState("committed · "+timeNow()); toast(r.data.message || "Committed & pushed"); }
+  else { const e=(r.data&&r.data.error)||("HTTP "+r.status); updateSaveState("commit failed"); showBanner("Commit failed: "+e,"err"); }
+}
+async function doExport(){
+  updateSaveState("exporting…");
+  const r = await fetchJSON("/api/export-phone", { method:"POST" });
+  if (r.ok && r.data.ok){ updateSaveState("phone page exported · "+timeNow()); toast("Phone page exported"); }
+  else { const e=(r.data&&r.data.error)||("HTTP "+r.status); updateSaveState("export failed"); showBanner("Export failed: "+e,"err"); }
+}
+
+function toggleTheme(){
+  const cur = document.documentElement.getAttribute("data-theme");
+  let next;
+  if (cur === "dark") next = "light";
+  else if (cur === "light") next = "dark";
+  else next = matchMedia("(prefers-color-scheme: dark)").matches ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", next);
+  localStorage.setItem("rfinv-theme", next);
+  renderWires(); // re-resolve CSS-var stroke colors
+}
+
+// ======================================================================
+//  keyboard
+// ======================================================================
+function wireKeyboard(){
+  window.addEventListener("keydown", ev=>{
+    const t = ev.target;
+    const typing = t && (t.tagName==="INPUT" || t.tagName==="TEXTAREA" || t.tagName==="SELECT" || t.isContentEditable);
+    if (ev.key === "Escape"){ closePopover(); $("driftPanel").classList.remove("on"); if (sel) deselect(); return; }
+    if (typing) return;
+    if (ev.key === "Delete" || ev.key === "Backspace"){
+      if (sel){ ev.preventDefault(); if (sel.type==="node") deleteNode(sel.id); else deleteEdge(sel.id); }
+    }
+  });
+}
+
+// ======================================================================
+//  banner / toast / misc
+// ======================================================================
+function showBanner(msg, kind, actions){
+  const b = $("banner"); b.className = "on" + (kind==="info"?" info":"");
+  const m = $("bannerMsg"); m.innerHTML = "";
+  m.appendChild(document.createTextNode(msg));
+  (actions||[]).forEach(a=>{
+    const btn = el("button","act",a.label); btn.addEventListener("click", a.act);
+    m.appendChild(document.createTextNode(" ")); m.appendChild(btn);
+  });
+}
+function hideBanner(){ $("banner").className = ""; }
+$("bannerClose").addEventListener("click", hideBanner);
+
+let toastT = null;
+function toast(msg){
+  const t = $("toast"); t.textContent = msg; t.classList.add("on");
+  clearTimeout(toastT); toastT = setTimeout(()=>t.classList.remove("on"), 2200);
+}
+function updateSaveState(s){ $("saveState").textContent = s; }
+function timeNow(){ const d=new Date(); return d.toTimeString().slice(0,8); }
+
+// close popover on outside click
+document.addEventListener("pointerdown", ev=>{
+  if (popEl && !popEl.contains(ev.target) && !(ev.target.closest && ev.target.closest(".pal-item"))) closePopover();
+  const dp = $("driftPanel");
+  if (dp.classList.contains("on") && !dp.contains(ev.target) && ev.target !== $("btnDrift")) dp.classList.remove("on");
+}, true);
+
+// ======================================================================
+boot().catch(err=>{
+  console.error(err);
+  if (!inv) inv = blankInventory();
+  try { render(); } catch(e){}
+  showBanner("Editor failed to initialize: "+(err&&err.message||err), "err");
+});
+</script>
