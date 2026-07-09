@@ -1,6 +1,6 @@
 {
   "_comment": "PHYSICAL RF-layer registry \u2014 antennas, LNAs, filters, splitters, hosts, and the wires between them. Complements terraform/registry/devices.json (the Terraform provisioning contract, which is a flat per-device list and cannot express shared antennas/splitters). SDR nodes reference a device KEY in devices.json; the rf-inventory app flags drift between the two. Edited live at rf.rg2.io (Node-RED-style editor); the phone view is exported to docs/rf-inventory.html. Do NOT hand-merge into devices.json.",
-  "version": 2,
+  "version": 3,
   "updated": "2026-07-09",
   "hosts": [
     {
@@ -236,6 +236,8 @@
       "y": 121,
       "ports": {
         "in": [
+          "A",
+          "B",
           "C"
         ]
       }
