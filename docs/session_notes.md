@@ -4,6 +4,20 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-09 — Attic RF build-out wiring diagram
+
+Sketched the attic multicoupler topology as a standalone schematic:
+`docs/attic-rf-wiring.html` (open in a browser). Two antennas / two splitters /
+one amp: **5120** → ZFSC-2-1B+ passive 2-way (leg A FM bandpass → dx-R2, leg B
+V4/AIS001, all 50Ω SMA); **discone** → FM band-stop → LaNA (+20) → 4-way F-split
+(75Ω) → Airspy R2 on port 1, ports 2–4 = 75Ω F term / dormant → ka9q future.
+Includes the gain budget (net ≈ +12 dB/port → back off R2 gain), SMA↔F connector
+callouts (×2 adapters at LaNA↔4-way and 4-way↔Airspy), power taps (one PoE→5V →
+Pi + LaNA µUSB), and the arrival cutover checklist. Reflects the 2026-07-09
+spare-port decision (R2 only now; no dongle farm — ka9q one-capture-many later).
+Plan detail + runbook: `attic-rf-buildout-plan` memory. Hardware ordered
+2026-07-05, arriving ~week of 07-06.
+
 ## 2026-07-05 PM(5) — AIS RTL v4 relocated to the GOES Pi (decode-on-Pi, NMEA to rack)
 
 The basement V4 heard 0 vessels, so AIS001 moved OUTDOORS onto goes.srvr as an

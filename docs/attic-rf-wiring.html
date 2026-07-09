@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attic RF Build-Out — Wiring & Gain Budget</title>
+<!--
+  Attic RF build-out wiring schematic (5120 passive 2-way + discone LaNA multicoupler).
+  Source of truth for this diagram; see docs/session_notes.md and the attic-rf-buildout-plan
+  memory for the runbook. Open in any browser. Interactive artifact:
+  https://claude.ai/code/artifact/24742e25-ed2d-4e0c-9586-8726106f9e06
+-->
+<style>
+  *{box-sizing:border-box}
+  :root{
+    --bg:#e9eef1; --surface:#f6f9fa; --panel:#ffffff; --grid:#cfd9df;
+    --ink:#15242b; --muted:#5b6f78;
+    --chainA:#b8721a; --chainB:#0b8b98; --power:#7a4fd0;
+    --good:#2f9e57; --warn:#b26a12; --term:#8a9aa2; --wire:#4a636e;
+    --mono:ui-monospace,"SF Mono","Cascadia Code",Menlo,Consolas,monospace;
+    --sans:-apple-system,"Segoe UI",system-ui,sans-serif;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --bg:#0c1215; --surface:#0f181c; --panel:#17242b; --grid:#26383f;
+      --ink:#e0ebef; --muted:#8ba0aa;
+      --chainA:#e6a94b; --chainB:#37c6d2; --power:#b48bff;
+      --good:#5bd08a; --warn:#e0a24a; --term:#6f828b; --wire:#6b8592;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#0c1215; --surface:#0f181c; --panel:#17242b; --grid:#26383f;
+    --ink:#e0ebef; --muted:#8ba0aa;
+    --chainA:#e6a94b; --chainB:#37c6d2; --power:#b48bff;
+    --good:#5bd08a; --warn:#e0a24a; --term:#6f828b; --wire:#6b8592;
+  }
+  :root[data-theme="light"]{
+    --bg:#e9eef1; --surface:#f6f9fa; --panel:#ffffff; --grid:#cfd9df;
+    --ink:#15242b; --muted:#5b6f78;
+    --chainA:#b8721a; --chainB:#0b8b98; --power:#7a4fd0;
+    --good:#2f9e57; --warn:#b26a12; --term:#8a9aa2; --wire:#4a636e;
+  }
+
+  body{background:var(--bg);color:var(--ink);font-family:var(--sans);
+    margin:0;padding:28px 20px 48px;line-height:1.5;}
+  .wrap{max-width:1080px;margin:0 auto;}
+
+  header{margin-bottom:20px;}
+  .kicker{font-family:var(--mono);font-size:12px;letter-spacing:.16em;
+    text-transform:uppercase;color:var(--chainB);margin:0 0 6px;}
+  h1{font-size:clamp(22px,4vw,30px);margin:0 0 4px;letter-spacing:-.01em;
+    text-wrap:balance;}
+  .sub{color:var(--muted);font-family:var(--mono);font-size:13px;margin:0;}
+
+  .legend{display:flex;flex-wrap:wrap;gap:16px 22px;margin:16px 0 20px;
+    font-family:var(--mono);font-size:12px;color:var(--muted);}
+  .legend span{display:inline-flex;align-items:center;gap:8px;}
+  .swatch{width:22px;height:0;border-top-width:3px;border-top-style:solid;}
+  .dashp{border-top-style:dashed;border-color:var(--power);}
+  .dotm{width:11px;height:11px;border-radius:50%;border-top:none;}
+  .dia{width:12px;height:12px;background:var(--warn);border-top:none;
+    transform:rotate(45deg);border-radius:2px;}
+
+  figure{margin:0;background:var(--surface);border:1px solid var(--grid);
+    border-radius:14px;padding:10px;overflow-x:auto;}
+  svg{display:block;width:100%;height:auto;min-width:760px;}
+
+  .cap{font-family:var(--mono);font-size:12px;color:var(--muted);
+    margin:10px 4px 0;text-align:center;}
+
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));
+    gap:16px;margin-top:26px;}
+  .card{background:var(--surface);border:1px solid var(--grid);
+    border-radius:12px;padding:16px 18px;}
+  .card h2{font-size:12px;letter-spacing:.13em;text-transform:uppercase;
+    font-family:var(--mono);color:var(--chainB);margin:0 0 12px;}
+  .card.a h2{color:var(--chainA);}
+  .card.p h2{color:var(--power);}
+
+  table{width:100%;border-collapse:collapse;font-family:var(--mono);
+    font-size:12.5px;font-variant-numeric:tabular-nums;}
+  td{padding:4px 0;vertical-align:top;}
+  td.n{text-align:right;white-space:nowrap;padding-left:10px;}
+  .pos{color:var(--good);} .neg{color:var(--warn);}
+  tr.tot td{border-top:1px solid var(--grid);padding-top:8px;font-weight:600;}
+
+  ol,ul{margin:0;padding-left:18px;font-size:13.5px;}
+  li{margin:6px 0;}
+  code{font-family:var(--mono);font-size:12px;background:color-mix(in srgb,var(--ink) 8%,transparent);
+    padding:1px 5px;border-radius:4px;}
+  .chip{display:inline-block;font-family:var(--mono);font-size:11px;
+    padding:1px 7px;border-radius:20px;border:1px solid var(--warn);
+    color:var(--warn);}
+  .foot{margin-top:24px;font-family:var(--mono);font-size:11.5px;
+    color:var(--muted);text-align:center;}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <header>
+    <p class="kicker">Platform · Attic RF Build-Out</p>
+    <h1>Multicoupler wiring &amp; gain budget</h1>
+    <p class="sub">Two antennas · two splitters · one amp — 5120 (passive) + discone (active LaNA multicoupler)</p>
+  </header>
+
+  <div class="legend">
+    <span><i class="swatch" style="border-color:var(--chainA)"></i>Chain A — 5120 (passive)</span>
+    <span><i class="swatch" style="border-color:var(--chainB)"></i>Chain B — discone (active)</span>
+    <span><i class="swatch dashp"></i>DC power (PoE→5V)</span>
+    <span><i class="dotm" style="background:var(--good)"></i>active port</span>
+    <span><i class="dotm" style="background:var(--term)"></i>dormant / 75&#8486; F term</span>
+    <span><i class="dia"></i>SMA&#8596;F adapter</span>
+  </div>
+
+  <figure>
+    <svg viewBox="0 0 1060 600" role="img"
+      aria-label="RF wiring diagram: Shakespeare 5120 through a passive 2-way splitter to dx-R2 (FM) and the AIS V4; discone through FM band-stop, LaNA amplifier and 4-way splitter to the Airspy R2 with three dormant terminated ports.">
+      <defs>
+        <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse">
+          <circle cx="1.2" cy="1.2" r="1.1" class="gd"/>
+        </pattern>
+        <marker id="aA" markerWidth="9" markerHeight="9" refX="6.5" refY="3" orient="auto"><path class="mkA" d="M0,0 L6.5,3 L0,6 Z"/></marker>
+        <marker id="aB" markerWidth="9" markerHeight="9" refX="6.5" refY="3" orient="auto"><path class="mkB" d="M0,0 L6.5,3 L0,6 Z"/></marker>
+        <marker id="aP" markerWidth="9" markerHeight="9" refX="6.5" refY="3" orient="auto"><path class="mkP" d="M0,0 L6.5,3 L0,6 Z"/></marker>
+      </defs>
+      <style>
+        .gd{fill:var(--grid);}
+        .box{fill:var(--panel);stroke:var(--grid);stroke-width:1.5;}
+        .bar.a{fill:var(--chainA);} .bar.b{fill:var(--chainB);} .bar.pw{fill:var(--power);}
+        .t{fill:var(--ink);font:600 13px var(--mono);}
+        .s{fill:var(--muted);font:11px var(--mono);}
+        .w{fill:none;stroke-width:2;}
+        .wa{stroke:var(--chainA);} .wb{stroke:var(--chainB);}
+        .wp{fill:none;stroke:var(--power);stroke-width:1.8;stroke-dasharray:5 4;}
+        .mkA{fill:var(--chainA);} .mkB{fill:var(--chainB);} .mkP{fill:var(--power);}
+        .dl{font:600 11px var(--mono);} .dla{fill:var(--chainA);} .dlb{fill:var(--chainB);}
+        .nt{fill:var(--muted);font:10px var(--mono);}
+        .dot{fill:var(--wire);} .act{fill:var(--good);}
+        .term{fill:var(--panel);stroke:var(--term);stroke-width:1.5;stroke-dasharray:4 3;}
+        .tm{fill:var(--muted);font:11px var(--mono);}
+        .lbl{fill:var(--muted);font:600 10px var(--mono);letter-spacing:.12em;}
+        .adp{fill:var(--warn);stroke:var(--surface);stroke-width:1.5;}
+        .adpt{fill:var(--warn);font:600 9.5px var(--mono);}
+        .ftag{fill:var(--muted);font:600 10px var(--mono);letter-spacing:.08em;}
+      </style>
+
+      <rect x="0" y="0" width="1060" height="600" rx="10" fill="url(#grid)" opacity="0.6"/>
+
+      <!-- ===================== POWER STRIP ===================== -->
+      <text class="lbl" x="36" y="14">DC POWER · PoE-ONLY (FLEX SWITCH SPARE)</text>
+      <g>
+        <rect class="box" x="36" y="20" width="168" height="44" rx="7"/>
+        <rect class="bar pw" x="37" y="21" width="5" height="42" rx="2"/>
+        <text class="t" x="123" y="40" text-anchor="middle">PoE 48V</text>
+        <text class="s" x="123" y="55" text-anchor="middle">from Flex switch</text>
+      </g>
+      <g>
+        <rect class="box" x="232" y="20" width="236" height="44" rx="7"/>
+        <rect class="bar pw" x="233" y="21" width="5" height="42" rx="2"/>
+        <text class="t" x="352" y="40" text-anchor="middle">UCTRONICS PoE&#8594;5V</text>
+        <text class="s" x="352" y="55" text-anchor="middle">splits: eth0 + 5V &#181;USB</text>
+      </g>
+      <path class="wp" d="M204,42 H228" marker-end="url(#aP)"/>
+      <text class="nt" x="486" y="38">&#8594; attic Pi (radio.srvr):</text>
+      <text class="nt" x="486" y="52">eth0 + 5V, hosts all SDR USB</text>
+      <!-- LaNA power drop: gutter route, enters LaNA from the top -->
+      <path class="wp" d="M300,64 V88 H22 V342 H518 V426" marker-end="url(#aP)"/>
+      <text class="nt" x="30" y="210" transform="rotate(-90 30 210)">5V &#181;USB &#8594; LaNA</text>
+
+      <!-- ===================== CHAIN A : 5120 ===================== -->
+      <text class="lbl" x="36" y="150"><tspan class="dla">CHAIN A</tspan>  SHAKESPEARE 5120 · MARINE VHF (156&#8211;162) · PASSIVE · ALL 50&#8486; SMA</text>
+
+      <g>
+        <rect class="box" x="36" y="198" width="156" height="52" rx="8"/>
+        <rect class="bar a" x="37" y="199" width="5" height="50" rx="2"/>
+        <text class="t" x="118" y="222" text-anchor="middle">5120</text>
+        <text class="s" x="118" y="238" text-anchor="middle">FM duty + 162 aperture</text>
+      </g>
+      <g>
+        <rect class="box" x="232" y="198" width="168" height="52" rx="8"/>
+        <rect class="bar a" x="233" y="199" width="5" height="50" rx="2"/>
+        <text class="t" x="318" y="222" text-anchor="middle">ZFSC-2-1B+</text>
+        <text class="s" x="318" y="238" text-anchor="middle">2-way &#183; passive</text>
+      </g>
+      <!-- antenna to splitter -->
+      <path class="wa" d="M192,224 H228" marker-end="url(#aA)"/>
+      <!-- split junction -->
+      <path class="wa" d="M400,224 H420"/>
+      <circle class="dot" cx="420" cy="224" r="3.5"/>
+      <!-- leg A up: bandpass -> dx-R2 -->
+      <path class="wa" d="M420,224 V144 H444" marker-end="url(#aA)"/>
+      <text class="dl dla" x="430" y="180">&#8722;3.4 dB</text>
+      <g>
+        <rect class="box" x="448" y="118" width="150" height="52" rx="8"/>
+        <rect class="bar a" x="449" y="119" width="5" height="50" rx="2"/>
+        <text class="t" x="523" y="142" text-anchor="middle">FM bandpass</text>
+        <text class="s" x="523" y="158" text-anchor="middle">88&#8211;108 MHz</text>
+      </g>
+      <path class="wa" d="M598,144 H834" marker-end="url(#aA)"/>
+      <g>
+        <rect class="box" x="838" y="118" width="190" height="52" rx="8"/>
+        <rect class="bar a" x="839" y="119" width="5" height="50" rx="2"/>
+        <text class="t" x="936" y="142" text-anchor="middle">dx-R2  (SDRplay)</text>
+        <text class="s" x="936" y="158" text-anchor="middle">FM &#183; 100.7 KGMO</text>
+      </g>
+      <!-- leg B down: V4 / AIS, no bandpass -->
+      <path class="wa" d="M420,224 V304 H834" marker-end="url(#aA)"/>
+      <text class="dl dla" x="430" y="300">&#8722;3.4 dB</text>
+      <text class="nt" x="470" y="326">no band-stop &#8212; FM is the wanted signal on leg A</text>
+      <g>
+        <rect class="box" x="838" y="278" width="190" height="52" rx="8"/>
+        <rect class="bar a" x="839" y="279" width="5" height="50" rx="2"/>
+        <text class="t" x="936" y="302" text-anchor="middle">RTL-SDR V4</text>
+        <text class="s" x="936" y="318" text-anchor="middle">AIS001 &#183; 162 MHz</text>
+      </g>
+
+      <!-- ===================== CHAIN B : DISCONE ===================== -->
+      <text class="lbl" x="36" y="392"><tspan class="dlb">CHAIN B</tspan>  DISCONE · WIDEBAND · ACTIVE MULTICOUPLER</text>
+
+      <g>
+        <rect class="box" x="36" y="430" width="156" height="52" rx="8"/>
+        <rect class="bar b" x="37" y="431" width="5" height="50" rx="2"/>
+        <text class="t" x="118" y="454" text-anchor="middle">Discone</text>
+        <text class="s" x="118" y="470" text-anchor="middle">wideband</text>
+      </g>
+      <g>
+        <rect class="box" x="232" y="430" width="156" height="52" rx="8"/>
+        <rect class="bar b" x="233" y="431" width="5" height="50" rx="2"/>
+        <text class="t" x="310" y="454" text-anchor="middle">FM BAND-STOP</text>
+        <text class="s" x="310" y="470" text-anchor="middle">MUST be 1st</text>
+      </g>
+      <g>
+        <rect class="box" x="448" y="430" width="140" height="52" rx="8"/>
+        <rect class="bar b" x="449" y="431" width="5" height="50" rx="2"/>
+        <text class="t" x="518" y="454" text-anchor="middle">LaNA</text>
+        <text class="s" x="518" y="470" text-anchor="middle">powered</text>
+      </g>
+      <g>
+        <rect class="box" x="640" y="430" width="150" height="52" rx="8"/>
+        <rect class="bar b" x="641" y="431" width="5" height="50" rx="2"/>
+        <text class="t" x="715" y="454" text-anchor="middle">4-way F-split</text>
+        <text class="s" x="715" y="470" text-anchor="middle">5&#8211;1000 MHz</text>
+      </g>
+      <path class="wb" d="M192,456 H228" marker-end="url(#aB)"/>
+      <path class="wb" d="M388,456 H444" marker-end="url(#aB)"/>
+      <path class="wb" d="M588,456 H636" marker-end="url(#aB)"/>
+      <text class="dl dlb" x="500" y="422">+20 dB</text>
+      <text class="dl dlb" x="704" y="422">&#8722;7 dB</text>
+      <!-- 4way junction -->
+      <path class="wb" d="M790,456 H812"/>
+      <circle class="dot" cx="812" cy="456" r="3.5"/>
+      <!-- port 1 up: Airspy R2 (active) -->
+      <path class="wb" d="M812,456 V392 H834" marker-end="url(#aB)"/>
+      <g>
+        <rect class="box" x="838" y="366" width="190" height="52" rx="8"/>
+        <rect class="bar b" x="839" y="367" width="5" height="50" rx="2"/>
+        <circle class="act" cx="1012" cy="378" r="5"/>
+        <text class="t" x="932" y="390" text-anchor="middle">Airspy R2</text>
+        <text class="s" x="932" y="406" text-anchor="middle">P25 &#183; ATC &#183; ACARS &#183; VDL2</text>
+      </g>
+      <!-- ports 2-4 : terminated -->
+      <path class="wb" d="M812,456 V556"/>
+      <path class="wb" d="M812,486 H834" marker-end="url(#aB)"/>
+      <path class="wb" d="M812,520 H834" marker-end="url(#aB)"/>
+      <path class="wb" d="M812,556 H834" marker-end="url(#aB)"/>
+      <g>
+        <rect class="term" x="838" y="472" width="150" height="28" rx="6"/>
+        <text class="tm" x="913" y="490" text-anchor="middle">75&#8486; F term</text>
+        <rect class="term" x="838" y="506" width="150" height="28" rx="6"/>
+        <text class="tm" x="913" y="524" text-anchor="middle">75&#8486; F term</text>
+        <rect class="term" x="838" y="540" width="150" height="28" rx="6"/>
+        <text class="tm" x="913" y="558" text-anchor="middle">75&#8486; F term</text>
+      </g>
+      <text class="nt" x="640" y="528">ports 2&#8211;4 dormant</text>
+      <text class="nt" x="640" y="542">&#8594; ka9q capture (future)</text>
+
+      <!-- net gain caution -->
+      <text class="dl dlb" x="838" y="356">net &#8776; +12 dB / port &#8212; &#9888; back off R2 gain</text>
+
+      <!-- ===================== CONNECTOR TRANSITIONS (SMA vs F) ===================== -->
+      <!-- 5120 feed -> SMA -->
+      <rect class="adp" x="204" y="218" width="12" height="12" rx="2" transform="rotate(45 210 224)"/>
+      <text class="adpt" x="210" y="208" text-anchor="middle">&#8594;SMA</text>
+      <!-- discone feed -> SMA -->
+      <rect class="adp" x="204" y="450" width="12" height="12" rx="2" transform="rotate(45 210 456)"/>
+      <text class="adpt" x="210" y="440" text-anchor="middle">&#8594;SMA</text>
+      <!-- LaNA (SMA) <-> 4-way (F) -->
+      <rect class="adp" x="606" y="450" width="12" height="12" rx="2" transform="rotate(45 612 456)"/>
+      <text class="adpt" x="612" y="440" text-anchor="middle">SMA&#8596;F</text>
+      <!-- 4-way (F) <-> Airspy (SMA) -->
+      <rect class="adp" x="806" y="418" width="12" height="12" rx="2" transform="rotate(45 812 424)"/>
+      <text class="adpt" x="800" y="416" text-anchor="end">F&#8596;SMA</text>
+      <!-- F-splitter impedance zone -->
+      <text class="ftag" x="715" y="497" text-anchor="middle">F &#183; 75&#8486; (CATV)</text>
+    </svg>
+    <p class="cap">All three SDRs attach to the attic Pi (radio.srvr) USB &#8594; streamed to the rack over SoapyRemote / rtl_tcp.</p>
+  </figure>
+
+  <div class="cards">
+    <div class="card b">
+      <h2>Chain B gain budget (discone)</h2>
+      <table>
+        <tr><td>Discone → FM band-stop</td><td class="n neg">&#8722;1 dB</td></tr>
+        <tr><td>LaNA (powered)</td><td class="n pos">+20 dB</td></tr>
+        <tr><td>4-way F-splitter</td><td class="n neg">&#8722;7 dB</td></tr>
+        <tr class="tot"><td>Net at each port</td><td class="n pos">&#8776; +12 dB</td></tr>
+      </table>
+      <p style="margin:12px 0 0"><span class="chip">&#9888; back off R2 tuner gain</span></p>
+      <p style="font-family:var(--mono);font-size:11.5px;color:var(--muted);margin:8px 0 0">
+        Chain A is passive: &#8722;3.4 dB/leg, no amp. FM unchanged (strong KGMO); AIS gains the 5120's 162 MHz aperture.</p>
+    </div>
+
+    <div class="card p">
+      <h2>Install order &amp; cautions</h2>
+      <ul>
+        <li><strong>Band-stop before the LaNA</strong> — a wideband amp on raw FM makes intermod. Non-negotiable ordering.</li>
+        <li><strong>One PoE→5V splitter, two taps:</strong> eth0 + 5V to the Pi; a 5V &#181;USB drop to the LaNA. Nothing else needs power.</li>
+        <li><strong>After wiring, lower R2 gain</strong> (LNA/MIX/VGA) or the +12 dB rails the ADC.</li>
+        <li><strong>Verify <code>/fm.mp3</code> still clean</strong> once the 5120 split is in.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>Arrival cutover checklist</h2>
+      <ol>
+        <li>Physical install per diagram.</li>
+        <li>Flip registry: <code>rtl-v4-ais-attic</code> present:true / <code>rtl-v4-ais</code> present:false.</li>
+        <li><code>apply pi_acquisition &amp; indoor_acquisition</code>.</li>
+        <li>On .83: set <code>ais.env AIS_SOURCE_HOST=radio.srvr</code>, restart <code>ais.service</code>.</li>
+        <li>Verify: <code>rtltcp@</code> active on Pi · AIS-catcher ~10% CPU (0% = stalled) · vessels on ais.rg2.io.</li>
+      </ol>
+    </div>
+
+    <div class="card a">
+      <h2>Connectors &amp; adapters</h2>
+      <table>
+        <tr><td>ZFSC-2-1B+, LaNA, filters, all SDRs</td><td class="n">SMA · 50&#8486;</td></tr>
+        <tr><td>4-way CATV splitter + its ports</td><td class="n">F · 75&#8486;</td></tr>
+        <tr class="tot"><td>SMA&#8596;F adapters needed</td><td class="n">&#215;2</td></tr>
+      </table>
+      <ul style="margin-top:12px">
+        <li>LaNA out (SMA) &#8594; 4-way in (F), and 4-way port&nbsp;1 (F) &#8594; Airspy R2 (SMA).</li>
+        <li>Antenna feeds adapt to SMA at the first device — verify natives (discone is often <code>SO-239</code>/<code>N</code>; 5120 is an integral cable).</li>
+        <li>Cap unused 4-way ports with <strong>75&#8486; F terminators</strong>.</li>
+        <li>50/75&#8486; mismatch across the CATV split &#8776; <strong>0.3 dB</strong> — negligible at VHF.</li>
+      </ul>
+    </div>
+  </div>
+
+  <p class="foot">Waiting on: ZFSC-2-1B+ · LaNA · UCTRONICS PoE→5V · 4-way F-split · SMA↔F adapters — ordered 2026-07-05</p>
+</div>
+
+</body>
+</html>
