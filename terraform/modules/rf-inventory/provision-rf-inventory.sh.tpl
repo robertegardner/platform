@@ -30,15 +30,27 @@ chmod 0755 /opt/rf-inventory/rf_inventory.py
 # Full functionality (commit/push) needs a GitHub deploy key with write access
 # placed at $KEY by the user (keep-if-absent, NEVER in the repo). Without it we
 # still serve + save-to-disk against a fallback copy of the registry files.
+# NB: init+fetch (not `git clone`) so it works even though REPO_DIR is already
+# populated by the fallback seed below from an earlier key-less provision.
+git config --global --add safe.directory "$${REPO_DIR}" 2>/dev/null || true
 if [ ! -d "$${REPO_DIR}/.git" ] && [ -f "$${KEY}" ] && [ -n "${repo_url}" ]; then
-  echo "    cloning ${repo_url} (deploy key present)"
-  GIT_SSH_COMMAND="ssh -i $${KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
-    git clone "${repo_url}" "$${REPO_DIR}" >/dev/null 2>&1 \
-    && echo "    cloned" || echo "    WARN: clone failed (check the deploy key)"
-fi
-if [ -d "$${REPO_DIR}/.git" ]; then
-  git config --global --add safe.directory "$${REPO_DIR}" 2>/dev/null || true
-  git -C "$${REPO_DIR}" checkout -B "${git_branch}" >/dev/null 2>&1 || true
+  echo "    wiring git remote ${repo_url} (deploy key present)"
+  export GIT_SSH_COMMAND="ssh -i $${KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+  install -d -m 0755 "$${REPO_DIR}"
+  git -C "$${REPO_DIR}" init -q
+  git -C "$${REPO_DIR}" remote add origin "${repo_url}" 2>/dev/null \
+    || git -C "$${REPO_DIR}" remote set-url origin "${repo_url}"
+  if git -C "$${REPO_DIR}" fetch -q --depth 1 origin 2>/dev/null; then
+    # Base the write-back branch on the existing remote branch if present, else
+    # main. Untracked fallback-seed files (rf_inventory.json) are preserved.
+    git -C "$${REPO_DIR}" checkout -q -B "${git_branch}" "origin/${git_branch}" 2>/dev/null \
+      || git -C "$${REPO_DIR}" checkout -q -B "${git_branch}" origin/main 2>/dev/null \
+      || git -C "$${REPO_DIR}" checkout -q -B "${git_branch}" 2>/dev/null || true
+    echo "    git remote ready (branch ${git_branch})"
+  else
+    echo "    WARN: git fetch failed (check the deploy key's repo access)"
+  fi
+  unset GIT_SSH_COMMAND
 fi
 
 # Ensure the data files exist even before a clone (fallback seed, keep-if-absent

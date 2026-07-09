@@ -498,9 +498,11 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   menu = noaa/p25/atc/**acars**/**vdl2** (AIS left the rotation for its
   dedicated dongle 2026-07-04). NPM host 64 / cert 79.)
 - `rf.rg2.io` → **192.168.6.92:8080** (the **rf-inventory** LXC — vmid 910,
-  `modules/rf-inventory`. Built 2026-07-09 on branch `feat/rf-inventory`; **not
-  yet deployed** — pending `terraform apply`, a GitHub write **deploy key** at
-  `/etc/rf-inventory/deploy_key`, and an NPM host+cert). A living RF-chain
+  `modules/rf-inventory`. **LIVE 2026-07-09** (branch `feat/rf-inventory`, PR #18):
+  NPM host **68** / LE cert **86** (built fresh via API, not cloned; SSL forced),
+  GitHub write **deploy key id 156762594** generated ON the LXC at
+  `/etc/rf-inventory/deploy_key` — `/api/commit` push to branch `rf-inventory`
+  verified. A living RF-chain
   registry: a stdlib-Python `http.server` (`rf_inventory.py`) with a **Node-RED-
   style editor at `/`** (drag components, wire port-to-port, edit properties) and
   an **offline phone schematic at `/view`** (auto-rendered SVG, exported to

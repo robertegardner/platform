@@ -4,7 +4,23 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
-## 2026-07-09 (PM) — rf-inventory: living RF-chain registry (rf.rg2.io) — BUILT, deploy pending
+## 2026-07-09 (PM) — rf-inventory: living RF-chain registry (rf.rg2.io) — LIVE
+
+**DEPLOYED 2026-07-09.** `terraform apply -target=module.rf_inventory` created LXC
+910 / .92 (2 add, 0 destroy). Write-back deploy key generated ON the LXC
+(`ssh-keygen` → `/etc/rf-inventory/deploy_key`, chmod 600, private half never
+leaves the box), public half added to GitHub as a WRITE deploy key (id
+156762594). Provisioner switched from `git clone` to **init+fetch** (REPO_DIR was
+already populated by the fallback seed, so clone refused it) — re-provisioned,
+`/api/commit` → "committed + pushed to rf-inventory" VERIFIED (branch now on
+origin, rev 1). NPM host **68** + LE cert **86** built FRESH via the API (empty-
+meta POST like the other rg2.io HTTP-01 certs; settings mirrored from acars host;
+ssl_forced + certificate_id PUT after issuance) — https://rf.rg2.io /, /view,
+/healthz all 200 with a valid LE cert. NOTE: the write-back `rf-inventory` branch
+is based on origin/main (which lacks the module until PR #18 merges) — reconcile
+after merge. Original build notes + design below.
+
+
 
 New `modules/rf-inventory` LXC (vmid_base+10 / **192.168.6.92**), branch
 `feat/rf-inventory`. A stdlib-Python `http.server` documenting the physical RF
