@@ -176,6 +176,19 @@
   #props hr { border:none; border-top:1px solid var(--line); margin:2px 0; width:100%; }
   #props .delrow { margin-top:auto; padding-top:8px; }
 
+  /* ports editor */
+  .portgrp { display:flex; flex-direction:column; gap:4px; margin:4px 0 8px; }
+  .portside { font-size:10px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+  .portrow { display:flex; align-items:center; gap:6px; }
+  .portrow input.portname { flex:1; background:var(--panel); border:1px solid var(--line);
+    border-radius:6px; padding:4px 7px; color:var(--ink); font-family:var(--mono); font-size:11.5px; }
+  .portchip { flex:1; font-family:var(--mono); font-size:11px; color:var(--muted);
+    background:var(--bg); border:1px dashed var(--line); border-radius:6px; padding:4px 7px; }
+  .btn.portmove { padding:2px 7px; line-height:1.2; border-color:var(--line); color:var(--muted); }
+  .btn.portdel { padding:2px 9px; line-height:1.2; border-color:var(--line); }
+  .btn.portdel.wired { border-color:var(--danger); color:var(--danger); }
+  .btn.portadd { align-self:flex-start; padding:2px 9px; font-size:11px; color:var(--muted); }
+
   /* popover */
   .pop {
     position:absolute; z-index:50; background:var(--panel); border:1px solid var(--line);
@@ -403,15 +416,46 @@ function defaultPorts(node){
     default:        return { in:["in"], out:["out"] };
   }
 }
-// full ports = defaults + any referenced by existing edges
+// full ports = kind defaults + persisted custom ports (node.ports) + any still
+// referenced by existing edges. Persisting on the node is what lets a port
+// survive after its wire is deleted (and be renamed/removed explicitly).
 function nodePorts(node){
   const d = defaultPorts(node);
   const ins = d.in.slice(), outs = d.out.slice();
+  const np = node.ports || {};
+  (np.in  || []).forEach(p=>{ if (p && !ins.includes(p))  ins.push(p);  });
+  (np.out || []).forEach(p=>{ if (p && !outs.includes(p)) outs.push(p); });
   for (const e of inv.edges){
     if (e.to_node === node.id && e.to_port && !ins.includes(e.to_port)) ins.push(e.to_port);
     if (e.from_node === node.id && e.from_port && !outs.includes(e.from_port)) outs.push(e.from_port);
   }
   return { in:ins, out:outs };
+}
+function isDefaultPort(node, port, side){
+  return defaultPorts(node)[side].includes(port);
+}
+// persist a port onto the node so it exists independently of any wire. Snapshot
+// the CURRENT effective order (minus kind-defaults) so persisting never reorders
+// the other ports — new ports land at the end.
+function ensurePort(nodeId, port, side){
+  const n = nodeById(nodeId);
+  if (!n || !port || isDefaultPort(n, port, side)) return;
+  const d = defaultPorts(n);
+  const eff = nodePorts(n)[side].filter(p => !d[side].includes(p));
+  if (!eff.includes(port)) eff.push(port);
+  n.ports = n.ports || {};
+  n.ports[side] = eff;
+}
+// reorder a custom port within the node (kind-default ports stay pinned on top)
+function movePort(node, side, name, dir){
+  node.ports = node.ports || {};
+  if (!node.ports[side])
+    node.ports[side] = nodePorts(node)[side].filter(p => !defaultPorts(node)[side].includes(p));
+  const list = node.ports[side];
+  const i = list.indexOf(name), j = i + dir;
+  if (i < 0 || j < 0 || j >= list.length) return;
+  [list[i], list[j]] = [list[j], list[i]];
+  markDirty(); render();
 }
 function nodeHeight(node){
   const p = nodePorts(node);
@@ -681,6 +725,9 @@ function renderNodeProps(node){
   }
 
   propsBody.appendChild(document.createElement("hr"));
+  renderPortsEditor(node);
+
+  propsBody.appendChild(document.createElement("hr"));
   // node-level fields
   propsBody.appendChild(fldCheck("Staged (not-yet-built)", node.staged, (c)=>{
     if (c) node.staged=true; else delete node.staged; markDirty(); render();
@@ -693,6 +740,50 @@ function renderNodeProps(node){
   b.style.borderColor="var(--danger)"; b.style.color="var(--danger)";
   b.addEventListener("click", ()=>deleteNode(node.id));
   del.appendChild(b); propsBody.appendChild(del);
+}
+
+// Ports editor for the selected node: default ports are locked; custom/wired
+// ports can be renamed (updates their wires) or removed (deletes their wires).
+function renderPortsEditor(node){
+  const wrap = el("div","fld");
+  wrap.appendChild(el("label",null,"Ports (inputs / outputs)"));
+  ["in","out"].forEach(side=>{
+    const d = defaultPorts(node);
+    const eff = nodePorts(node)[side];
+    if (!eff.length && !d[side].length) return;
+    const grp = el("div","portgrp");
+    grp.appendChild(el("div","portside", side==="in"?"Inputs":"Outputs"));
+    eff.forEach(p=>{
+      const row = el("div","portrow");
+      if (d[side].includes(p)){
+        row.appendChild(el("span","portchip", p+" · default"));
+      } else {
+        const inp = document.createElement("input");
+        inp.type="text"; inp.value=p; inp.className="portname"; inp.spellcheck=false;
+        inp.addEventListener("change", ()=>renamePort(node, side, p, inp.value));
+        row.appendChild(inp);
+        const up = el("button","btn portmove","↑"); up.title="move up";
+        up.addEventListener("click", ()=>movePort(node, side, p, -1));
+        const dn = el("button","btn portmove","↓"); dn.title="move down";
+        dn.addEventListener("click", ()=>movePort(node, side, p, 1));
+        row.appendChild(up); row.appendChild(dn);
+        const wired = inv.edges.some(e=>
+          (side==="in"  && e.to_node===node.id   && e.to_port===p) ||
+          (side==="out" && e.from_node===node.id && e.from_port===p));
+        const x = el("button","btn portdel","×");
+        x.title = wired ? "delete this port AND its wire" : "delete this port";
+        if (wired) x.classList.add("wired");
+        x.addEventListener("click", ()=>removePort(node, side, p));
+        row.appendChild(x);
+      }
+      grp.appendChild(row);
+    });
+    const add = el("button","btn portadd","+ add "+(side==="in"?"input":"output"));
+    add.addEventListener("click", ()=>addPort(node, side));
+    grp.appendChild(add);
+    wrap.appendChild(grp);
+  });
+  propsBody.appendChild(wrap);
 }
 
 function refreshNodeText(node){
@@ -859,6 +950,8 @@ function createEdge(fromNode, fromPort, toNode, toPort){
   const id = uniqueId("e-");
   const edge = { id, from_node:fromNode, from_port:fromPort, to_node:toNode, to_port:toPort };
   inv.edges.push(edge);
+  ensurePort(fromNode, fromPort, "out");   // persist so the ports outlive the wire
+  ensurePort(toNode, toPort, "in");
   markDirty(); sel = { type:"edge", id }; render();
 }
 
@@ -868,8 +961,43 @@ function deleteNode(id){
   sel = null; markDirty(); render();
 }
 function deleteEdge(id){
-  inv.edges = inv.edges.filter(e=>e.id!==id);
+  // keep the ports the wire used (persist them) so deleting a connection never
+  // makes an input/output vanish — rewiring stays possible. Remove ports
+  // explicitly via the node's Ports editor.
+  const e = edgeById(id);
+  if (e){ ensurePort(e.from_node, e.from_port, "out"); ensurePort(e.to_node, e.to_port, "in"); }
+  inv.edges = inv.edges.filter(x=>x.id!==id);
   sel = null; markDirty(); render();
+}
+// ---- explicit port editing (node.ports) ----
+function renamePort(node, side, oldName, newName){
+  newName = (newName||"").trim();
+  if (!newName || newName===oldName){ render(); return; }
+  if (nodePorts(node)[side].includes(newName)){ toast('Port "'+newName+'" already exists'); render(); return; }
+  node.ports = node.ports || {};
+  const list = node.ports[side] = node.ports[side] || [];
+  const i = list.indexOf(oldName);
+  if (i>=0) list[i]=newName; else list.push(newName);   // materialize an edge-only port
+  for (const e of inv.edges){
+    if (side==="in"  && e.to_node===node.id   && e.to_port===oldName)   e.to_port=newName;
+    if (side==="out" && e.from_node===node.id && e.from_port===oldName) e.from_port=newName;
+  }
+  markDirty(); render();
+}
+function removePort(node, side, name){
+  node.ports = node.ports || {};
+  if (node.ports[side]) node.ports[side] = node.ports[side].filter(p=>p!==name);
+  inv.edges = inv.edges.filter(e=>!(
+    (side==="in"  && e.to_node===node.id   && e.to_port===name) ||
+    (side==="out" && e.from_node===node.id && e.from_port===name)));
+  markDirty(); render();
+}
+function addPort(node, side){
+  const eff = nodePorts(node)[side];
+  let i=1, name; do { name=(side==="in"?"in":"out")+(eff.length+i); i++; } while(eff.includes(name));
+  node.ports = node.ports || {};
+  (node.ports[side] = node.ports[side] || []).push(name);
+  markDirty(); render();
 }
 
 // create node from palette drop
