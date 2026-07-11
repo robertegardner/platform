@@ -9,7 +9,41 @@ lives in the sibling repos `radio` (v2) and `scanner` (v2); this repo owns the
 device registry, the source/mount contracts, and the Terraform that stands the
 whole thing up.
 
-## Current state (2026-07-11: NOAA reorg + discone LaNA/gain; full V2 platform LIVE)
+## Current state (2026-07-11: Meteor→attic radio.srvr + AIS watchdog; NOAA reorg; full V2 platform LIVE)
+
+- **2026-07-11 PM session (all merged to `main`):**
+  - **METEOR moved to the attic `radio.srvr`** (PR #25). The user relocated the
+    SmarTee (74111838) + Meteor antenna + Sawbird LNA en bloc from goes.srvr. Registry
+    `nooelec-wx`: host→radio.srvr, rtl_tcp **port 1235** (1234 = AIS on this host);
+    `var.wxsat_host` default→192.168.6.18. `module.pi_wxsat` re-applied (wxsat-rtltcp
+    :1235 + Pi-local scheduler + http :8078); rack `.84` `wxsat.env` repointed to
+    radio.srvr (keep-if-absent, edited live) + `id_wxsat` key authorised on
+    rgardner@radio.srvr. **Gain now `WXSAT_GAIN_TENTHS=15` (1.5 dB)** — attic-specific:
+    AGC rails here; it's the Sawbird's own ~42 dB gain, NOT a loud environment.
+  - **All 4 radio.srvr SDRs served:** Airspy One (FM, dx-r2:55001), Airspy HF+ (AM,
+    hf-plus:55002), RTL v4 (AIS001, rtltcp@rtl-v4-ais-attic:1234), SmarTee (Meteor,
+    wxsat-rtltcp:1235). The Meteor SmarTee + a 2nd powered USB hub only enumerated
+    after the user reseated the hub.
+  - **AIS stall watchdog** (PR #26, `scanner-compute/ais_watch.sh` + `ais-watch.timer`
+    on .83): auto-recovers the stale-rtl_tcp-handle stall (a USB re-enumeration leaves
+    `rtltcp@` serving a dead handle → AIS-catcher loops `error 110`, dark ~5h on
+    2026-07-11). Detects the journal error-storm, bounces the source via a **scoped
+    forced-command key** (`id_ais_bounce` → `systemctl restart rtltcp@rtl-v4-ais-attic`,
+    MANUAL authorized_keys entry like r2-bounce), restarts ais.service. 300s cooldown;
+    verified (~8s recovery). See memory [[indoor-sdr-datalink-stack]].
+  - **Meteor antenna DIAGNOSIS (open):** first attic pass (31° M2-4) = **0 dB SNR /
+    NOSYNC / 0 CADU**, but the chain is PROVEN HEALTHY — `rtl_power` sweep shows the
+    Sawbird POWERED (sharp **+42 dB** 137 passband), gain correct (0% clip), env clean.
+    So it's a **sky-view/geometry** problem (attic blocks low passes; roof foil-free +
+    ~RF-transparent), NOT gain/RFI/software. **Decisive test: the 74° overhead pass
+    2026-07-12 02:43 UTC (21:43 CDT).** Memory [[wxsat-meteor-on-p24]].
+  - **OPEN for tomorrow (memory'd):** (1) **pin SatDump versions** across hosts —
+    per-host source builds drifted into incompatible CLIs [[satdump-version-drift]];
+    (2) **ORBCOMM 137MHz downtime scanner** — `orbcomm_stx_auto` is LIVE-ONLY (won't
+    decode files) so it needs a gated live SatDump run rack-side against radio.srvr:1235,
+    TLEs seeded from tle.ivanstanojevic.me (**celestrak is IP-banned here**, never works)
+    [[orbcomm-downtime-scanner]] [[tle-source-celestrak-banned]]. NOAA APT is dead (POES
+    decommissioned mid-2025).
 
 - **2026-07-11 attic RF reorg (live on hosts; provisioner reconcile still owed):**
   - **NOAA RETIRED from the discone/Airspy-R2.** Discone modes are now
