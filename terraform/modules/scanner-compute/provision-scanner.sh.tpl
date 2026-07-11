@@ -494,7 +494,59 @@ E
 systemctl daemon-reload
 systemctl enable ais.service >/dev/null 2>&1
 systemctl restart ais.service || true
-echo "    ais.service enabled+restarted (24/7, source tcp://192.168.6.90:1234)"
+echo "    ais.service enabled+restarted (24/7, source tcp://radio.srvr:1234)"
+
+# --- AIS stall watchdog ------------------------------------------------------
+# The attic rtl_tcp source (rtltcp@rtl-v4-ais-attic on radio.srvr) keeps a STALE
+# USB handle when its dongle re-enumerates (hub reseat/glitch/re-apply): still
+# "active", but 0 samples -> AIS-catcher loops "receive error 110 / Reconnecting"
+# and never self-recovers (2026-07-11: AIS dark ~5h). ais-watch detects that
+# error storm (a quiet-but-healthy decoder logs nothing) and runs the documented
+# recovery: bounce the Pi source via a scoped forced-command key, then restart
+# ais.service. NEEDS a one-time key authorised on rgardner@radio.srvr (printed
+# below on first run) locked to `systemctl restart rtltcp@rtl-v4-ais-attic`.
+if [ ! -f /root/.ssh/id_ais_bounce ]; then
+  install -d -m 0700 /root/.ssh
+  ssh-keygen -t ed25519 -N "" -C "ais-bounce@scanner-compute" -f /root/.ssh/id_ais_bounce >/dev/null
+  echo "    ONE-TIME: on rgardner@radio.srvr add to ~/.ssh/authorized_keys (forced command):"
+  echo "      command=\"sudo /usr/bin/systemctl restart rtltcp@rtl-v4-ais-attic\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $(cat /root/.ssh/id_ais_bounce.pub)"
+fi
+
+if [ -f /opt/scanner-compute/ais-watch.sh ]; then
+  echo "    ais-watch.sh exists - keeping it"
+else
+  cat > /opt/scanner-compute/ais-watch.sh <<'AISWATCHEOF'
+${ais_watch_sh}
+AISWATCHEOF
+  chmod +x /opt/scanner-compute/ais-watch.sh
+fi
+
+cat > /etc/systemd/system/ais-watch.service <<'E'
+[Unit]
+Description=AIS stall watchdog — bounce the attic rtl_tcp source + restart AIS-catcher
+After=ais.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/scanner-compute/ais-watch.sh
+E
+
+cat > /etc/systemd/system/ais-watch.timer <<'E'
+[Unit]
+Description=Run the AIS stall watchdog every 2 min
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=120s
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
+E
+systemctl daemon-reload
+systemctl enable ais-watch.timer >/dev/null 2>&1
+systemctl restart ais-watch.timer || true
+echo "    ais-watch.timer: $(systemctl is-active ais-watch.timer)"
 
 echo "==> ACARS (acarsdec, discone/R2 direct SoapyRemote, coordinator mode 'acars')"
 # acarsdec (airframesio fork) decodes the 4 US ACARS channels in one 2.5 Msps

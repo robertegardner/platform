@@ -143,6 +143,7 @@ locals {
     monitor_stream_py       = file("${path.module}/monitor_stream.py")
     acarsdec_soapy_c        = file("${path.module}/acarsdec-soapy.c")
     vdl2_feed_py            = file("${path.module}/vdl2_feed.py")
+    ais_watch_sh            = file("${path.module}/ais_watch.sh")
   })
 }
 
