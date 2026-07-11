@@ -492,13 +492,17 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   cloned host serves the SOURCE's cert — issue a per-domain cert and PUT
   certificate_id after cloning.)
 - `ais.rg2.io` → **192.168.6.83:8100** (AIS-catcher web UI/map on scanner-compute
-  — STANDALONE 24/7 `ais.service` reading the dedicated indoor **RTL v4**
-  (serial `AIS001`, sdr-indoor LXC 908/.90, `rtltcp@rtl-v4-ais` :1234) at 1536k;
+  — STANDALONE 24/7 `ais.service` reading the **RTL v4** (serial `AIS001`) — MOVED
+  2026-07-11 to the **attic Pi `radio.srvr`**, served via `rtltcp@rtl-v4-ais-attic`
+  on `radio.srvr:1234` (registry `rtl-v4-ais-attic` present:true; ais.env
+  AIS_INPUT_MODE=rtltcp, AIS_SOURCE_HOST=radio.srvr) at 1536k;
   161.975/162.025, community-feeding aiscatcher.org with the user's key + station
   coords. Config `/etc/scanner-compute/ais.env` (keep-if-absent; QUOTE every
   value — it is bash-SOURCED). NPM host 65 / cert 80. Debug: AIS at 0% CPU with
-  the socket ESTAB = stalled — restart `rtltcp@rtl-v4-ais` on .90, then
-  `ais.service`; verify flow by decoder CPU (~10%/core @1536k), never by
+  the socket ESTAB = stalled — restart `rtltcp@rtl-v4-ais-attic` on radio.srvr,
+  then `ais.service` (AIS-catcher does NOT reconnect rtl_tcp after a source bounce
+  — a pi-acquisition re-apply restarts the rtltcp@, so restart ais.service after);
+  verify flow by decoder CPU (~10%/core @1536k) or fresh AIVDM, never by
   "connected". Added 2026-07-04 (LXC 908 = `modules/indoor-acquisition`, the ONE
   sanctioned privileged container — USB passthrough; also hosts the **dedicated NOAA
   receiver** `NWR001` on the 162.5 whip → NBFM 162.550 → canonical **`/wx.mp3`**

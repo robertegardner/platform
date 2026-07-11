@@ -4,6 +4,47 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-11 — rf-inventory USB/PoE; NOAA off discone; AIS→attic; HF+ AM
+
+Big attic-RF reorg day. All LIVE + merged to `main` (PRs #20–#23).
+
+- **rf-inventory USB/PoE extension (PR #20).** Added `usb-hub` + `poe` node kinds
+  (+ `usb_hubs`/`poe_sources` libraries), named host USB bus ports, edge `link`
+  typing (rf/usb/power), `compute_power` (PoE budget vs draw) + `compute_usb_load`
+  (dongles sharing a root bus) rollups, and an offline RF/USB/Power layer toggle on
+  `/view`. Seed rewired from real `lsusb -t` (goes/radio each on a 4-port PoE hub;
+  p24's two ADS-B on one Pi4 bus). 26 tests.
+- **Airspy R2 was physically UNPLUGGED** (attic work) → op25 `Unable to open AirSpy`,
+  all discone modes dark. Reseat fixed it (a ganged-hub `uhubctl` power-cycle can't
+  recover an *absent* device — confirmed).
+- **NOAA RETIRED from the discone.** Discone = P25/ATC/ACARS/VDL2, **rests on the
+  last-used mode, NO auto-returns** (scanner_api.py: dropped noaa from R2_UNITS/
+  r2_set_mode; `monitor_stop`→R2 idle not noaa; GUI NOAA = view-only /wx.mp3 player).
+  `wx-on-r2` disabled + inert (never-met Condition drop-in).
+- **NOAA = indoor whip on canonical `/wx.mp3`; HF+ = YouLoop/AM.** `wx-test-stream`
+  (whip NWR001) retargeted MOUNT=wx.mp3; HF+ `wx-stream` retired + inert. `wx_watch`
+  remapped `/wx.mp3`→wx-test-stream (old map was flapping it). wx-alert (SAME→HA)
+  unchanged.
+- **Discone LaNA (+~20dB) inline, no 4-way yet → every R2 mode overloaded.** Cut
+  gains: P25 bridge IQ_GAINS `3/9/9` (tsbks 0→5172), VDL2 `4/10/10`, ATC (scanner_api
+  hardcoded, was reverting each tune) `4/9/10`nfm/`4/10/11`am, ACARS `26`.
+- **Provisioner reconciled (PRs #21, #22)** so a re-apply is idempotent + fresh-box
+  reproduces: disabled wx-stream/wx-on-r2 (+ inert drop-ins), gain defaults, wx_watch
+  fix, and **folded the whip-NOAA wx-test chain into `radio-compute`**.
+- **AIS moved to the attic (PR #23).** AIS001 on radio.srvr; activated the pre-plumbed
+  `rtl-v4-ais-attic` seat: registry present:true → pi_acquisition renders the env +
+  enables `rtltcp@rtl-v4-ais-attic` (radio.srvr:1234); ais.env → rtltcp/radio.srvr.
+  Applied `-target=module.pi_acquisition` (FM/scanner untouched; only rtltcp@ bounced).
+  **Trap: AIS-catcher does NOT reconnect rtl_tcp after a source/rtltcp@ bounce —
+  restart ais.service.**
+- **HF+ AM 1550 "no stream" fixed** — `am_stream` connected but got 0 IQ ("noise-floor
+  scan got no samples"): the **AM scan had left `sdr-source@hf-plus` degraded** (the
+  "restart source fresh after a scan/test window" gotcha). Bounced the source +
+  `sdr-fm@active` → PLL locked, SNR 36.7 dB, `/fm.mp3` live. (AM plays on the shared
+  `/fm.mp3`, replacing FM.) `sdr-am-scan.service` shows `failed` — not yet looked at.
+- **CLAUDE.md + memories updated** throughout. Scanner repo commits: 2292672 (NOAA
+  retire), 913413c (ATC gains).
+
 ## 2026-07-09 (PM) — rf-inventory: living RF-chain registry (rf.rg2.io) — LIVE
 
 **DEPLOYED 2026-07-09.** `terraform apply -target=module.rf_inventory` created LXC
