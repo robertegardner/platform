@@ -246,7 +246,9 @@ else
 # rtl_tcp bridge runtime knobs (hand-tunable; SOAPY_ARGS comes from the active
 # source env via the unit's other EnvironmentFile). Airspy R2 gain elements are
 # LNA/MIX/VGA (0-15). CU8_SHIFT scales CS16->CU8 (x>>shift +128); 8 = no clip.
-IQ_GAINS=LNA:15,MIX:15,VGA:15
+# 2026-07-11: cut from 15/15/15 for the +~20dB LaNA now inline on the discone
+# (no 4-way splitter yet). Adding the 4-way (-7dB) later -> nudge back up.
+IQ_GAINS=LNA:3,MIX:9,VGA:9
 CU8_SHIFT=8
 RTLTCP_PORT=1234
 IQ_FREQ=769168750
@@ -353,7 +355,7 @@ Group=scanner
 Environment=SOAPY_ARGS=driver=remote,remote=tcp://radio.srvr:55003,remote:driver=airspy
 Environment=MON_FREQ=162550000
 Environment=MON_MODE=nfm
-Environment=MON_GAINS=LNA:14,MIX:13,VGA:14
+Environment=MON_GAINS=LNA:4,MIX:10,VGA:10
 Environment=MON_SQUELCH=0.0001
 EnvironmentFile=/etc/scanner-compute/icecast.env
 ExecStart=/opt/scanner-compute/wx-on-r2.sh
@@ -536,7 +538,7 @@ else
 # upstream to airframes.io — set ACARS_STATION_ID (airframes id) so the relay
 # attributes frames; leave ACARS_JSON_HOST empty to disable output entirely.
 ACARS_FREQS="130.025 130.450 131.125 131.550"
-ACARS_GAIN=45
+ACARS_GAIN=26
 ACARS_RATE_MULT=200
 ACARS_STATION_ID=
 ACARS_JSON_HOST=192.168.6.86
@@ -615,7 +617,7 @@ else
 # All four US channels fit one 2.1 Msps window around VDL2_CENTER.
 VDL2_CENTER=136812500
 VDL2_FREQS="136975000 136650000 136800000 136925000"
-VDL2_GAINS=LNA:14,MIX:13,VGA:13
+VDL2_GAINS=LNA:4,MIX:10,VGA:10
 VDL2_STATION_ID=
 VDL2_JSON_HOST=192.168.6.86
 VDL2_JSON_PORT=5555
@@ -883,12 +885,17 @@ WantedBy=timers.target
 EOF
 
 systemctl daemon-reload
-# Boot model (2026-06-18 flip): NOAA is the R2's 24/7 default (wx-on-r2 enabled);
-# P25/ATC are on-demand via r2-mode.sh, so the op25 chain + bridge + watchdog are
-# laid down but NOT boot-enabled — the coordinator starts op25-ems on demand (it
-# pulls rtltcp-bridge via Requires, and r2-mode.sh starts op25-watch.timer too).
-# Enablement only here; don't start/stop — the coordinator owns the running mode.
-systemctl enable wx-on-r2.service >/dev/null 2>&1 || true
+# Boot model (2026-07-11): NOAA is RETIRED from the discone (dedicated indoor-whip
+# receiver serves /wx.mp3). Discone modes are P25/ATC/ACARS/VDL2, all on-demand via
+# r2-mode.sh; the R2 rests on the last-used mode (no boot default, no auto-returns).
+# wx-on-r2 is DISABLED and kept inert (a never-met Condition) so nothing can re-grab
+# /wx.mp3. Revive discone NOAA: touch /etc/scanner-compute/discone-noaa-enabled.
+mkdir -p /etc/systemd/system/wx-on-r2.service.d
+cat > /etc/systemd/system/wx-on-r2.service.d/retired.conf <<'E'
+[Unit]
+ConditionPathExists=/etc/scanner-compute/discone-noaa-enabled
+E
+systemctl disable wx-on-r2.service >/dev/null 2>&1 || true
 systemctl disable op25-ems.service rtltcp-bridge.service op25-watch.timer >/dev/null 2>&1 || true
 
 echo "==> provisioning complete (units laid down, not started — cutover enables them)"

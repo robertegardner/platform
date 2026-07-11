@@ -44,5 +44,6 @@ check() {
   fi
 }
 
-check "/wx.mp3" "wx-stream"
-check "/wx-test.mp3" "wx-test-stream"
+# 2026-07-11: NOAA source is the indoor whip via wx-test-stream on the canonical
+# /wx.mp3 (HF+ wx-stream retired). One chain, one mount.
+check "/wx.mp3" "wx-test-stream"
