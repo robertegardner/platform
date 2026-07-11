@@ -621,10 +621,18 @@ RestartSec=5s
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-# The HF+ is its own device (no FM contention), so this one DOES start at
-# provision — unlike the dx-R2/FM units.
-systemctl enable wx-stream.service >/dev/null 2>&1 || true
-systemctl restart wx-stream.service || true
+# 2026-07-11: HF+ NOAA RETIRED — HF+ is now the YouLoop/AM receiver. NOAA moved to
+# the indoor whip (NWR001 on sdr-indoor), which publishes the canonical /wx.mp3 via
+# the wx-test-stream chain (manually managed on .84 — TODO: fold into this module).
+# wx-stream is DISABLED and kept inert (never-met Condition) so it can't re-grab
+# /wx.mp3. Revive HF+ NOAA: touch /etc/radio-compute/hfplus-noaa-enabled.
+mkdir -p /etc/systemd/system/wx-stream.service.d
+cat > /etc/systemd/system/wx-stream.service.d/retired.conf <<'EOF'
+[Unit]
+ConditionPathExists=/etc/radio-compute/hfplus-noaa-enabled
+EOF
+systemctl disable wx-stream.service >/dev/null 2>&1 || true
+systemctl stop wx-stream.service >/dev/null 2>&1 || true
 
 echo "==> wx-watch (NWR mount-presence watchdog)"
 # noaa_stream can stall with the unit active — including a spin INSIDE the
