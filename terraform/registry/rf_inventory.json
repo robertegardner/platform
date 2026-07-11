@@ -1,6 +1,6 @@
 {
   "_comment": "PHYSICAL RF-layer registry \u2014 antennas, LNAs, filters, splitters, hosts, and the wires between them. Complements terraform/registry/devices.json (the Terraform provisioning contract, which is a flat per-device list and cannot express shared antennas/splitters). SDR nodes reference a device KEY in devices.json; the rf-inventory app flags drift between the two. Edited live at rf.rg2.io (Node-RED-style editor); the phone view is exported to docs/rf-inventory.html. Do NOT hand-merge into devices.json.",
-  "version": 7,
+  "version": 8,
   "updated": "2026-07-11",
   "hosts": [
     {
@@ -377,43 +377,43 @@
       "id": "n-ant-vdipole",
       "kind": "antenna",
       "ref_id": "ant-vdipole",
-      "x": 1357,
-      "y": 1054
+      "x": 952,
+      "y": 911
     },
     {
       "id": "n-lna-noaa",
       "kind": "lna",
       "ref_id": "lna-sawbird-noaa",
-      "x": 1565,
-      "y": 1119
+      "x": 1173,
+      "y": 768
     },
     {
       "id": "n-sdr-meteor",
       "kind": "sdr",
       "ref_id": "nooelec-wx",
-      "x": 1790,
-      "y": 1048
+      "x": 1548,
+      "y": 588
     },
     {
       "id": "n-ant-goesdish",
       "kind": "antenna",
       "ref_id": "ant-goesdish",
-      "x": 1479,
-      "y": 813
+      "x": 1308,
+      "y": 976
     },
     {
       "id": "n-lna-goes",
       "kind": "lna",
       "ref_id": "lna-sawbird-goes",
-      "x": 1332,
-      "y": 947
+      "x": 1559,
+      "y": 981
     },
     {
       "id": "n-sdr-goes",
       "kind": "sdr",
       "ref_id": "goes",
-      "x": 1556,
-      "y": 962
+      "x": 1778,
+      "y": 986
     },
     {
       "id": "n-ant-aiswhip",
@@ -526,8 +526,8 @@
       "id": "n-hub-goes",
       "kind": "usb-hub",
       "ref_id": "hub-goes",
-      "x": 1796,
-      "y": 881
+      "x": 1757,
+      "y": 446
     },
     {
       "id": "n-poe-radio-sw",
@@ -540,8 +540,8 @@
       "id": "n-poe-goes-sw",
       "kind": "poe",
       "ref_id": "poe-goes-sw",
-      "x": 2035,
-      "y": 801
+      "x": 1794,
+      "y": 898
     },
     {
       "id": "n-st-poe-sw",
@@ -702,15 +702,6 @@
       "notes": "AM loop \u2192 dx-R2 port B"
     },
     {
-      "id": "e6",
-      "from_node": "n-sdr-dxr2",
-      "from_port": "usb",
-      "to_node": "n-host-radio",
-      "to_port": "bus3",
-      "link": "usb",
-      "notes": "SoapyRemote :55001 \u2014 SDRplay dx-R2 alone on Pi bus3 (isolated from the hub)"
-    },
-    {
       "id": "e7",
       "from_node": "n-ant-youloop",
       "from_port": "out",
@@ -770,15 +761,6 @@
       "connector": "SMA"
     },
     {
-      "id": "e14",
-      "from_node": "n-sdr-meteor",
-      "from_port": "usb",
-      "to_node": "n-host-goes",
-      "to_port": "bus3",
-      "link": "usb",
-      "notes": "rtl_tcp :1234 (Meteor decode on-Pi) \u2014 Meteor XTR alone on bus3, RFI-isolated from AIS/GOES"
-    },
-    {
       "id": "e15",
       "from_node": "n-ant-goesdish",
       "from_port": "out",
@@ -795,15 +777,6 @@
       "connector": "SMA"
     },
     {
-      "id": "e17",
-      "from_node": "n-sdr-goes",
-      "from_port": "usb",
-      "to_node": "n-hub-goes",
-      "to_port": "p1",
-      "link": "usb",
-      "notes": "SatDump live goes_hrit on-Pi \u2014 GOES XTR (47360874) on hub port 1"
-    },
-    {
       "id": "e18",
       "from_node": "n-ant-aiswhip",
       "from_port": "out",
@@ -818,15 +791,6 @@
       "to_node": "n-sdr-aisgoes",
       "to_port": "in",
       "connector": "SMA"
-    },
-    {
-      "id": "e-usb-hubgoes",
-      "from_node": "n-hub-goes",
-      "from_port": "uplink",
-      "to_node": "n-host-goes",
-      "to_port": "bus1",
-      "link": "usb",
-      "notes": "Genesys hub uplink \u2192 Pi bus1 (shared by GOES + AIS \u2014 the RFI-isolation grouping)"
     },
     {
       "id": "e21",
@@ -989,15 +953,6 @@
       "notes": "PoE HAT \u2192 goes.srvr Pi 5"
     },
     {
-      "id": "pe2",
-      "from_node": "n-poe-goes-sw",
-      "from_port": "out",
-      "to_node": "n-hub-goes",
-      "to_port": "power",
-      "link": "power",
-      "notes": "hub ethernet = PoE power feed (NEVER unplug \u2014 kills GOES + AIS)"
-    },
-    {
       "id": "pe3",
       "from_node": "n-poe-radio-sw",
       "from_port": "out",
@@ -1088,6 +1043,34 @@
       "from_port": "out",
       "to_node": "n-host-p24",
       "to_port": "power"
+    },
+    {
+      "id": "e-13",
+      "from_node": "n-sdr-dxr2",
+      "from_port": "usb",
+      "to_node": "n-hub-radio",
+      "to_port": "p4"
+    },
+    {
+      "id": "e-14",
+      "from_node": "n-sdr-meteor",
+      "from_port": "usb",
+      "to_node": "n-hub-goes",
+      "to_port": "p1"
+    },
+    {
+      "id": "e-15",
+      "from_node": "n-hub-goes",
+      "from_port": "uplink",
+      "to_node": "n-host-radio",
+      "to_port": "bus3"
+    },
+    {
+      "id": "e-16",
+      "from_node": "n-sdr-goes",
+      "from_port": "usb",
+      "to_node": "n-host-goes",
+      "to_port": "bus1"
     }
   ]
 }
