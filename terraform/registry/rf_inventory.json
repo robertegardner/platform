@@ -1,7 +1,7 @@
 {
   "_comment": "PHYSICAL RF-layer registry \u2014 antennas, LNAs, filters, splitters, hosts, and the wires between them. Complements terraform/registry/devices.json (the Terraform provisioning contract, which is a flat per-device list and cannot express shared antennas/splitters). SDR nodes reference a device KEY in devices.json; the rf-inventory app flags drift between the two. Edited live at rf.rg2.io (Node-RED-style editor); the phone view is exported to docs/rf-inventory.html. Do NOT hand-merge into devices.json.",
-  "version": 3,
-  "updated": "2026-07-09",
+  "version": 5,
+  "updated": "2026-07-11",
   "hosts": [
     {
       "id": "host-radio",
@@ -10,6 +10,7 @@
       "ip": "192.168.6.18",
       "model": "Raspberry Pi 5 (attic)",
       "role": "FM/AM/scanner/NWR acquisition",
+      "draw_w": 9,
       "usb_budget": "externally-powered SDR hub; thermally throttling (0xe0006, 84.5\u00b0C)",
       "notes": "Bare-metal acquisition node (pi-acquisition). Serves dx-R2/HF+/Airspy-R2 over SoapyRemote. wlan0 OFF."
     },
@@ -20,6 +21,7 @@
       "ip": "192.168.6.134",
       "model": "Raspberry Pi 5 (PoE, outdoor)",
       "role": "GOES + Meteor + AIS",
+      "draw_w": 9,
       "usb_budget": "throttled=0x0; 3 dongles on separate USB2 hubs, usb_max_current_enable=1",
       "notes": "GOES decodes on-Pi (SatDump live). Meteor + AIS decode-on-Pi (jittery ~40 Mbps wireless bridge to rack)."
     },
@@ -191,6 +193,12 @@
       "name": "9:1 balun",
       "type": "balun/matching",
       "notes": "AM loop \u2192 dx-R2 port B."
+    },
+    {
+      "id": "flt-1",
+      "name": "ferrites",
+      "type": "",
+      "notes": ""
     }
   ],
   "splitters": [
@@ -211,6 +219,60 @@
       "impedance": "75\u03a9",
       "connector": "F",
       "notes": "STAGED \u2014 discone multicoupler after the LaNA. Port 1 = Airspy R2; ports 2\u20134 = 75\u03a9 F term (dormant \u2192 ka9q future). Needs 2\u00d7 SMA\u2194F adapters."
+    }
+  ],
+  "usb_hubs": [
+    {
+      "id": "hub-radio",
+      "name": "Attic SDR hub",
+      "model": "Genesys Logic 4-port USB2 (PoE, w/ RTL8153 uplink)",
+      "ports": 4,
+      "powered": "PoE (RTL8153 ethernet = power feed)",
+      "draw_w": 8,
+      "notes": "radio.srvr bus1. HF+ on p1, Airspy-R2 on p3, RTL8153 LAN on p4 (its ethernet cable is the PoE power feed). Confirmed via lsusb -t 2026-07-11."
+    },
+    {
+      "id": "hub-goes",
+      "name": "GOES/AIS USB hub",
+      "model": "Genesys Logic 05e3:0610 4-port USB2 (PoE)",
+      "ports": 4,
+      "powered": "PoE (RTL8153 ethernet = power feed)",
+      "draw_w": 8,
+      "notes": "goes.srvr bus1. GOES XTR (47360874) on p1, AIS V4 (AIS001) on p3, RTL8153 LAN on p4 (=PoE power feed, NEVER unplug). Isolates GOES+AIS on bus1 so Meteor sits alone on bus3 \u2014 the conducted-RFI fix. Confirmed via lsusb -t 2026-07-11."
+    }
+  ],
+  "poe_sources": [
+    {
+      "id": "poe-goes-sw",
+      "name": "UniFi PoE (goes.srvr / Garage)",
+      "type": "switch",
+      "standard": "802.3at",
+      "budget_w": 60,
+      "notes": "verify: exact switch model + per-port budget from the UniFi controller. Feeds the goes.srvr Pi 5 PoE HAT and the GOES/AIS hub's ethernet-as-power feed."
+    },
+    {
+      "id": "poe-radio-sw",
+      "name": "UniFi PoE (attic)",
+      "type": "switch",
+      "standard": "802.3at",
+      "budget_w": 60,
+      "notes": "verify: attic Attic-Camera-Flex switch. Feeds the attic SDR hub's ethernet-as-power feed. The radio.srvr Pi's own supply is unconfirmed (verify: PoE vs USB-C)."
+    },
+    {
+      "id": "poe-attic-sw",
+      "name": "Attic PoE (build-out)",
+      "type": "switch",
+      "standard": "802.3af",
+      "budget_w": 30,
+      "notes": "STAGED \u2014 attic build-out PoE feed for the discone LaNA chain."
+    },
+    {
+      "id": "poe-spl-attic",
+      "name": "PoE\u2192USB splitter (5V)",
+      "type": "splitter",
+      "standard": "802.3af \u2192 5V USB",
+      "draw_w": 0.5,
+      "notes": "STAGED \u2014 splits PoE to 5V micro-USB for the discone LaNA (registry: LaNA '5V micro-USB (PoE\u2192USB)')."
     }
   ],
   "nodes": [
@@ -281,8 +343,14 @@
       "id": "n-host-radio",
       "kind": "host",
       "ref_id": "host-radio",
-      "x": 980,
-      "y": 200
+      "x": 1160,
+      "y": 200,
+      "ports": {
+        "in": [
+          "bus1",
+          "bus3"
+        ]
+      }
     },
     {
       "id": "n-ant-discone",
@@ -372,8 +440,14 @@
       "id": "n-host-goes",
       "kind": "host",
       "ref_id": "host-goes",
-      "x": 980,
-      "y": 540
+      "x": 1160,
+      "y": 540,
+      "ports": {
+        "in": [
+          "bus1",
+          "bus3"
+        ]
+      }
     },
     {
       "id": "n-ant-nwrwhip",
@@ -393,8 +467,13 @@
       "id": "n-host-indoor",
       "kind": "host",
       "ref_id": "host-indoor",
-      "x": 980,
-      "y": 690
+      "x": 1160,
+      "y": 690,
+      "ports": {
+        "in": [
+          "bus1"
+        ]
+      }
     },
     {
       "id": "n-ant-1090",
@@ -428,8 +507,57 @@
       "id": "n-host-p24",
       "kind": "host",
       "ref_id": "host-p24",
-      "x": 980,
-      "y": 790
+      "x": 1160,
+      "y": 790,
+      "ports": {
+        "in": [
+          "bus1"
+        ]
+      }
+    },
+    {
+      "id": "n-hub-radio",
+      "kind": "usb-hub",
+      "ref_id": "hub-radio",
+      "x": 920,
+      "y": 330
+    },
+    {
+      "id": "n-hub-goes",
+      "kind": "usb-hub",
+      "ref_id": "hub-goes",
+      "x": 920,
+      "y": 560
+    },
+    {
+      "id": "n-poe-radio-sw",
+      "kind": "poe",
+      "ref_id": "poe-radio-sw",
+      "x": 1440,
+      "y": 200
+    },
+    {
+      "id": "n-poe-goes-sw",
+      "kind": "poe",
+      "ref_id": "poe-goes-sw",
+      "x": 1440,
+      "y": 560
+    },
+    {
+      "id": "n-st-poe-sw",
+      "kind": "poe",
+      "ref_id": "poe-attic-sw",
+      "x": 240,
+      "y": 1160,
+      "staged": true
+    },
+    {
+      "id": "n-st-poe-spl",
+      "kind": "poe",
+      "ref_id": "poe-spl-attic",
+      "x": 460,
+      "y": 1160,
+      "staged": true
     },
     {
       "id": "n-st-ant5120",
@@ -515,8 +643,15 @@
       "id": "n-filter-1",
       "kind": "filter",
       "ref_id": "flt-balun-9-1",
-      "x": 361,
-      "y": 238
+      "x": 518,
+      "y": 233
+    },
+    {
+      "id": "n-filter-2",
+      "kind": "filter",
+      "ref_id": "flt-1",
+      "x": 293,
+      "y": 231
     }
   ],
   "edges": [
@@ -560,8 +695,9 @@
       "from_node": "n-sdr-dxr2",
       "from_port": "usb",
       "to_node": "n-host-radio",
-      "to_port": "usb",
-      "notes": "SoapyRemote :55001"
+      "to_port": "bus3",
+      "link": "usb",
+      "notes": "SoapyRemote :55001 — SDRplay dx-R2 alone on Pi bus3 (isolated from the hub)"
     },
     {
       "id": "e7",
@@ -575,9 +711,10 @@
       "id": "e8",
       "from_node": "n-sdr-hfplus",
       "from_port": "usb",
-      "to_node": "n-host-radio",
-      "to_port": "usb",
-      "notes": "SoapyRemote :55002 (AM / NWR whip role)"
+      "to_node": "n-hub-radio",
+      "to_port": "p1",
+      "link": "usb",
+      "notes": "SoapyRemote :55002 — HF+ on hub port 1"
     },
     {
       "id": "e9",
@@ -599,9 +736,19 @@
       "id": "e11",
       "from_node": "n-sdr-airspyr2",
       "from_port": "usb",
+      "to_node": "n-hub-radio",
+      "to_port": "p3",
+      "link": "usb",
+      "notes": "SoapyRemote :55003 (P25/ATC/ACARS/VDL2 time-share) — Airspy-R2 on hub port 3"
+    },
+    {
+      "id": "e-usb-hubradio",
+      "from_node": "n-hub-radio",
+      "from_port": "uplink",
       "to_node": "n-host-radio",
-      "to_port": "usb",
-      "notes": "SoapyRemote :55003 (P25/ATC/ACARS/VDL2 time-share)"
+      "to_port": "bus1",
+      "link": "usb",
+      "notes": "Genesys hub uplink → Pi bus1 (shared by HF+ + Airspy-R2)"
     },
     {
       "id": "e12",
@@ -624,8 +771,9 @@
       "from_node": "n-sdr-meteor",
       "from_port": "usb",
       "to_node": "n-host-goes",
-      "to_port": "usb",
-      "notes": "rtl_tcp :1234 (Meteor decode on-Pi)"
+      "to_port": "bus3",
+      "link": "usb",
+      "notes": "rtl_tcp :1234 (Meteor decode on-Pi) — Meteor XTR alone on bus3, RFI-isolated from AIS/GOES"
     },
     {
       "id": "e15",
@@ -647,9 +795,10 @@
       "id": "e17",
       "from_node": "n-sdr-goes",
       "from_port": "usb",
-      "to_node": "n-host-goes",
-      "to_port": "usb",
-      "notes": "SatDump live goes_hrit on-Pi"
+      "to_node": "n-hub-goes",
+      "to_port": "p1",
+      "link": "usb",
+      "notes": "SatDump live goes_hrit on-Pi — GOES XTR (47360874) on hub port 1"
     },
     {
       "id": "e18",
@@ -671,9 +820,19 @@
       "id": "e20",
       "from_node": "n-sdr-aisgoes",
       "from_port": "usb",
+      "to_node": "n-hub-goes",
+      "to_port": "p3",
+      "link": "usb",
+      "notes": "AIS-catcher decode-on-Pi \u2192 NMEA UDP :10110 to .83 \u2014 AIS V4 (AIS001) on hub port 3"
+    },
+    {
+      "id": "e-usb-hubgoes",
+      "from_node": "n-hub-goes",
+      "from_port": "uplink",
       "to_node": "n-host-goes",
-      "to_port": "usb",
-      "notes": "AIS-catcher decode-on-Pi \u2192 NMEA UDP :10110 to .83"
+      "to_port": "bus1",
+      "link": "usb",
+      "notes": "Genesys hub uplink \u2192 Pi bus1 (shared by GOES + AIS \u2014 the RFI-isolation grouping)"
     },
     {
       "id": "e21",
@@ -688,8 +847,9 @@
       "from_node": "n-sdr-nwr",
       "from_port": "usb",
       "to_node": "n-host-indoor",
-      "to_port": "usb",
-      "notes": "SoapyRemote :55006 (NWR audition)"
+      "to_port": "bus1",
+      "link": "usb",
+      "notes": "SoapyRemote :55006 (NWR audition) — RTL2838 on beelink internal bus1"
     },
     {
       "id": "e23",
@@ -704,8 +864,9 @@
       "from_node": "n-sdr-adsb1090",
       "from_port": "usb",
       "to_node": "n-host-p24",
-      "to_port": "usb",
-      "notes": "readsb \u2192 Beast to rack"
+      "to_port": "bus1",
+      "link": "usb",
+      "notes": "readsb \u2192 Beast to rack \u2014 1090 (serial 00001090) on the Pi4 internal bus1 hub"
     },
     {
       "id": "e25",
@@ -720,8 +881,9 @@
       "from_node": "n-sdr-adsb978",
       "from_port": "usb",
       "to_node": "n-host-p24",
-      "to_port": "usb",
-      "notes": "dump978-fa \u2192 UAT to rack"
+      "to_port": "bus1",
+      "link": "usb",
+      "notes": "dump978-fa \u2192 UAT to rack \u2014 978 (serial 00000001) shares the Pi4 internal bus1 with 1090"
     },
     {
       "id": "se1",
@@ -805,8 +967,16 @@
       "id": "e-1",
       "from_node": "n-ant-longwire",
       "from_port": "out",
-      "to_node": "n-filter-1",
+      "to_node": "n-filter-2",
       "to_port": "in"
+    },
+    {
+      "id": "e-3",
+      "from_node": "n-filter-2",
+      "from_port": "out",
+      "to_node": "n-filter-1",
+      "to_port": "in",
+      "notes": "long-wire → ferrites → 9:1 balun (user live edit 2026-07-11)"
     },
     {
       "id": "e-2",
@@ -814,6 +984,53 @@
       "from_port": "out",
       "to_node": "n-sdr-dxr2",
       "to_port": "C"
+    },
+    {
+      "id": "pe1",
+      "from_node": "n-poe-goes-sw",
+      "from_port": "out",
+      "to_node": "n-host-goes",
+      "to_port": "power",
+      "link": "power",
+      "notes": "PoE HAT → goes.srvr Pi 5"
+    },
+    {
+      "id": "pe2",
+      "from_node": "n-poe-goes-sw",
+      "from_port": "out",
+      "to_node": "n-hub-goes",
+      "to_port": "power",
+      "link": "power",
+      "notes": "hub ethernet = PoE power feed (NEVER unplug — kills GOES + AIS)"
+    },
+    {
+      "id": "pe3",
+      "from_node": "n-poe-radio-sw",
+      "from_port": "out",
+      "to_node": "n-hub-radio",
+      "to_port": "power",
+      "link": "power",
+      "notes": "attic hub ethernet = PoE power feed"
+    },
+    {
+      "id": "pe-st-1",
+      "from_node": "n-st-poe-sw",
+      "from_port": "out",
+      "to_node": "n-st-poe-spl",
+      "to_port": "in",
+      "link": "power",
+      "staged": true,
+      "notes": "STAGED — attic PoE → 5V splitter"
+    },
+    {
+      "id": "pe-st-2",
+      "from_node": "n-st-poe-spl",
+      "from_port": "out",
+      "to_node": "n-st-lana",
+      "to_port": "power",
+      "link": "power",
+      "staged": true,
+      "notes": "STAGED — 5V USB → discone LaNA"
     }
   ]
 }
