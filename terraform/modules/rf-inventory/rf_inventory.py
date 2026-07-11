@@ -48,6 +48,8 @@ KIND_COLORS = {
     "splitter": "#37c6d2",
     "sdr": "#4aa3ff",
     "host": "#9aa7b0",
+    "usb-hub": "#f0894b",
+    "poe": "#e8618e",
 }
 LIBRARY_FOR_KIND = {
     "antenna": "antennas",
@@ -55,7 +57,17 @@ LIBRARY_FOR_KIND = {
     "filter": "filters",
     "splitter": "splitters",
     "host": "hosts",
+    "usb-hub": "usb_hubs",
+    "poe": "poe_sources",
 }
+# All library arrays the data file carries (validated + normalized as lists).
+LIBRARY_KEYS = ("hosts", "antennas", "lnas", "filters", "splitters",
+                "usb_hubs", "poe_sources")
+# Wire "layers" — how the schematic + phone toggle group edges.
+EDGE_LAYERS = ("rf", "usb", "power")
+LAYER_COLORS = {"usb": "#8ba0aa", "power": "#e8618e"}
+# Node kinds that draw DC power (their component may carry draw_w for the rollup).
+POWER_CONSUMER_KINDS = ("host", "usb-hub", "lna", "poe")
 
 
 # --------------------------------------------------------------------------- #
@@ -94,7 +106,7 @@ def validate_inventory(inv):
     """Cheap structural guard — returns an error string, or None if OK."""
     if not isinstance(inv, dict):
         return "payload is not an object"
-    for key in ("hosts", "antennas", "lnas", "filters", "splitters", "nodes", "edges"):
+    for key in (*LIBRARY_KEYS, "nodes", "edges"):
         if not isinstance(inv.get(key), list):
             return f"missing or non-list '{key}'"
     node_ids = set()
@@ -109,6 +121,8 @@ def validate_inventory(inv):
     for e in inv["edges"]:
         if not isinstance(e, dict) or "from_node" not in e or "to_node" not in e:
             return "an edge is missing from_node/to_node"
+        if e.get("link") and e["link"] not in EDGE_LAYERS:
+            return f"edge {e.get('id', '?')} has unknown link {e['link']}"
     return None
 
 
@@ -138,6 +152,132 @@ def compute_drift(inv, devices):
         if dev is None or not dev.get("present"):
             stale.append(key)
     return {"unplaced": sorted(unplaced), "stale": sorted(stale)}
+
+
+# --------------------------------------------------------------------------- #
+# USB + power topology                                                         #
+# --------------------------------------------------------------------------- #
+def _comp_for(inv, node):
+    """Resolve a node to its library component dict (or the devices.json record
+    for SDRs); {} if unresolved."""
+    if not node:
+        return {}
+    if node.get("kind") == "sdr":
+        return load_devices().get(node.get("ref_id"), {}) or {}
+    lib = inv.get(LIBRARY_FOR_KIND.get(node.get("kind"), ""), [])
+    return next((c for c in lib if c.get("id") == node.get("ref_id")), {}) or {}
+
+
+def edge_layer(e, a=None, b=None):
+    """Which schematic layer an edge belongs to. Explicit `link` wins; otherwise
+    infer from the endpoint kinds (poe→power, sdr/hub→host/hub→usb, else rf)."""
+    if e.get("link") in EDGE_LAYERS:
+        return e["link"]
+    ak = a.get("kind") if a else None
+    bk = b.get("kind") if b else None
+    if "poe" in (ak, bk):
+        return "power"
+    if "usb-hub" in (ak, bk) or (ak == "sdr" and bk == "host"):
+        return "usb"
+    return "rf"
+
+
+def _draw_w(comp):
+    try:
+        return float(comp.get("draw_w") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def compute_power(inv):
+    """Roll up each PoE source's downstream draw vs its budget. A `poe` node with
+    a budget_w is a supplier; poe nodes without one (splitters/passthroughs) just
+    forward. Advisory — never mutates."""
+    nodes = inv.get("nodes", [])
+    by_id = {n["id"]: n for n in nodes if "id" in n}
+    adj = {}  # downstream over LIVE power edges: supplier -> [consumer ids]
+    for e in inv.get("edges", []):
+        a, b = by_id.get(e.get("from_node")), by_id.get(e.get("to_node"))
+        if not a or not b or edge_layer(e, a, b) != "power":
+            continue
+        if e.get("staged") or a.get("staged") or b.get("staged"):
+            continue
+        adj.setdefault(e["from_node"], []).append(e["to_node"])
+
+    out = []
+    for n in nodes:
+        if n.get("kind") != "poe" or n.get("staged"):
+            continue
+        comp = _comp_for(inv, n)
+        if comp.get("budget_w") is None:
+            continue
+        seen, stack, used, count = set(), list(adj.get(n["id"], [])), 0.0, 0
+        while stack:
+            nid = stack.pop()
+            if nid in seen:
+                continue
+            seen.add(nid)
+            cn = by_id.get(nid)
+            if cn and cn.get("kind") in POWER_CONSUMER_KINDS:
+                d = _draw_w(_comp_for(inv, cn))
+                if d:
+                    used += d
+                    count += 1
+            stack.extend(adj.get(nid, []))
+        budget = float(comp.get("budget_w") or 0)
+        out.append({
+            "id": n["id"], "name": comp.get("name", n["id"]),
+            "budget_w": budget, "used_w": round(used, 1),
+            "pct": round(100 * used / budget) if budget else None,
+            "over": bool(budget and used > budget), "consumers": count,
+        })
+    return {"sources": out}
+
+
+def compute_usb_load(inv):
+    """Group live SDRs by the host root-bus they ultimately land on (following USB
+    hops through any hubs) and flag any bus carrying more than one SDR — the
+    dongle-contention signal."""
+    nodes = inv.get("nodes", [])
+    by_id = {n["id"]: n for n in nodes if "id" in n}
+    fwd = {}  # usb hops: node -> [(next id, entered port)]
+    for e in inv.get("edges", []):
+        a, b = by_id.get(e.get("from_node")), by_id.get(e.get("to_node"))
+        if not a or not b or edge_layer(e, a, b) != "usb":
+            continue
+        if e.get("staged") or a.get("staged") or b.get("staged"):
+            continue
+        fwd.setdefault(e["from_node"], []).append((e["to_node"], e.get("to_port")))
+
+    def host_bus(sdr_id):
+        seen, frontier = set(), [(sdr_id, None)]
+        while frontier:
+            nid, port = frontier.pop()
+            if nid in seen:
+                continue
+            seen.add(nid)
+            n = by_id.get(nid)
+            if n and n.get("kind") == "host":
+                return nid, port
+            frontier.extend(fwd.get(nid, []))
+        return None, None
+
+    buses = {}
+    for n in nodes:
+        if n.get("kind") != "sdr" or n.get("staged"):
+            continue
+        host, bus = host_bus(n["id"])
+        if host:
+            buses.setdefault((host, bus or "?"), []).append(n.get("ref_id") or n["id"])
+    out = []
+    for (host, bus), sdrs in buses.items():
+        hc = _comp_for(inv, by_id.get(host))
+        out.append({
+            "host": hc.get("name", host), "bus": bus, "sdrs": sorted(sdrs),
+            "count": len(sdrs), "conflict": len(sdrs) > 1,
+        })
+    out.sort(key=lambda r: (not r["conflict"], r["host"], r["bus"]))
+    return {"buses": out}
 
 
 # --------------------------------------------------------------------------- #
@@ -172,6 +312,16 @@ def _component(inv, node):
         sub = f"{comp.get('ways', '?')}-way · {comp.get('impedance', '')}".strip(" ·")
     elif kind == "host":
         sub = comp.get("model") or comp.get("ip") or ""
+    elif kind == "usb-hub":
+        bits = [f"{comp['ports']}-port" if comp.get("ports") else "hub"]
+        if comp.get("powered"):
+            bits.append(str(comp["powered"]))
+        sub = " · ".join(bits)
+    elif kind == "poe":
+        bits = [comp.get("type") or "PoE"]
+        if comp.get("budget_w") is not None:
+            bits.append(f"{comp['budget_w']} W budget")
+        sub = " · ".join(bits)
     else:
         sub = ""
     return name, sub
@@ -211,18 +361,30 @@ def render_svg(inv):
         x1, y1 = px(a.get("x", 0)) + NODE_W, py(a.get("y", 0)) + NODE_H / 2
         x2, y2 = px(b.get("x", 0)), py(b.get("y", 0)) + NODE_H / 2
         dx = max(40, abs(x2 - x1) * 0.5)
-        color = KIND_COLORS.get(a.get("kind"), "#7f8c99")
+        layer = edge_layer(e, a, b)
         staged = e.get("staged") or a.get("staged") or b.get("staged")
-        dash = ' stroke-dasharray="6 5"' if staged else ""
-        op = ' opacity="0.5"' if staged else ""
+        if layer == "power":
+            color, sw, dash = LAYER_COLORS["power"], 2, ' stroke-dasharray="1 6" stroke-linecap="round"'
+        elif layer == "usb":
+            color, sw, dash = LAYER_COLORS["usb"], 1.6, ""
+        else:
+            color, sw, dash = KIND_COLORS.get(a.get("kind"), "#7f8c99"), 2, ""
+        if staged:
+            dash = ' stroke-dasharray="6 5"'
+        op = ' opacity="0.5"' if staged else (' opacity="0.8"' if layer == "usb" else "")
         parts.append(
-            f'<path d="M{x1},{y1} C{x1 + dx},{y1} {x2 - dx},{y2} {x2},{y2}" '
-            f'fill="none" stroke="{color}" stroke-width="2"{dash}{op}/>'
+            f'<path data-layer="{layer}" d="M{x1},{y1} C{x1 + dx},{y1} {x2 - dx},{y2} {x2},{y2}" '
+            f'fill="none" stroke="{color}" stroke-width="{sw}"{dash}{op}/>'
         )
-        lbl = e.get("connector") or e.get("coax")
+        if layer == "usb":
+            lbl = e.get("to_port") or e.get("connector")
+        elif layer == "power":
+            lbl = e.get("connector") or ""
+        else:
+            lbl = e.get("connector") or e.get("coax")
         if lbl:
             parts.append(
-                f'<text class="wl" x="{round((x1 + x2) / 2, 1)}" '
+                f'<text class="wl" data-layer="{layer}" x="{round((x1 + x2) / 2, 1)}" '
                 f'y="{round((y1 + y2) / 2 - 4, 1)}" text-anchor="middle">{_esc(lbl)}</text>'
             )
     # ---- nodes ----
@@ -281,6 +443,39 @@ def render_phone_html(inv, devices=None):
     legend = "".join(
         f'<span><i style="background:{c}"></i>{k}</span>' for k, c in KIND_COLORS.items()
     )
+    layers_bar = (
+        '<div class="layers">Layers:'
+        + "".join(
+            f'<label><input type="checkbox" value="{lyr}" checked> {lyr}</label>'
+            for lyr in EDGE_LAYERS
+        )
+        + "</div>"
+    )
+    power = compute_power(inv).get("sources", [])
+    usb = compute_usb_load(inv).get("buses", [])
+    sections = ""
+    if power:
+        rows = "".join(
+            '<div class="prow{ov}"><span>{nm}</span><span>{used} / {bud} W'
+            "{pct}{warn}</span></div>".format(
+                ov=" over" if s["over"] else "",
+                nm=_esc(s["name"]), used=s["used_w"], bud=s["budget_w"],
+                pct=f' · {s["pct"]}%' if s["pct"] is not None else "",
+                warn=" ⚠ over budget" if s["over"] else "",
+            )
+            for s in power
+        )
+        sections += f'<div class="sect"><h3>PoE power budget</h3>{rows}</div>'
+    if usb:
+        rows = "".join(
+            '<div class="brow{cf}"><span>{h} · {bus}</span><span>{sd}{warn}</span></div>'.format(
+                cf=" shared" if b["conflict"] else "",
+                h=_esc(b["host"]), bus=_esc(b["bus"]), sd=_esc(", ".join(b["sdrs"])),
+                warn=f' ⚠ {b["count"]} on one bus' if b["conflict"] else "",
+            )
+            for b in usb
+        )
+        sections += f'<div class="sect"><h3>USB bus load</h3>{rows}</div>'
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -313,6 +508,16 @@ def render_phone_html(inv, devices=None):
   .stg{{fill:var(--muted);font:600 8.5px var(--mono);letter-spacing:.08em;}}
   .wl{{fill:var(--muted);font:9.5px var(--mono);}}
   .drift{{font-family:var(--mono);font-size:12px;color:#c2711a;margin:12px 4px 0;}}
+  .layers{{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:0 0 12px;
+    font-family:var(--mono);font-size:12px;color:var(--muted);}}
+  .layers label{{display:inline-flex;align-items:center;gap:5px;cursor:pointer;}}
+  .sects{{display:flex;flex-wrap:wrap;gap:16px;margin-top:16px;}}
+  .sect{{flex:1 1 320px;background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:12px 14px;}}
+  .sect h3{{margin:0 0 8px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);}}
+  .prow,.brow{{display:flex;justify-content:space-between;gap:12px;font-family:var(--mono);
+    font-size:12px;padding:3px 0;border-bottom:1px solid var(--grid);}}
+  .prow:last-child,.brow:last-child{{border-bottom:none;}}
+  .prow.over span:last-child,.brow.shared span:last-child{{color:#d9534f;font-weight:600;}}
   .foot{{margin-top:18px;font-family:var(--mono);font-size:11px;color:var(--muted);text-align:center;}}
 </style>
 </head>
@@ -321,10 +526,26 @@ def render_phone_html(inv, devices=None):
   <h1>RF Inventory — chain schematic</h1>
   <p class="sub">{n_ch} live chains · rev {ver} · updated {updated} · rf.rg2.io</p>
   <div class="legend">{legend}</div>
+  {layers_bar}
   <figure>{svg}</figure>
   {drift_note}
+  <div class="sects">{sections}</div>
   <p class="foot">Offline field reference — the live editable source is rf.rg2.io. Generated from terraform/registry/rf_inventory.json.</p>
 </div>
+<script>
+(function(){{
+  var boxes = document.querySelectorAll('.layers input');
+  function apply(){{
+    boxes.forEach(function(c){{
+      document.querySelectorAll('svg [data-layer="'+c.value+'"]').forEach(function(el){{
+        el.style.display = c.checked ? '' : 'none';
+      }});
+    }});
+  }}
+  boxes.forEach(function(c){{ c.addEventListener('change', apply); }});
+  apply();
+}})();
+</script>
 </body>
 </html>
 """
@@ -431,6 +652,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"devices": load_devices()})
             if route == "/api/drift":
                 return self._send(200, compute_drift(load_inventory(), load_devices()))
+            if route == "/api/power":
+                return self._send(200, compute_power(load_inventory()))
+            if route == "/api/usb-load":
+                return self._send(200, compute_usb_load(load_inventory()))
         except Exception as exc:  # never 500-crash the field reference
             return self._send(500, {"error": str(exc)})
         self._send(404, {"error": "not found"})

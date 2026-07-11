@@ -9,6 +9,7 @@
     --ink:#15242b; --muted:#5b6f78;
     --k-antenna:#e6a94b; --k-lna:#5bd08a; --k-filter:#b48bff;
     --k-splitter:#37c6d2; --k-sdr:#4aa3ff; --k-host:#9aa7b0;
+    --k-usbhub:#f0894b; --k-poe:#e8618e;
     --accent:#4aa3ff; --danger:#e0555a; --ok:#3ca86b; --warn:#e6a94b;
     --line:rgba(0,0,0,.12); --shadow:0 1px 3px rgba(0,0,0,.14);
     --sans:-apple-system,"Segoe UI",system-ui,sans-serif;
@@ -111,6 +112,8 @@
   }
   #wires { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
   #wires path.wire { fill:none; stroke-width:2.4; pointer-events:stroke; cursor:pointer; }
+  #wires path.wire.layer-usb { stroke-width:1.7; opacity:.85; }
+  #wires path.wire.layer-power { stroke-width:2.2; stroke-dasharray:1.5 5.5; stroke-linecap:round; }
   #wires path.wire.staged { stroke-dasharray:7 5; opacity:.75; }
   #wires path.wire.sel { stroke-width:3.6; filter:drop-shadow(0 0 3px var(--accent)); }
   #wires path.hit { fill:none; stroke:transparent; stroke-width:14; pointer-events:stroke; cursor:pointer; }
@@ -218,6 +221,28 @@
   #driftPanel .chip.unplaced { border-color:var(--warn); color:var(--warn); }
   #driftPanel .none { color:var(--muted); font-size:11px; }
 
+  /* power / usb topology panel */
+  .badge.topo { cursor:pointer; }
+  .badge.topo.has { color:var(--danger); border-color:var(--danger); }
+  #topoPanel {
+    position:absolute; z-index:50; top:52px; right:300px; width:320px; max-height:66vh; overflow:auto;
+    background:var(--panel); border:1px solid var(--line); border-radius:9px;
+    box-shadow:0 6px 22px rgba(0,0,0,.28); padding:12px; display:none;
+  }
+  #topoPanel.on { display:block; }
+  #topoPanel h4 { margin:0 0 6px; font-size:12px; }
+  #topoPanel .grp { margin-bottom:12px; }
+  #topoPanel .grp .lbl { font-size:10.5px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); font-weight:700; margin-bottom:4px; }
+  #topoPanel .row { display:flex; justify-content:space-between; gap:10px; font-family:var(--mono);
+    font-size:11.5px; padding:3px 0; border-bottom:1px solid var(--line); }
+  #topoPanel .row:last-child { border-bottom:none; }
+  #topoPanel .row .v { color:var(--muted); text-align:right; white-space:nowrap; }
+  #topoPanel .row.warn .v { color:var(--danger); font-weight:600; }
+  #topoPanel .bar { height:5px; border-radius:3px; background:var(--bg); margin-top:3px; overflow:hidden; }
+  #topoPanel .bar > i { display:block; height:100%; background:var(--ok); }
+  #topoPanel .bar.over > i { background:var(--danger); }
+  #topoPanel .none { color:var(--muted); font-size:11px; }
+
   /* toast */
   #toast {
     position:fixed; bottom:16px; left:50%; transform:translateX(-50%);
@@ -240,6 +265,7 @@
   <button class="btn" id="btnCommit">Commit</button>
   <button class="btn" id="btnExport">Export phone page</button>
   <span class="badge drift clean" id="btnDrift" tabindex="0" role="button">drift…</span>
+  <span class="badge topo" id="btnTopo" tabindex="0" role="button">power / usb…</span>
   <span class="spacer"></span>
   <span id="saveState"></span>
   <button class="btn ghost" id="btnReload" title="Reload from server">Reload</button>
@@ -257,7 +283,9 @@
     <div class="pal-item" draggable="true" data-kind="splitter"><span class="swatch" style="background:var(--k-splitter)"></span>Splitter</div>
     <div class="pal-item" draggable="true" data-kind="sdr"><span class="swatch" style="background:var(--k-sdr)"></span>SDR</div>
     <div class="pal-item" draggable="true" data-kind="host"><span class="swatch" style="background:var(--k-host)"></span>Host</div>
-    <div class="hint">Drag a kind onto the canvas to place a node.<br><br>Drag an output port (right) to an input port (left) to wire.<br><br>Click a node or wire to edit. Delete/Backspace removes the selection.</div>
+    <div class="pal-item" draggable="true" data-kind="usb-hub"><span class="swatch" style="background:var(--k-usbhub)"></span>USB hub</div>
+    <div class="pal-item" draggable="true" data-kind="poe"><span class="swatch" style="background:var(--k-poe)"></span>PoE source</div>
+    <div class="hint">Drag a kind onto the canvas to place a node.<br><br>Drag an output port (right) to an input port (left) to wire.<br><br>Wire an SDR's <b>usb</b> to a host bus or a hub port; wire a <b>PoE source</b> to a host/hub <b>power</b> port.<br><br>Click a node or wire to edit. Delete/Backspace removes the selection.</div>
   </div>
 
   <div id="canvasWrap">
@@ -274,6 +302,7 @@
 </div>
 
 <div id="driftPanel"></div>
+<div id="topoPanel"></div>
 <div id="toast"></div>
 
 <script>
@@ -282,30 +311,37 @@
    RF Inventory editor — single-file vanilla JS. No external requests.
    ====================================================================== */
 
-const KINDS = ["antenna","lna","filter","splitter","sdr","host"];
+const KINDS = ["antenna","lna","filter","splitter","sdr","host","usb-hub","poe"];
 const KIND_COLOR = {
   antenna:"var(--k-antenna)", lna:"var(--k-lna)", filter:"var(--k-filter)",
-  splitter:"var(--k-splitter)", sdr:"var(--k-sdr)", host:"var(--k-host)"
+  splitter:"var(--k-splitter)", sdr:"var(--k-sdr)", host:"var(--k-host)",
+  "usb-hub":"var(--k-usbhub)", poe:"var(--k-poe)"
 };
-const KIND_ICON = { antenna:"⌇", lna:"▲", filter:"≈", splitter:"⑂", sdr:"▦", host:"▤" };
+const KIND_ICON = { antenna:"⌇", lna:"▲", filter:"≈", splitter:"⑂", sdr:"▦", host:"▤", "usb-hub":"⇹", poe:"⌁" };
 // which library array holds a kind's components
-const LIB = { host:"hosts", antenna:"antennas", lna:"lnas", filter:"filters", splitter:"splitters" };
+const LIB = { host:"hosts", antenna:"antennas", lna:"lnas", filter:"filters", splitter:"splitters", "usb-hub":"usb_hubs", poe:"poe_sources" };
+// wire layers for the link selector / styling
+const EDGE_LAYERS = ["rf","usb","power"];
 
 const NODE_W = 172, HDR_H = 24;
 
 // field definitions for the properties form (per library kind)
 const FIELDS = {
   antenna:  [["name","Name"],["type","Type"],["band","Band"],["location","Location"],["notes","Notes","area"]],
-  lna:      [["name","Name"],["gain_db","Gain (dB)","num"],["powered","Powered"],["notes","Notes","area"]],
+  lna:      [["name","Name"],["gain_db","Gain (dB)","num"],["powered","Powered"],["draw_w","Draw (W)","num"],["notes","Notes","area"]],
   filter:   [["name","Name"],["type","Type"],["notes","Notes","area"]],
   splitter: [["name","Name"],["ways","Ways","num"],["loss_db","Loss (dB)","num"],["impedance","Impedance"],["connector","Connector"],["notes","Notes","area"]],
-  host:     [["name","Name"],["host","Host"],["ip","IP"],["model","Model"],["role","Role"],["usb_budget","USB budget"],["notes","Notes","area"]],
+  host:     [["name","Name"],["host","Host"],["ip","IP"],["model","Model"],["role","Role"],["usb_budget","USB budget"],["draw_w","Draw (W)","num"],["notes","Notes","area"]],
+  "usb-hub":[["name","Name"],["model","Model"],["ports","Ports","num"],["powered","Powered"],["draw_w","Draw (W)","num"],["notes","Notes","area"]],
+  poe:      [["name","Name"],["type","Type"],["standard","Standard"],["budget_w","Budget (W)","num"],["draw_w","Draw (W)","num"],["notes","Notes","area"]],
 };
 
 // ---- state --------------------------------------------------------------
 let inv = null;          // full inventory object
 let devices = {};        // devices.json map
 let drift = { unplaced:[], stale:[] };
+let power = { sources:[] };
+let usbLoad = { buses:[] };
 let sel = null;          // {type:'node'|'edge', id}
 let dirty = false;
 let baseVersion = 0;     // version we loaded (for conflict detection UI)
@@ -344,6 +380,8 @@ async function loadAll(){
     fetchJSON("/api/inventory"),
     fetchJSON("/api/devices"),
     fetchJSON("/api/drift"),
+    fetchJSON("/api/power"),
+    fetchJSON("/api/usb-load"),
   ]);
   const problems = [];
   // inventory
@@ -364,6 +402,11 @@ async function loadAll(){
   if (drR.status === "fulfilled" && drR.value.ok){
     drift = { unplaced: drR.value.data.unplaced||[], stale: drR.value.data.stale||[] };
   } else { problems.push("drift"); }
+  // power + usb load (advisory; a failure just leaves the panels empty)
+  const pwR = results[3];
+  if (pwR.status === "fulfilled" && pwR.value.ok){ power = { sources: pwR.value.data.sources||[] }; }
+  const ulR = results[4];
+  if (ulR.status === "fulfilled" && ulR.value.ok){ usbLoad = { buses: ulR.value.data.buses||[] }; }
 
   normalizeInventory();
   baseVersion = inv.version || 0;
@@ -374,11 +417,14 @@ async function loadAll(){
   updateSaveState("loaded v" + (inv.version||0));
 }
 
+const LIB_KEYS = ["hosts","antennas","lnas","filters","splitters","usb_hubs","poe_sources"];
 function blankInventory(){
-  return { version:0, updated:"", hosts:[], antennas:[], lnas:[], filters:[], splitters:[], nodes:[], edges:[] };
+  const b = { version:0, updated:"", nodes:[], edges:[] };
+  for (const k of LIB_KEYS) b[k] = [];
+  return b;
 }
 function normalizeInventory(){
-  for (const a of ["hosts","antennas","lnas","filters","splitters","nodes","edges"]){
+  for (const a of [...LIB_KEYS,"nodes","edges"]){
     if (!Array.isArray(inv[a])) inv[a] = [];
   }
   if (typeof inv.version !== "number") inv.version = 0;
@@ -403,7 +449,7 @@ function defaultPorts(node){
   const comp = nodeComp(node);
   switch(node.kind){
     case "antenna": return { in:[], out:["out"] };
-    case "lna":     return { in:["in"], out:["out"] };
+    case "lna":     return { in:["in","power"], out:["out"] };
     case "filter":  return { in:["in"], out:["out"] };
     case "splitter": {
       let ways = comp && Number(comp.ways) ? Number(comp.ways) : 2;
@@ -412,7 +458,15 @@ function defaultPorts(node){
       return { in:["in"], out };
     }
     case "sdr":     return { in:["in"], out:["usb"] };
-    case "host":    return { in:["usb"], out:[] };
+    case "host":    return { in:["usb","power"], out:[] };
+    case "usb-hub": {
+      let ports = comp && Number(comp.ports) ? Number(comp.ports) : 4;
+      ports = Math.max(1, Math.min(10, ports));
+      const inp = Array.from({length:ports},(_,i)=>"p"+(i+1));
+      inp.push("power");
+      return { in:inp, out:["uplink"] };
+    }
+    case "poe":     return { in:["in"], out:["out"] };
     default:        return { in:["in"], out:["out"] };
   }
 }
@@ -484,6 +538,7 @@ function render(){
   renderCanvas();
   renderProps();
   renderDrift();
+  renderTopo();
   updateDirty();
   $("verLbl").textContent = "v" + (inv.version||0) + (inv.updated ? " · " + inv.updated : "");
   resizeCanvas();
@@ -590,6 +645,17 @@ function bezier(x1,y1,x2,y2){
   return `M ${x1} ${y1} C ${x1+dx} ${y1}, ${x2-dx} ${y2}, ${x2} ${y2}`;
 }
 
+// which layer an edge belongs to — explicit link wins, else infer from kinds
+function edgeLayer(e){
+  if (EDGE_LAYERS.includes(e.link)) return e.link;
+  const ak = (nodeById(e.from_node)||{}).kind, bk = (nodeById(e.to_node)||{}).kind;
+  if (ak==="poe" || bk==="poe") return "power";
+  if (ak==="usb-hub" || bk==="usb-hub" || (ak==="sdr" && bk==="host")) return "usb";
+  return "rf";
+}
+function inferLink(e){ return edgeLayer(e); }
+const LAYER_COLOR = { usb:"var(--k-host)", power:"var(--k-poe)" };
+
 function renderWires(){
   // clear existing wire paths (keep tempWire)
   wires.querySelectorAll("path.wire, path.hit").forEach(p=>p.remove());
@@ -599,7 +665,8 @@ function renderWires(){
     const a = portPos(fn, e.from_port, "out");
     const b = portPos(tn, e.to_port, "in");
     const d = bezier(a.x, a.y, b.x, b.y);
-    const color = KIND_COLOR[fn.kind] || "var(--k-host)";
+    const layer = edgeLayer(e);
+    const color = LAYER_COLOR[layer] || KIND_COLOR[fn.kind] || "var(--k-host)";
     // invisible fat hit path
     const hit = document.createElementNS("http://www.w3.org/2000/svg","path");
     hit.setAttribute("class","hit"); hit.setAttribute("d",d); hit.dataset.id = e.id;
@@ -607,7 +674,7 @@ function renderWires(){
     wires.appendChild(hit);
     // visible wire
     const path = document.createElementNS("http://www.w3.org/2000/svg","path");
-    let cls = "wire"; if (e.staged) cls += " staged";
+    let cls = "wire layer-"+layer; if (e.staged) cls += " staged";
     if (sel && sel.type==="edge" && sel.id===e.id) cls += " sel";
     path.setAttribute("class", cls); path.setAttribute("d", d);
     path.setAttribute("stroke", color); path.dataset.id = e.id;
@@ -669,6 +736,18 @@ function fldRO(label, value){
   const f = el("div","fld");
   f.appendChild(el("label",null,label));
   f.appendChild(el("div","ro", value==null||value===""?"—":String(value)));
+  return f;
+}
+function fldSelect(label, value, options, onChange){
+  const f = el("div","fld");
+  f.appendChild(el("label",null,label));
+  const s = document.createElement("select");
+  for (const o of options){
+    const opt = document.createElement("option"); opt.value=o; opt.textContent=o;
+    if (o===value) opt.selected=true; s.appendChild(opt);
+  }
+  s.addEventListener("change", ()=>onChange(s.value));
+  f.appendChild(s);
   return f;
 }
 
@@ -807,6 +886,9 @@ function renderEdgeProps(edge){
 
   propsBody.appendChild(fldRO("from", (fn?nodeTitleSub(fn).title:edge.from_node)+" : "+edge.from_port));
   propsBody.appendChild(fldRO("to", (tn?nodeTitleSub(tn).title:edge.to_node)+" : "+edge.to_port));
+  propsBody.appendChild(fldSelect("Link type", edge.link || inferLink(edge), EDGE_LAYERS, v=>{
+    if (v==="rf") delete edge.link; else edge.link=v; markDirty(); renderWires();
+  }));
   propsBody.appendChild(fldInput("Coax", edge.coax, v=>{ if(v==="")delete edge.coax; else edge.coax=v; markDirty(); }));
   propsBody.appendChild(fldInput("Connector", edge.connector, v=>{ if(v==="")delete edge.connector; else edge.connector=v; markDirty(); }));
   propsBody.appendChild(fldInput("Notes", edge.notes, v=>{ if(v==="")delete edge.notes; else edge.notes=v; markDirty(); }, "area"));
@@ -852,6 +934,55 @@ function fillDriftPanel(){
   else g2.appendChild(el("div","none","none"));
   p.appendChild(g2);
   p.appendChild(el("div","none","Advisory only — never auto-edits either file."));
+}
+
+// ======================================================================
+//  power / usb topology panel
+// ======================================================================
+function renderTopo(){
+  const badge = $("btnTopo");
+  const conflicts = (usbLoad.buses||[]).filter(b=>b.conflict).length;
+  const over = (power.sources||[]).filter(s=>s.over).length;
+  badge.classList.toggle("has", conflicts>0 || over>0);
+  let t = "power / usb";
+  if (over) t += " · "+over+" over budget";
+  if (conflicts) t += " · "+conflicts+" shared bus";
+  badge.textContent = t;
+  const p = $("topoPanel"); if (p.classList.contains("on")) fillTopoPanel();
+}
+function fillTopoPanel(){
+  const p = $("topoPanel"); p.innerHTML = "";
+  p.appendChild(el("h4","","Power & USB (last saved)"));
+  const g1 = el("div","grp"); g1.appendChild(el("div","lbl","PoE power budget"));
+  if ((power.sources||[]).length){
+    power.sources.forEach(s=>{
+      const row = el("div","row"+(s.over?" warn":""));
+      row.appendChild(el("span","k",s.name));
+      row.appendChild(el("span","v", s.used_w+" / "+s.budget_w+" W"+(s.pct!=null?" · "+s.pct+"%":"")+(s.over?" ⚠":"")));
+      g1.appendChild(row);
+      const bar = el("div","bar"+(s.over?" over":"")); const i=document.createElement("i");
+      i.style.width = Math.min(100, s.pct||0)+"%"; bar.appendChild(i); g1.appendChild(bar);
+    });
+  } else g1.appendChild(el("div","none","No PoE sources with a budget."));
+  p.appendChild(g1);
+  const g2 = el("div","grp"); g2.appendChild(el("div","lbl","USB bus load"));
+  if ((usbLoad.buses||[]).length){
+    usbLoad.buses.forEach(b=>{
+      const row = el("div","row"+(b.conflict?" warn":""));
+      row.appendChild(el("span","k", b.host+" · "+b.bus));
+      row.appendChild(el("span","v", b.sdrs.join(", ")+(b.conflict?" ⚠ "+b.count+" on bus":"")));
+      g2.appendChild(row);
+    });
+  } else g2.appendChild(el("div","none","No USB-linked SDRs."));
+  p.appendChild(g2);
+  p.appendChild(el("div","none","Reflects the last save — save to refresh."));
+}
+function toggleTopoPanel(){ const p=$("topoPanel"); if (p.classList.toggle("on")) fillTopoPanel(); }
+async function refreshTopo(){
+  const [pw,ul] = await Promise.all([fetchJSON("/api/power"), fetchJSON("/api/usb-load")]);
+  if (pw.ok) power = { sources: pw.data.sources||[] };
+  if (ul.ok) usbLoad = { buses: ul.data.buses||[] };
+  renderTopo();
 }
 
 // ======================================================================
@@ -1008,7 +1139,7 @@ function addNode(kind, x, y, refId){
   markDirty(); sel={type:"node",id}; render();
 }
 function createComponent(kind, name){
-  const prefix = { host:"host-", antenna:"ant-", lna:"lna-", filter:"flt-", splitter:"spl-" }[kind] || (kind+"-");
+  const prefix = { host:"host-", antenna:"ant-", lna:"lna-", filter:"flt-", splitter:"spl-", "usb-hub":"hub-", poe:"poe-" }[kind] || (kind+"-");
   const id = uniqueId(prefix);
   const base = { id, name:name||("New "+kind) };
   if (kind==="lna"){ base.gain_db=0; base.powered=""; }
@@ -1016,6 +1147,8 @@ function createComponent(kind, name){
   if (kind==="host"){ base.host=""; base.ip=""; base.model=""; base.role=""; base.usb_budget=""; }
   if (kind==="antenna"){ base.type=""; base.band=""; base.location=""; }
   if (kind==="filter"){ base.type=""; }
+  if (kind==="usb-hub"){ base.model=""; base.ports=4; base.powered=""; }
+  if (kind==="poe"){ base.type="switch"; base.standard=""; base.budget_w=0; }
   base.notes = base.notes || "";
   libArray(kind).push(base);
   return id;
@@ -1142,6 +1275,9 @@ function wireToolbar(){
   const db = $("btnDrift");
   db.addEventListener("click", toggleDriftPanel);
   db.addEventListener("keydown", e=>{ if (e.key==="Enter"||e.key===" "){ e.preventDefault(); toggleDriftPanel(); }});
+  const tb = $("btnTopo");
+  tb.addEventListener("click", toggleTopoPanel);
+  tb.addEventListener("keydown", e=>{ if (e.key==="Enter"||e.key===" "){ e.preventDefault(); toggleTopoPanel(); }});
 }
 async function boot2Reload(){ await loadAll(); sel=null; render(); toast("Reloaded"); }
 
@@ -1164,8 +1300,9 @@ async function doSave(){
     hideBanner();
     $("verLbl").textContent = "v"+inv.version+(inv.updated?" · "+inv.updated:"");
     toast("Saved v"+inv.version);
-    // refresh drift after save
+    // refresh drift + power/usb after save (both computed server-side)
     refreshDrift();
+    refreshTopo();
   } else {
     const err = (r.data && r.data.error) || ("HTTP "+r.status);
     updateSaveState("save failed");
@@ -1214,7 +1351,7 @@ function wireKeyboard(){
   window.addEventListener("keydown", ev=>{
     const t = ev.target;
     const typing = t && (t.tagName==="INPUT" || t.tagName==="TEXTAREA" || t.tagName==="SELECT" || t.isContentEditable);
-    if (ev.key === "Escape"){ closePopover(); $("driftPanel").classList.remove("on"); if (sel) deselect(); return; }
+    if (ev.key === "Escape"){ closePopover(); $("driftPanel").classList.remove("on"); $("topoPanel").classList.remove("on"); if (sel) deselect(); return; }
     if (typing) return;
     if (ev.key === "Delete" || ev.key === "Backspace"){
       if (sel){ ev.preventDefault(); if (sel.type==="node") deleteNode(sel.id); else deleteEdge(sel.id); }
@@ -1250,6 +1387,8 @@ document.addEventListener("pointerdown", ev=>{
   if (popEl && !popEl.contains(ev.target) && !(ev.target.closest && ev.target.closest(".pal-item"))) closePopover();
   const dp = $("driftPanel");
   if (dp.classList.contains("on") && !dp.contains(ev.target) && ev.target !== $("btnDrift")) dp.classList.remove("on");
+  const tp = $("topoPanel");
+  if (tp.classList.contains("on") && !tp.contains(ev.target) && ev.target !== $("btnTopo")) tp.classList.remove("on");
 }, true);
 
 // ======================================================================

@@ -53,6 +53,105 @@ class RenderTest(unittest.TestCase):
         ]
         self.assertEqual(externals, [], f"unexpected external refs: {externals}")
 
+    def test_svg_tags_edge_layers(self):
+        svg, _, _ = rf.render_svg(seed())
+        # the seed carries all three link layers after the USB/PoE rewiring
+        for layer in ("rf", "usb", "power"):
+            self.assertIn(f'data-layer="{layer}"', svg)
+        # the new node kinds render as boxes with their kind label
+        self.assertIn("USB-HUB", svg)
+        self.assertIn("POE", svg)
+
+    def test_phone_html_has_layer_toggle_and_summaries(self):
+        page = rf.render_phone_html(seed(), devices())
+        self.assertIn("Layers:", page)
+        self.assertIn("PoE power budget", page)
+        self.assertIn("USB bus load", page)
+        # the toggle script keys off data-layer, present in the embedded svg
+        self.assertIn('data-layer="power"', page)
+
+
+class PowerTest(unittest.TestCase):
+    def _inv(self, budget=10):
+        return {
+            "hosts": [{"id": "h", "draw_w": 4}],
+            "lnas": [{"id": "l", "draw_w": 2}],
+            "usb_hubs": [],
+            "poe_sources": [{"id": "sw", "budget_w": budget}, {"id": "spl", "draw_w": 1}],
+            "nodes": [
+                {"id": "n-sw", "kind": "poe", "ref_id": "sw", "x": 0, "y": 0},
+                {"id": "n-spl", "kind": "poe", "ref_id": "spl", "x": 1, "y": 0},
+                {"id": "n-h", "kind": "host", "ref_id": "h", "x": 2, "y": 0},
+                {"id": "n-l", "kind": "lna", "ref_id": "l", "x": 3, "y": 0},
+            ],
+            "edges": [
+                {"from_node": "n-sw", "to_node": "n-spl", "link": "power"},
+                {"from_node": "n-spl", "to_node": "n-l", "link": "power"},
+                {"from_node": "n-sw", "to_node": "n-h", "link": "power"},
+            ],
+        }
+
+    def test_multi_hop_rollup(self):
+        # switch -> splitter(1) -> lna(2), and switch -> host(4)  == 7 W
+        src = rf.compute_power(self._inv())["sources"]
+        self.assertEqual(len(src), 1)
+        self.assertEqual(src[0]["used_w"], 7.0)
+        self.assertEqual(src[0]["pct"], 70)
+        self.assertFalse(src[0]["over"])
+
+    def test_over_budget_flag(self):
+        src = rf.compute_power(self._inv(budget=5))["sources"]
+        self.assertTrue(src[0]["over"])
+
+    def test_splitter_without_budget_is_not_a_source(self):
+        # only the node with budget_w is listed as a supplier
+        src = rf.compute_power(self._inv())["sources"]
+        self.assertEqual([s["id"] for s in src], ["n-sw"])
+
+    def test_seed_power_excludes_staged(self):
+        src = {s["id"]: s for s in rf.compute_power(seed())["sources"]}
+        # the goes switch feeds the Pi (9) + the GOES/AIS hub (8) = 17 W
+        self.assertEqual(src["n-poe-goes-sw"]["used_w"], 17.0)
+        # the staged attic PoE chain never appears in the live budget
+        self.assertNotIn("n-st-poe-sw", src)
+
+
+class UsbLoadTest(unittest.TestCase):
+    def _inv(self, two=True):
+        nodes = [
+            {"id": "s1", "kind": "sdr", "ref_id": "a", "x": 0, "y": 0},
+            {"id": "hub", "kind": "usb-hub", "ref_id": "hb", "x": 1, "y": 0},
+            {"id": "host", "kind": "host", "ref_id": "h", "x": 2, "y": 0},
+        ]
+        edges = [
+            {"from_node": "s1", "to_node": "hub", "to_port": "p1", "link": "usb"},
+            {"from_node": "hub", "to_node": "host", "to_port": "bus1", "link": "usb"},
+        ]
+        if two:
+            nodes.insert(1, {"id": "s2", "kind": "sdr", "ref_id": "b", "x": 0, "y": 1})
+            edges.insert(1, {"from_node": "s2", "to_node": "hub", "to_port": "p2", "link": "usb"})
+        return {
+            "hosts": [{"id": "h", "name": "H"}], "usb_hubs": [{"id": "hb", "name": "hub"}],
+            "lnas": [], "poe_sources": [], "nodes": nodes, "edges": edges,
+        }
+
+    def test_two_sdrs_on_one_bus_conflict(self):
+        buses = rf.compute_usb_load(self._inv(two=True))["buses"]
+        self.assertEqual(len(buses), 1)
+        self.assertTrue(buses[0]["conflict"])
+        self.assertEqual(sorted(buses[0]["sdrs"]), ["a", "b"])
+        self.assertEqual(buses[0]["bus"], "bus1")
+
+    def test_single_sdr_no_conflict(self):
+        buses = rf.compute_usb_load(self._inv(two=False))["buses"]
+        self.assertEqual(len(buses), 1)
+        self.assertFalse(buses[0]["conflict"])
+
+    def test_seed_flags_goes_bus1_and_isolates_meteor(self):
+        buses = {(b["host"], b["bus"]): b for b in rf.compute_usb_load(seed())["buses"]}
+        self.assertTrue(buses[("goes.srvr", "bus1")]["conflict"])   # GOES + AIS share the hub bus
+        self.assertFalse(buses[("goes.srvr", "bus3")]["conflict"])  # Meteor alone (the RFI fix)
+
 
 class DriftTest(unittest.TestCase):
     def test_seed_has_no_drift(self):
@@ -118,6 +217,22 @@ class SaveValidateTest(unittest.TestCase):
     def test_validate_rejects_duplicate_node_id(self):
         inv = seed()
         inv["nodes"].append(dict(inv["nodes"][0]))
+        self.assertIsNotNone(rf.validate_inventory(inv))
+
+    def test_validate_requires_new_libraries(self):
+        inv = seed()
+        del inv["usb_hubs"]
+        self.assertIsNotNone(rf.validate_inventory(inv))
+
+    def test_validate_accepts_new_kinds(self):
+        inv = seed()
+        inv["nodes"].append({"id": "n-new-hub", "kind": "usb-hub", "ref_id": "x", "x": 0, "y": 0})
+        inv["nodes"].append({"id": "n-new-poe", "kind": "poe", "ref_id": "y", "x": 0, "y": 0})
+        self.assertIsNone(rf.validate_inventory(inv))
+
+    def test_validate_rejects_bad_link(self):
+        inv = seed()
+        inv["edges"][0]["link"] = "telepathy"
         self.assertIsNotNone(rf.validate_inventory(inv))
 
 
