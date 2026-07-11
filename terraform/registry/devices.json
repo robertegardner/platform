@@ -90,24 +90,24 @@
       "usb_controller": "B"
     },
     "nooelec-wx": {
-      "_comment": "Nooelec SMArTee XTR v5ee (RTL2838/E4000, serial 74111838 — replaced the flaky NESDR SMArt v5 22012952 on 2026-07-01 after its USB-level death) on the GOES Pi goes.srvr (192.168.6.134), with a tuned Meteor antenna + an EXTERNALLY POWERED LNA (bias_tee stays false). Gain = AGC (E4000; WXSAT_GAIN_TENTHS empty). Served over rtl_tcp by wxsat-rtltcp.service (serial-pinned + hard-fail) so it can NEVER steal the GOES SMArTee (47360874, which goes.service pins by serial); the rack radio-compute wxsat scheduler records this rtl_tcp and decodes Meteor-M2 LRPT on .84. Enumeration is NOT stable — the Nooelec came up index 0, the SMArTee index 1 — hence strict serial selection on both. RTL gain stays LOW (7.2 dB); the LNA provides gain (40 dB stacked clips). Moved here from p24 2026-07-01 (p24's ADS-B role untouched). HISTORY: this dongle showed flaky tuner comms on p24 (rtl_test r82xx_init failed=-1, prior NOSYNC); watch it. See memory wxsat-meteor-on-p24.",
+      "_comment": "Nooelec SMArTee XTR v5ee (RTL2838/E4000, serial 74111838) MOVED 2026-07-11 to the attic radio.srvr (192.168.6.18) — Meteor antenna + LNA relocated to the attic with it. On a powered USB hub alongside the 2 Airspys + the AIS RTL v4. rtl_tcp port is 1235 (NOT 1234 — that is the AIS rtltcp@rtl-v4-ais-attic bind on this host). Served over rtl_tcp by wxsat-rtltcp.service (serial-pinned + hard-fail); the Pi-LOCAL wxsat-scheduler on radio.srvr records localhost:1235 and the rack radio-compute wxsat-sync (.84) pulls captures over :8078 + decodes Meteor-M2 LRPT. Enumeration is NOT stable (SmarTee has come up index 0, AIS Blog V4 index 1) — hence strict serial selection. GAIN: the attic powered LNA overloads the E4000 on AGC (measured 37% clip at 137.9 on AGC; ~53% at 29 dB). A LOW FIXED gain is required — 1.5 dB gave clean IQ (0% clip, mean|IQ|~0.11) 2026-07-11, so WXSAT_GAIN_TENTHS=15 on radio.srvr (NOT empty/AGC, unlike the old goes.srvr setup). Nudge up if a real pass reads weak — recheck clip% at 137.9. HISTORY: on goes.srvr 2026-07-01→07-11; flaky tuner comms seen earlier on p24. See memory wxsat-meteor-on-p24.",
       "present": true,
-      "host": "goes.srvr",
+      "host": "radio.srvr",
       "soapy_args": "driver=rtlsdr",
       "serial": "74111838",
       "antenna": "single",
-      "feed": "tuned Meteor antenna + externally powered LNA",
+      "feed": "tuned Meteor antenna + externally powered LNA (attic)",
       "filter": "external LNA (powered)",
       "role": "meteor-lrpt",
       "domain": "wxsat",
       "transport": "rtl-tcp",
       "wire_format": "CU8",
-      "endpoint": "tcp://goes.srvr:1234",
-      "port": 1234,
+      "endpoint": "tcp://radio.srvr:1235",
+      "port": 1235,
       "freq_hz": 137900000,
       "sample_rate_default": 250000,
       "bias_tee": false,
-      "usb_controller": "goes"
+      "usb_controller": "radio-attic-hub"
     },
     "nooelec-nwr": {
       "_comment": "Nooelec NESDR SMArt v5 (RTL2838/R820T, EEPROM serial BURNED to NWR001 2026-07-04, ex-22012952) AUDITIONING indoors on beelink-proxmox's USB, inside the sdr-indoor LXC (908/.90, modules/indoor-acquisition) — its 2026-07-01 death on goes.srvr was USB-level in the hot outdoor box, so a cool indoor port is the health verdict: flaky here = bad dongle (the RTL v4 inherits this role), stable = heat was the killer. Audition so far: clean (0 ppm loss @ 2.4 Msps). NOTE the RTL only re-reads its EEPROM serial on a VBUS power cycle — beelink's ports can't switch power (no PPPS, port/disable doesn't cut VBUS), so a serial change needs a PHYSICAL replug. Antenna = the NEW 162.5 MHz quarter-wave whip (KXI93 21 dB SNR once the SMA was seated — an open SMA reads ~2 dB with a phantom birdie at 162.475; sanity-check antenna presence via broadcast-FM scan). Consumer = radio-compute wx-test-stream, then wx-stream at cutover (noaa_stream.py NBFM 162.550 KXI93 -> /wx.mp3), selecting by remote:driver=rtlsdr + remote:serial. sample_rate note: RTL2832 has NO valid rates in 300k-900k — the chain runs WX_HW_RATE=960000/WX_DECIM1=20 (the HF+ 384k does NOT port over).",
