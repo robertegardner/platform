@@ -9,16 +9,38 @@ lives in the sibling repos `radio` (v2) and `scanner` (v2); this repo owns the
 device registry, the source/mount contracts, and the Terraform that stands the
 whole thing up.
 
-## Current state (2026-06-30: full V2 platform LIVE — + unified dashboard, scanner v2 UI, GOES/weather/ADS-B folds)
+## Current state (2026-07-11: NOAA reorg + discone LaNA/gain; full V2 platform LIVE)
 
+- **2026-07-11 attic RF reorg (live on hosts; provisioner reconcile still owed):**
+  - **NOAA RETIRED from the discone/Airspy-R2.** Discone modes are now
+    **P25/ATC/ACARS/VDL2 only**; the R2 **rests on the last-used mode with NO
+    auto-returns** (scanner `scanner_api.py` commit 2292672: `noaa` dropped from
+    `R2_UNITS`/`r2_set_mode`; `monitor_stop()` stops monitor → R2 idle instead of
+    returning to noaa; GUI NOAA button is a view-only `/wx.mp3` player). `wx-on-r2`
+    on .83 is disabled **and inert** (never-met `ConditionPathExists` drop-in;
+    revive: `touch /etc/scanner-compute/discone-noaa-enabled`).
+  - **NOAA is now the indoor whip** (NWR001 on sdr-indoor) publishing the canonical
+    **`/wx.mp3`** (`.84` `wx-test-stream` retargeted `MOUNT=wx.mp3` + relabeled;
+    `wx-stream`/HF+ retired + inert via a Condition drop-in). SAME→HA (`wx-alert`,
+    reads `/wx.mp3`) + `wx.rg2.io` unchanged — house alerts now come off the whip.
+  - **HF+ = YouLoop/AM** (no longer NOAA).
+  - **Discone chain gained a Nooelec LaNA (+~20 dB) inline, NO 4-way splitter yet**
+    → every R2 mode overloaded at the old max gain. Gains cut live on .83 (hand-tuned,
+    NOT registry-rendered): P25 bridge `IQ_GAINS=LNA:3,MIX:9,VGA:9` (tsbks 0→5172),
+    VDL2 `LNA:4,MIX:10,VGA:10`, ATC `LNA:4,MIX:10,VGA:11`, ACARS `26`, NOAA-on-R2
+    MON_GAINS drop-in (moot). Adding the 4-way later (−7 dB) means nudge gains back up.
+  - Airspy R2 was **physically unplugged** (attic work) → op25 `Unable to open AirSpy`
+    + all discone modes dark; **reseat the USB** (a ganged-hub power-cycle can't
+    recover an absent device). p24 relocated to the attic (antenna); AIS RTL now on
+    the radio.srvr hub.
 - **2026-06-29/30 platform expansion — all LIVE + merged to `main`:** unified
   dashboard `home.rg2.io` (LXC 906/.88, one MD3 tile per domain); weather2 Davis
   fold onto `weather-compute` (905/.87, `w`/`p.rg2.io`, report-only weewx via
   Litestream from the Pi Zero); GOES-19 archive + gallery `goes.rg2.io` (903/.85)
   off the dedicated decode Pi (EMWIN defaults to KPAH; loop GIF download fixed);
   ADS-B ultrafeeder hub `adsb.rg2.io` (904/.86) off p24; the **mode-centric
-  scanner UI** at `ems.rg2.io` (NOAA·default/P25/ATC over the R2-mode coordinator,
-  P25 running transcript); NWS-active alert surfacing on `wx.rg2.io` (catches
+  scanner UI** at `ems.rg2.io` (NOAA/P25/ATC over the R2-mode coordinator — NOAA
+  since retired from the discone 2026-07-11, see top; P25 running transcript); NWS-active alert surfacing on `wx.rg2.io` (catches
   long-fuse warnings with no SAME tone, e.g. Extreme Heat). Detail in the NPM proxy
   map + `docs/session_notes.md`. The 2026-06-14 radio bullets below remain current.
 - **Attic link (2026-06-13): RESOLVED at gigabit (user). New port + cable on
@@ -87,12 +109,11 @@ whole thing up.
   icecast.xml). NPM repoint to .82 is LAST — it retires the relays and the
   Pi's icecast2. (An early NPM repoint before the fm cutover 404'd the public
   radio — don't repoint until every mount is rack-sourced.)
-- **Hardware (2026-06-16/17):** Airspy R2 **DONE** (scanner cut over) + Airspy HF+
-  **serving NOAA Weather Radio** — `wx-stream.service` on radio-compute NBFM-demods
-  the local NWR tx (**162.550**, ~60 dB on the HF+ whip) → continuous `/wx.mp3`
-  (`sdr-source@hf-plus` :55002; SoapyAirspyHF built by the pi provisioner). The
-  HF+'s eventual AM-broadcast role (dx-R2 long-wire today) is deferred. **ATC
-  airband** is on-demand on the R2 (preempts NOAA, the default; see the ems.rg2.io NPM entry).
+- **Hardware (2026-06-16/17; NOAA/HF+ superseded 2026-07-11 — see top):** Airspy R2
+  **DONE** (scanner cut over). Airspy HF+ **is now the YouLoop/AM receiver** (NOT
+  NOAA — NOAA moved to the indoor whip on `/wx.mp3`; `wx-stream`/HF+ retired). **ATC
+  airband** is on-demand on the R2 (one of the discone modes; no longer "preempts
+  NOAA" — the discone rests on the last-used mode).
   **Still waiting:** RTL v4 (Meteor/NOAA path is DARK — dipole + Sawbird were
   pulled to the attic; wxsat-scheduler paused), and the HF+ YouLoop. Before any
   >5 Msps stream into an LXC: raise `net.core.{r,w}mem_max` on **thebeast** (host
@@ -283,11 +304,12 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
 2. ✅ `distribution` — rack Icecast live; `icecast.rg2.io` → .82; all mounts
    rack-served (`fm-duck` + `icy-pusher` too).
 3. ✅ `scanner-compute` — op25 P25 on the Airspy R2 → `/ems.mp3`; `ems.rg2.io` is a
-   **mode-centric UI** (NOAA·default / P25 / ATC) driving the R2-mode coordinator
-   (`r2-mode.sh`); P25 panel = talkgroup + `/ems.mp3` + running transcript + console
-   link. ATC airband on-demand (preempts NOAA).
-4. ✅ `radio-compute` — V2 FM (`wbfm_stream.py` over dx-R2/TCP) + NOAA wx
-   (`/wx.mp3`) + `wx-alert` (SAME decode **and** NWS-active poll); `radio.rg2.io`
+   **mode-centric UI** (P25 / ATC / ACARS / VDL2 — NOAA retired 2026-07-11, see top)
+   driving the R2-mode coordinator (`r2-mode.sh`); P25 panel = talkgroup + `/ems.mp3`
+   + running transcript + console link. Discone rests on the last-used mode.
+4. ✅ `radio-compute` — V2 FM (`wbfm_stream.py` over dx-R2/TCP) + NOAA `/wx.mp3`
+   (indoor-whip-sourced since 2026-07-11; HF+ NOAA retired) + `wx-alert` (SAME decode
+   **and** NWS-active poll); `radio.rg2.io`
    → .84. Remaining: stereo mux + HD/AM rack-side (radio repo v2); optional 256k.
 5. ✅ `goes-archive` (903/.85) — pulls GOES-19 HRIT products off the dedicated
    decode Pi; gallery + EMWIN browser (defaults to local office **KPAH**) + the
@@ -365,7 +387,8 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   radio `unified-gui`): source tabs FM/AM/NOAA/P25/ATC over `/api/stack-state`;
   `/api/scanner/<path>` proxies scanner-api (.83) → one origin. NOAA/P25/ATC switch
   the single-tuner discone via the **R2-mode coordinator** (`r2-mode.sh` on .83 —
-  stop-all → Pi source bounce → start; NOAA is the 24/7 default, P25/ATC preempt).
+  stop-all → Pi source bounce → start; modes P25/ATC/ACARS/VDL2, **rests on the
+  last-used mode, no auto-returns** — NOAA retired from the discone 2026-07-11).
   `stack-state` reads `r2_role` from the coordinator (`.83 /api/r2/state`), NOT the
   mksafe-padded mounts (`/ems.mp3` + `/scanner-atc.mp3` stay published when idle).
   Extras: **live A/B antenna compare** (HF+ `/am-a.mp3` vs dx-R2/B `/am-b.mp3`,
@@ -389,8 +412,8 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   (scanner.rg2.io sets X-Frame-Options, so it opens in a NEW TAB — NOT embeddable
   in an iframe; the dangling header link is still gone); **ATC** the amber-LCD airband tuner
   (`/api/monitor/{tune,stop}`). One click POSTs `/api/r2/mode {mode}` (P25/NOAA) or
-  tunes (ATC) → `r2-mode.sh`, with a "switching ~15s" state. ATC/airband
-  **preempts NOAA** (the 24/7 default), NOT P25. The retired per-freq
+  tunes (ATC) → `r2-mode.sh`, with a "switching ~15s" state. ATC/airband is one of
+  the discone modes; stopping it leaves the R2 idle (no auto-return). The retired per-freq
   `atc-listen@<freq>` / `/api/atc/*` path is GONE (superseded by `monitor.service`
   via the coordinator; the provisioner removes the old units). NEVER point it at
   the Pi's old scheduler — its MOSWIN job USB-resets the dongle.
@@ -457,8 +480,8 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   Details: [[adsb-p24-platform-fold]] memory.)
 - `ems.rg2.io` now serves the **V1-style amber-LCD tuner** at `/` (NFM/AM presets
   NOAA WX/Marine/EMS/KCGI-Tower-125.525/Memphis-Center, squelch, direct tune) →
-  `/api/monitor/{tune,stop}` → `monitor.service` (NFM/AM on the R2, **preempts
-  NOAA** the 24/7 default, auto-returns after 30 min → `/scanner-atc.mp3`).
+  `/api/monitor/{tune,stop}` → `monitor.service` (NFM/AM on the R2 → `/scanner-atc.mp3`;
+  stop leaves the R2 idle — no auto-return, no NOAA on the discone since 2026-07-11).
   Supersedes the per-freq `atc-listen@` template. (This is the ATC panel of the
   mode-centric UI — see the `ems.rg2.io` entry above.)
 - `p25.rg2.io` → radio.srvr:8081 (the V1 scanner UI in READ-ONLY mode:
@@ -477,8 +500,10 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   the socket ESTAB = stalled — restart `rtltcp@rtl-v4-ais` on .90, then
   `ais.service`; verify flow by decoder CPU (~10%/core @1536k), never by
   "connected". Added 2026-07-04 (LXC 908 = `modules/indoor-acquisition`, the ONE
-  sanctioned privileged container — USB passthrough; also hosts the NWR audition
-  dongle `NWR001` on the 162.5 whip → `/wx-test.mp3` pending SAME verify).
+  sanctioned privileged container — USB passthrough; also hosts the **dedicated NOAA
+  receiver** `NWR001` on the 162.5 whip → NBFM 162.550 → canonical **`/wx.mp3`**
+  (`.84` `wx-test-stream` served, promoted from audition 2026-07-11; drives the
+  `wx-alert` SAME→HA pipeline — watch the first real alert to confirm SAME decodes)).
 - `acars.rg2.io` → **192.168.6.86:8342** (**ACARS Hub** — 4th container in the
   adsb-feeder compose: local ACARS display + history DB + tar1090 correlation.
   Ingests acarsdec JSON UDP :5550 from .83's `acars-on-r2` (r2-mode `acars` on
