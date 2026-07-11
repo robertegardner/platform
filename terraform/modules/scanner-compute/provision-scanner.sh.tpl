@@ -442,13 +442,13 @@ else
 # wireless bridge). In udp mode AIS_SOURCE_* are ignored: this box only
 # aggregates the remote NMEA, feeds the community map, and serves the web UI.
 AIS_INPUT_MODE=rtltcp
-AIS_SOURCE_HOST=192.168.6.90
+AIS_SOURCE_HOST=radio.srvr
 AIS_SOURCE_PORT=1234
 AIS_SOURCE_RATE=1536000
 AIS_UDP_BIND=0.0.0.0
 AIS_UDP_PORT=10110
 AIS_WEB_PORT=8100
-AIS_STATION_NAME="Cape Girardeau (RTL v4 indoor)"
+AIS_STATION_NAME="Cape Girardeau (RTL v4 @ attic)"
 AIS_LAT=
 AIS_LON=
 AIS_COMMUNITY_SHARE=on
