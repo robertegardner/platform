@@ -1,6 +1,6 @@
 {
   "_comment": "PHYSICAL RF-layer registry \u2014 antennas, LNAs, filters, splitters, hosts, and the wires between them. Complements terraform/registry/devices.json (the Terraform provisioning contract, which is a flat per-device list and cannot express shared antennas/splitters). SDR nodes reference a device KEY in devices.json; the rf-inventory app flags drift between the two. Edited live at rf.rg2.io (Node-RED-style editor); the phone view is exported to docs/rf-inventory.html. Do NOT hand-merge into devices.json.",
-  "version": 6,
+  "version": 7,
   "updated": "2026-07-11",
   "hosts": [
     {
@@ -287,15 +287,15 @@
       "id": "n-flt-fmbp",
       "kind": "filter",
       "ref_id": "flt-fm-bandpass",
-      "x": 521,
-      "y": 26
+      "x": 1009,
+      "y": 55
     },
     {
       "id": "n-sdr-dxr2",
       "kind": "sdr",
       "ref_id": "dx-r2",
-      "x": 719,
-      "y": 121,
+      "x": 1332,
+      "y": 126,
       "ports": {
         "in": [
           "A",
@@ -323,28 +323,28 @@
       "kind": "antenna",
       "ref_id": "ant-longwire",
       "x": 60,
-      "y": 220
+      "y": 234
     },
     {
       "id": "n-ant-youloop",
       "kind": "antenna",
       "ref_id": "ant-youloop",
-      "x": 57,
-      "y": 288
+      "x": 1108,
+      "y": 291
     },
     {
       "id": "n-sdr-hfplus",
       "kind": "sdr",
       "ref_id": "hf-plus",
-      "x": 720,
-      "y": 272
+      "x": 1337,
+      "y": 258
     },
     {
       "id": "n-host-radio",
       "kind": "host",
       "ref_id": "host-radio",
-      "x": 1160,
-      "y": 200,
+      "x": 2002,
+      "y": 172,
       "ports": {
         "in": [
           "bus1",
@@ -356,92 +356,92 @@
       "id": "n-ant-discone",
       "kind": "antenna",
       "ref_id": "ant-discone",
-      "x": 60,
-      "y": 390
+      "x": 447,
+      "y": 491
     },
     {
       "id": "n-flt-bs-disc",
       "kind": "filter",
       "ref_id": "flt-fm-bandstop",
-      "x": 249,
-      "y": 346
+      "x": 734,
+      "y": 522
     },
     {
       "id": "n-sdr-airspyr2",
       "kind": "sdr",
       "ref_id": "airspy-r2",
-      "x": 720,
-      "y": 390
+      "x": 1333,
+      "y": 400
     },
     {
       "id": "n-ant-vdipole",
       "kind": "antenna",
       "ref_id": "ant-vdipole",
-      "x": 12,
-      "y": 474
+      "x": 1357,
+      "y": 1054
     },
     {
       "id": "n-lna-noaa",
       "kind": "lna",
       "ref_id": "lna-sawbird-noaa",
-      "x": 359,
-      "y": 501
+      "x": 1565,
+      "y": 1119
     },
     {
       "id": "n-sdr-meteor",
       "kind": "sdr",
       "ref_id": "nooelec-wx",
-      "x": 720,
-      "y": 470
+      "x": 1790,
+      "y": 1048
     },
     {
       "id": "n-ant-goesdish",
       "kind": "antenna",
       "ref_id": "ant-goesdish",
-      "x": 32,
-      "y": 551
+      "x": 1479,
+      "y": 813
     },
     {
       "id": "n-lna-goes",
       "kind": "lna",
       "ref_id": "lna-sawbird-goes",
-      "x": 362,
-      "y": 576
+      "x": 1332,
+      "y": 947
     },
     {
       "id": "n-sdr-goes",
       "kind": "sdr",
       "ref_id": "goes",
-      "x": 720,
-      "y": 540
+      "x": 1556,
+      "y": 962
     },
     {
       "id": "n-ant-aiswhip",
       "kind": "antenna",
       "ref_id": "ant-aiswhip",
-      "x": 50,
-      "y": 630
+      "x": 57,
+      "y": 364
     },
     {
       "id": "n-flt-bs-ais",
       "kind": "filter",
       "ref_id": "flt-fm-bandstop-ais",
-      "x": 362,
-      "y": 648
+      "x": 377,
+      "y": 360
     },
     {
       "id": "n-sdr-aisgoes",
       "kind": "sdr",
       "ref_id": "rtl-v4-ais-goes",
-      "x": 720,
-      "y": 610
+      "x": 687,
+      "y": 354
     },
     {
       "id": "n-host-goes",
       "kind": "host",
       "ref_id": "host-goes",
-      "x": 1160,
-      "y": 540,
+      "x": 2023,
+      "y": 963,
       "ports": {
         "in": [
           "bus1",
@@ -453,22 +453,22 @@
       "id": "n-ant-nwrwhip",
       "kind": "antenna",
       "ref_id": "ant-nwrwhip",
-      "x": 53,
-      "y": 705
+      "x": 1511,
+      "y": 1415
     },
     {
       "id": "n-sdr-nwr",
       "kind": "sdr",
       "ref_id": "nooelec-nwr",
-      "x": 720,
-      "y": 690
+      "x": 1786,
+      "y": 1381
     },
     {
       "id": "n-host-indoor",
       "kind": "host",
       "ref_id": "host-indoor",
-      "x": 1160,
-      "y": 690,
+      "x": 2061,
+      "y": 1362,
       "ports": {
         "in": [
           "bus1"
@@ -479,36 +479,36 @@
       "id": "n-ant-1090",
       "kind": "antenna",
       "ref_id": "ant-1090",
-      "x": 54,
-      "y": 776
+      "x": 41,
+      "y": 755
     },
     {
       "id": "n-sdr-adsb1090",
       "kind": "sdr",
       "ref_id": "adsb-1090",
-      "x": 720,
-      "y": 760
+      "x": 322,
+      "y": 775
     },
     {
       "id": "n-ant-978",
       "kind": "antenna",
       "ref_id": "ant-978",
-      "x": 59,
+      "x": 35,
       "y": 851
     },
     {
       "id": "n-sdr-adsb978",
       "kind": "sdr",
       "ref_id": "adsb-978",
-      "x": 720,
-      "y": 820
+      "x": 322,
+      "y": 847
     },
     {
       "id": "n-host-p24",
       "kind": "host",
       "ref_id": "host-p24",
-      "x": 1160,
-      "y": 790,
+      "x": 619,
+      "y": 781,
       "ports": {
         "in": [
           "bus1"
@@ -519,124 +519,124 @@
       "id": "n-hub-radio",
       "kind": "usb-hub",
       "ref_id": "hub-radio",
-      "x": 920,
-      "y": 330
+      "x": 1652,
+      "y": 265
     },
     {
       "id": "n-hub-goes",
       "kind": "usb-hub",
       "ref_id": "hub-goes",
-      "x": 920,
-      "y": 560
+      "x": 1796,
+      "y": 881
     },
     {
       "id": "n-poe-radio-sw",
       "kind": "poe",
       "ref_id": "poe-radio-sw",
-      "x": 1440,
-      "y": 200
+      "x": 1055,
+      "y": 643
     },
     {
       "id": "n-poe-goes-sw",
       "kind": "poe",
       "ref_id": "poe-goes-sw",
-      "x": 1440,
-      "y": 560
+      "x": 2035,
+      "y": 801
     },
     {
       "id": "n-st-poe-sw",
       "kind": "poe",
       "ref_id": "poe-attic-sw",
-      "x": 240,
-      "y": 1160,
+      "x": 193,
+      "y": 1455,
       "staged": true
     },
     {
       "id": "n-st-poe-spl",
       "kind": "poe",
       "ref_id": "poe-spl-attic",
-      "x": 460,
-      "y": 1160,
+      "x": 701,
+      "y": 1510,
       "staged": true
     },
     {
       "id": "n-st-ant5120",
       "kind": "antenna",
       "ref_id": "ant-5120",
-      "x": 60,
-      "y": 940,
+      "x": 9,
+      "y": 1208,
       "staged": true
     },
     {
       "id": "n-st-zfsc",
       "kind": "splitter",
       "ref_id": "spl-zfsc-2",
-      "x": 294,
-      "y": 922,
+      "x": 229,
+      "y": 1208,
       "staged": true
     },
     {
       "id": "n-st-fmbp",
       "kind": "filter",
       "ref_id": "flt-fm-bandpass",
-      "x": 540,
-      "y": 910,
+      "x": 565,
+      "y": 1180,
       "staged": true
     },
     {
       "id": "n-st-dxr2",
       "kind": "sdr",
       "ref_id": "dx-r2",
-      "x": 760,
-      "y": 910,
+      "x": 969,
+      "y": 1135,
       "staged": true
     },
     {
       "id": "n-st-v4attic",
       "kind": "sdr",
       "ref_id": "rtl-v4-ais-attic",
-      "x": 760,
-      "y": 970,
+      "x": 972,
+      "y": 1221,
       "staged": true
     },
     {
       "id": "n-st-discone",
       "kind": "antenna",
       "ref_id": "ant-discone",
-      "x": 60,
-      "y": 1050,
+      "x": 25,
+      "y": 1308,
       "staged": true
     },
     {
       "id": "n-st-bs",
       "kind": "filter",
       "ref_id": "flt-fm-bandstop",
-      "x": 260,
-      "y": 1050,
+      "x": 241,
+      "y": 1303,
       "staged": true
     },
     {
       "id": "n-st-lana",
       "kind": "lna",
       "ref_id": "lna-lana",
-      "x": 460,
-      "y": 1050,
+      "x": 476,
+      "y": 1306,
       "staged": true
     },
     {
       "id": "n-st-4way",
       "kind": "splitter",
       "ref_id": "spl-4way",
-      "x": 640,
-      "y": 1050,
+      "x": 697,
+      "y": 1299,
       "staged": true
     },
     {
       "id": "n-st-airspy",
       "kind": "sdr",
       "ref_id": "airspy-r2",
-      "x": 860,
-      "y": 1050,
+      "x": 962,
+      "y": 1432,
       "staged": true
     },
     {
@@ -657,22 +657,22 @@
       "id": "n-splitter-1",
       "kind": "splitter",
       "ref_id": "spl-zfsc-2",
-      "x": 267,
-      "y": 15
+      "x": 483,
+      "y": 29
     },
     {
       "id": "n-lna-1",
       "kind": "lna",
       "ref_id": "lna-lana",
-      "x": 511,
-      "y": 349
+      "x": 1025,
+      "y": 479
     },
     {
       "id": "n-poe-1",
       "kind": "poe",
       "ref_id": "poe-spl-attic",
-      "x": 300,
-      "y": 425
+      "x": 1263,
+      "y": 511
     }
   ],
   "edges": [
@@ -818,15 +818,6 @@
       "to_node": "n-sdr-aisgoes",
       "to_port": "in",
       "connector": "SMA"
-    },
-    {
-      "id": "e20",
-      "from_node": "n-sdr-aisgoes",
-      "from_port": "usb",
-      "to_node": "n-hub-goes",
-      "to_port": "p3",
-      "link": "usb",
-      "notes": "AIS-catcher decode-on-Pi \u2192 NMEA UDP :10110 to .83 \u2014 AIS V4 (AIS001) on hub port 3"
     },
     {
       "id": "e-usb-hubgoes",
@@ -1069,6 +1060,34 @@
       "from_port": "out",
       "to_node": "n-sdr-airspyr2",
       "to_port": "in"
+    },
+    {
+      "id": "e-9",
+      "from_node": "n-poe-radio-sw",
+      "from_port": "out",
+      "to_node": "n-host-radio",
+      "to_port": "power"
+    },
+    {
+      "id": "e-10",
+      "from_node": "n-poe-radio-sw",
+      "from_port": "out",
+      "to_node": "n-poe-1",
+      "to_port": "in"
+    },
+    {
+      "id": "e-11",
+      "from_node": "n-sdr-aisgoes",
+      "from_port": "usb",
+      "to_node": "n-hub-radio",
+      "to_port": "p2"
+    },
+    {
+      "id": "e-12",
+      "from_node": "n-poe-radio-sw",
+      "from_port": "out",
+      "to_node": "n-host-p24",
+      "to_port": "power"
     }
   ]
 }
