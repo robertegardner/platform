@@ -65,14 +65,21 @@ READSB_ALT=__ALT__
 # MLAT_USER at startup and disables MLAT before reading the per-line uuid=).
 UUID=__ADSBX_UUID__
 #
-# ultrafeeder: ingest p24 (1090 Beast + 978 UAT) + feed ADSB-Exchange (native).
-ULTRAFEEDER_CONFIG=adsb,${p24_host},30005,beast_in;adsb,${p24_host},30978,uat_in;adsb,feed1.adsbexchange.com,30004,beast_reduce_plus_out,uuid=__ADSBX_UUID__;mlat,feed.adsbexchange.com,31090,uuid=__ADSBX_UUID__
+# ultrafeeder: sdr-fleet profiles PUSH into the input listeners (Beast :30004,
+# raw UAT :30978 via READSB_EXTRA_ARGS) — since the 2026-07-12 ADS-B fleet
+# cutover the aggregator no longer pulls from a hard-coded dongle host; a dongle
+# move needs no change here. Outbound: ADSB-Exchange (native).
+ULTRAFEEDER_CONFIG=adsb,feed1.adsbexchange.com,30004,beast_reduce_plus_out,uuid=__ADSBX_UUID__;mlat,feed.adsbexchange.com,31090,uuid=__ADSBX_UUID__
 READSB_NET_CONNECTOR_DELAY=15
+READSB_EXTRA_ARGS=--net-uat-in-port=30978
 #
 # --- FlightAware (piaware sidecar) ---
 FEEDER_ID=__FEEDER_ID__
 #
-# --- FlightRadar24 (fr24 sidecar) — dual keys: 1090 + UAT direct from p24 ---
+# --- FlightRadar24 (fr24 sidecar) — dual keys: 1090 + UAT direct from the
+# dongle host. NOTE: fr24 needs raw UAT and ultrafeeder does not re-serve it,
+# so UATHOST still names the host carrying ADSB978 — the ONE remaining
+# dongle-location reference; update it if that dongle migrates. ---
 FR24KEY=__FR24_KEY__
 FR24_SHARING_KEY_UAT=__FR24_KEY_UAT__
 UATHOST=${p24_host}

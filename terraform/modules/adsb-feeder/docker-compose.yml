@@ -20,11 +20,13 @@ services:
     container_name: ultrafeeder
     hostname: adsb-feeder
     restart: unless-stopped
-    env_file: /etc/adsb-feeder/feeders.env   # READSB_LAT/LON/ALT, ULTRAFEEDER_CONFIG (p24 ingest + ADSBx)
+    env_file: /etc/adsb-feeder/feeders.env   # READSB_LAT/LON/ALT, ULTRAFEEDER_CONFIG (ADSBx out; fleet pushes in)
     ports:
       - 8080:80        # tar1090 map (NPM: adsb.rg2.io)
       - 30005:30005    # Beast out — local consumers
       - 30003:30003    # SBS/BaseStation out — scoreboard LED matrix
+      - 30004:30004    # Beast IN — sdr-fleet adsb1090 profile pushes here (readsb listener default-on)
+      - 30978:30978    # raw UAT IN — sdr-fleet adsb978 profile pushes here (READSB_EXTRA_ARGS)
     environment:
       - TZ=America/Chicago
       - READSB_NET_ENABLE=true
