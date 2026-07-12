@@ -80,7 +80,9 @@ cat > /usr/local/sbin/rtltcp-serve.sh <<'EOF'
 # co-resident NWR dongle must never be grabbed by an AIS client, and vice versa).
 set -uo pipefail
 . "/etc/sdr-source/$1.env"
-idx="$(timeout 5 rtl_test 2>&1 | grep "SN: $${RTLTCP_SERIAL}" | grep -oE '^[[:space:]]*[0-9]+:' | tr -dc '0-9' | head -c3)"
+# -d 99 (invalid index) = list-only: rtl_test must never OPEN a device to
+# enumerate — it holds/disturbs whichever free dongle sits at index 0.
+idx="$(timeout 5 rtl_test -d 99 2>&1 | grep "SN: $${RTLTCP_SERIAL}" | grep -oE '^[[:space:]]*[0-9]+:' | tr -dc '0-9' | head -c3)"
 if [ -z "$${idx}" ]; then
   echo "rtltcp-serve[$1]: no dongle with serial '$${RTLTCP_SERIAL}' — refusing to serve another device" >&2
   exit 1
