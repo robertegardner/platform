@@ -269,3 +269,10 @@ variable "pm_node_beelink" {
   type        = string
   default     = "beelink-proxmox"
 }
+
+# --- fleetd tier (sdr-fleet state service, fleet.srvr) ------------------------
+variable "fleetd_ip" {
+  description = "Static IP of the fleetd LXC (vmid_base+11)"
+  type        = string
+  default     = "192.168.6.93"
+}
