@@ -368,3 +368,23 @@ module "pi_weather" {
   rack_host            = var.weather_compute_ip
   cutover              = var.weather_cutover
 }
+
+# Rack tier — fleetd: the sdr-fleet state service (fleet.srvr → 192.168.6.93).
+# Skeleton-only provisioning; the app deploys from the sibling sdr-fleet repo
+# (deploy/deploy-fleetd.sh). No depends_on other modules: MQTT being down is a
+# runtime concern.
+module "fleetd" {
+  source = "./modules/fleetd"
+
+  vmid                 = var.vmid_base + 11
+  ip                   = var.fleetd_ip
+  prefix               = var.prefix
+  gw                   = var.gw_server
+  vlan_id              = var.vlan_server
+  node                 = var.pm_node
+  storage              = var.lxc_storage
+  template             = var.lxc_template
+  bridge               = var.pve_bridge
+  ssh_public_key       = var.ssh_public_key
+  ssh_private_key_path = var.ssh_private_key_path
+}
