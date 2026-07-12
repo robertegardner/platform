@@ -65,22 +65,27 @@ EOF
   echo "    wrote $RC (gain=${gain_1090})"
 fi
 
-# --- 4) Cut 1090 over: stop the old decoder, then start readsb ---------------
-# dump1090-mutability holds SERIAL_1090 + ports 30002-30005. It MUST stop before
-# readsb can bind them / claim the SDR. Brief (~seconds) 1090 gap; the rack's
-# net-connector reconnects automatically. 978 (dump978-fa) is untouched.
-if systemctl is-enabled dump1090-mutability >/dev/null 2>&1 || systemctl is-active dump1090-mutability >/dev/null 2>&1; then
-  systemctl stop dump1090-mutability 2>/dev/null || true
-  systemctl disable dump1090-mutability 2>/dev/null || true
-  echo "    retired dump1090-mutability"
+# --- 4+5) Decoder ownership -----------------------------------------------
+# Since the 2026-07-12 sdr-fleet cutover the decoders run as fleet-managed
+# sdr@ADSB1090/sdr@ADSB978 units (started by fleet-agentd on hotplug). When the
+# host is fleet-managed, this provisioner must NOT enable/restart the legacy
+# units — they would fight the fleet units for the dongles.
+if grep -qs 'FLEET_MODE=manage' /etc/sdr-fleet/agent.env; then
+  echo "    host is sdr-fleet managed — leaving decoders to fleet-agentd"
+else
+  # Legacy path (pre-fleet): dump1090-mutability holds SERIAL_1090 + ports
+  # 30002-30005 and MUST stop before readsb can bind them / claim the SDR.
+  if systemctl is-enabled dump1090-mutability >/dev/null 2>&1 || systemctl is-active dump1090-mutability >/dev/null 2>&1; then
+    systemctl stop dump1090-mutability 2>/dev/null || true
+    systemctl disable dump1090-mutability 2>/dev/null || true
+    echo "    retired dump1090-mutability"
+  fi
+  systemctl enable readsb >/dev/null 2>&1 || true
+  systemctl restart readsb || echo "    WARN: readsb did not start"
+  echo "    readsb: $(systemctl is-active readsb 2>/dev/null)"
+  systemctl enable dump978-fa >/dev/null 2>&1 || true
+  echo "    dump978-fa: $(systemctl is-active dump978-fa 2>/dev/null)"
 fi
-systemctl enable readsb >/dev/null 2>&1 || true
-systemctl restart readsb || echo "    WARN: readsb did not start"
-echo "    readsb: $(systemctl is-active readsb 2>/dev/null)"
-
-# --- 5) dump978-fa stays (978 UAT, raw :30978) ------------------------------
-systemctl enable dump978-fa >/dev/null 2>&1 || true
-echo "    dump978-fa: $(systemctl is-active dump978-fa 2>/dev/null)"
 
 # skyaware978 stays too (re-enabled 2026-07-07): the rack's tar1090 merges 978
 # into the 1090 traffic, so this is the only UAT-only view (:8978). It's just a
