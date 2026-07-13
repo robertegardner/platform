@@ -41,9 +41,22 @@ now)` merges into a per-client pending dict, delivering at most one
 merged event per second per client and never letting a slow client's queue
 back up past one pending item (drop-and-replace). All three are pure/
 injectable-`now` and unit-tested; `Handler` (routes: `/api/now`,
-`/api/history?span=`, `/healthz`, `/api/live`) and `main()` (poller
-threads + paho MQTT client + `ThreadingHTTPServer`) are thin wiring over
-them and are not unit-tested. The e-ink renderer arrives in a later task.
+`/api/history?span=`, `/healthz`, `/api/live`, `/eink.png`) and `main()`
+(poller threads + paho MQTT client + `ThreadingHTTPServer`) are thin wiring
+over them and are not unit-tested.
+
+`render_eink(now_payload, history)` composes the 800x480 Spectra-6 e-ink
+frame (`SPECTRA6` palette) served at `/eink.png`: temp/condition/feels-like/
+hi-lo on the left, wind/rain/pressure+trend/humidity-dew on the right, a 24h
+temp sparkline + sunrise/sunset + updated stamp along the bottom, and a
+full-width red alert banner when one is active. Every pixel is drawn only in
+black/white/red/blue, then the whole frame is hard-quantized against
+SPECTRA6 before returning, so nothing off-palette reaches the panel. It
+never raises -- a drawing failure falls back to the last successfully
+rendered frame, or a blank "wx-page starting" frame before anything has ever
+rendered. `_eink_png_bytes` layers a 300 s HTTP-level render cache on top.
+Pillow is imported function-locally throughout this section, like
+`websockets`/`paho` above, so `import wx` stays Pillow-free.
 
 Env: WX_PORT (8096), MQTT_HOST/MQTT_PORT/MQTT_USER/MQTT_PASSWORD (sdr/davis/#
 publisher, 192.168.6.39), HA_URL/HA_TOKEN (helpers + forecasts + history,
@@ -680,6 +693,310 @@ def loop(name, interval, fn):
 # pure build_now/build_healthz/SSEBus logic above is. Handler is deliberately
 # thin: every route just calls one of those pure functions and serializes the
 # result; the routing/socket plumbing itself has nothing worth unit-testing.
+# ---- E-ink render (/eink.png) -----------------------------------------------
+# Pillow is imported function-locally throughout this section (never at module
+# level), mirroring the websockets/paho convention above: `import wx` and the
+# test suite must not require Pillow just to load the module, even though in
+# practice Pillow is installed everywhere this module runs (dev + the LXC's
+# apt python3-pillow).
+#
+# SPECTRA6 is the physical panel's fixed 6-ink palette (black, white, red,
+# green, blue, yellow). render_eink always returns an RGB image whose pixels
+# are drawn only in black/white/red/blue (green/yellow are in the palette for
+# quantize's benefit but unused by this layout) and then hard-quantizes the
+# whole frame against this exact palette before returning, so no anti-aliased
+# in-between color from text/line drawing ever reaches the caller.
+SPECTRA6 = [(0, 0, 0), (255, 255, 255), (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
+
+_EINK_W, _EINK_H = 800, 480
+_EINK_BLACK, _EINK_WHITE, _EINK_RED, _EINK_BLUE = SPECTRA6[0], SPECTRA6[1], SPECTRA6[2], SPECTRA6[4]
+
+# Re-render throttle for the /eink.png HTTP route (not render_eink itself,
+# which always renders fresh) — cached PNG bytes + the monotonic time they
+# were made, module-level like HISTORY since Handler instances are per-request.
+_EINK_REFRESH_S = 300
+_eink_http_cache = {"png": None, "at": 0.0}
+
+# render_eink's own failure fallback: the last successfully rendered frame,
+# distinct from the HTTP byte cache above. Kept as a PIL Image, not bytes, so
+# render_eink's return type never changes shape between the happy path and
+# the fallback path.
+_eink_last_good_image = None
+
+
+def _eink_find_font(size):
+    """Locate DejaVuSans-Bold.ttf under /usr/share/fonts and load it at
+    `size`. Falls back to Pillow's built-in bitmap font (fixed tiny size, but
+    always available) when the TTF isn't installed — the renderer must never
+    raise just because fonts are missing.
+    """
+    import glob
+
+    from PIL import ImageFont
+
+    matches = glob.glob("/usr/share/fonts/**/DejaVuSans-Bold.ttf", recursive=True)
+    if matches:
+        try:
+            return ImageFont.truetype(matches[0], size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
+
+def _eink_fmt(value, suffix="", fmt="%.0f"):
+    """value -> formatted string with suffix, or "—" (em dash) when value is
+    None or fails to format — the renderer's one rule for every missing or
+    malformed field, applied everywhere a live/forecast number is drawn."""
+    if value is None:
+        return "—"
+    try:
+        return (fmt % value) + suffix
+    except (TypeError, ValueError):
+        return "—"
+
+
+def _eink_fmt_str(value):
+    """Like _eink_fmt but for fields that are already strings (condition
+    word, cardinal direction) — anything not a non-empty string becomes the
+    same "—" placeholder."""
+    return value if isinstance(value, str) and value else "—"
+
+
+def _eink_draw_trend_arrow(draw, x, y, trend, color):
+    """Draw a rising/falling/steady indicator as line segments — not a
+    Unicode arrow glyph, which e-ink-safe fonts render inconsistently (or not
+    at all). `trend` is matched case-insensitively by substring against the
+    free-text HA pressure_trend state (e.g. "Rising Slowly"); an
+    unrecognized or missing trend draws nothing.
+    """
+    trend = (trend or "").lower()
+    size = 14
+    if "rising" in trend:
+        shaft, head = ((x, y + size), (x + size, y - size)), (
+            (x + size - 6, y - size), (x + size, y - size), (x + size, y - size + 6),
+        )
+    elif "falling" in trend:
+        shaft, head = ((x, y - size), (x + size, y + size)), (
+            (x + size - 6, y + size), (x + size, y + size), (x + size, y + size - 6),
+        )
+    elif "steady" in trend:
+        shaft, head = ((x, y), (x + size * 2, y)), (
+            (x + size * 2 - 6, y - 6), (x + size * 2, y), (x + size * 2 - 6, y + 6),
+        )
+    else:
+        return
+    draw.line(shaft, fill=color, width=3)
+    draw.line(head, fill=color, width=3)
+
+
+def _eink_draw_sparkline(draw, series, x, y, w, h, color):
+    """Draw a black polyline of a history["series"][metric]-shaped
+    `[[unix_s, value|None], ...]` list into the (x, y, w, h) box. Gaps
+    (None values) are simply skipped rather than interpolated or zeroed;
+    fewer than 2 usable points draws nothing (there's no line to draw)."""
+    if not series:
+        return
+    n = len(series)
+    points = []
+    for i, (_, v) in enumerate(series):
+        if v is None:
+            continue
+        points.append((i, v))
+    if len(points) < 2:
+        return
+    values = [v for _, v in points]
+    vmin, vmax = min(values), max(values)
+    span = (vmax - vmin) or 1.0
+    coords = [
+        (x + int(i * w / max(n - 1, 1)), y + h - int((v - vmin) / span * h))
+        for i, v in points
+    ]
+    draw.line(coords, fill=color, width=2)
+
+
+def _eink_quantize(img):
+    """Hard-quantize `img` (already RGB) to SPECTRA6 via an explicit
+    palette, then convert back to RGB — Image.quantize's own dithering would
+    otherwise scatter in-between shades that don't exist on a 6-ink panel."""
+    from PIL import Image
+
+    pal_img = Image.new("P", (1, 1))
+    flat = []
+    for r, g, b in SPECTRA6:
+        flat.extend((r, g, b))
+    flat.extend([0, 0, 0] * (256 - len(SPECTRA6)))
+    pal_img.putpalette(flat)
+    return img.quantize(palette=pal_img).convert("RGB")
+
+
+def _eink_body(now_payload, history):
+    """Compose the actual 800x480 frame (pre-quantize). Split out of
+    render_eink so the try/except there wraps exactly this — everything that
+    can raise (missing keys aside, which are all guarded here with .get())
+    is Pillow's own drawing code, e.g. an unreadable font file.
+    """
+    from PIL import Image, ImageDraw
+
+    now_payload = now_payload or {}
+    live = now_payload.get("live") or {}
+
+    def live_v(field):
+        entry = live.get(field) or {}
+        return entry.get("v")
+
+    forecast = now_payload.get("forecast") or {}
+    daily_list = forecast.get("daily") or []
+    daily0 = daily_list[0] if daily_list else {}
+    hourly_list = forecast.get("hourly") or []
+    hourly0 = hourly_list[0] if hourly_list else {}
+
+    alert = now_payload.get("alert")
+    history = history or {}
+    temp_series = (history.get("series") or {}).get("temp") or []
+
+    temp = live_v("temperature_f")
+    cond = hourly0.get("cond") or daily0.get("cond")
+
+    img = Image.new("RGB", (_EINK_W, _EINK_H), _EINK_WHITE)
+    draw = ImageDraw.Draw(img)
+
+    y0 = 0
+    if isinstance(alert, dict):
+        banner_h = 40
+        draw.rectangle([0, 0, _EINK_W, banner_h], fill=_EINK_RED)
+        font_alert = _eink_find_font(24)
+        draw.text((16, 8), _eink_fmt_str(alert.get("event")), font=font_alert, fill=_EINK_WHITE)
+        y0 = banner_h
+
+    font_temp = _eink_find_font(140)
+    font_label = _eink_find_font(26)
+    font_small = _eink_find_font(20)
+
+    temp_color = _EINK_RED if temp is not None and (temp >= 100 or temp <= 10) else _EINK_BLACK
+
+    # Left half: temp, condition, feels-like, hi/lo.
+    draw.text((30, y0 + 5), _eink_fmt(temp, "°"), font=font_temp, fill=temp_color)
+    cond_word = _eink_fmt_str(cond).replace("_", " ").title() if isinstance(cond, str) else "—"
+    draw.text((32, y0 + 175), cond_word, font=font_label, fill=_EINK_BLACK)
+    draw.text(
+        (32, y0 + 210),
+        "feels like " + _eink_fmt(live_v("feels_like"), "°"),
+        font=font_small, fill=_EINK_BLACK,
+    )
+    draw.text(
+        (32, y0 + 240),
+        "hi " + _eink_fmt(daily0.get("hi"), "°") + "  lo " + _eink_fmt(daily0.get("lo"), "°"),
+        font=font_small, fill=_EINK_BLACK,
+    )
+
+    # Right half: wind, rain, pressure+trend, humidity/dew.
+    rx = 420
+    draw.text((rx, y0 + 15), "Wind", font=font_label, fill=_EINK_BLACK)
+    wind_str = _eink_fmt(live_v("wind_speed_mph"), " mph")
+    cardinal = live_v("wind_cardinal")
+    if isinstance(cardinal, str) and cardinal:
+        wind_str += " " + cardinal
+    draw.text((rx, y0 + 50), wind_str, font=font_small, fill=_EINK_BLACK)
+
+    draw.text((rx, y0 + 95), "Rain today", font=font_label, fill=_EINK_BLACK)
+    rain_str = _eink_fmt(live_v("rain_today"), " in", "%.2f")
+    draw.text((rx, y0 + 130), rain_str, font=font_small, fill=_EINK_BLUE)
+
+    draw.text((rx, y0 + 175), "Pressure", font=font_label, fill=_EINK_BLACK)
+    pressure_str = _eink_fmt(live_v("pressure"), " inHg", "%.2f")
+    draw.text((rx, y0 + 210), pressure_str, font=font_small, fill=_EINK_BLACK)
+    _eink_draw_trend_arrow(draw, rx + 230, y0 + 222, live_v("pressure_trend"), _EINK_BLACK)
+
+    draw.text((rx, y0 + 255), "Humidity / Dew", font=font_label, fill=_EINK_BLACK)
+    draw.text(
+        (rx, y0 + 290),
+        _eink_fmt(live_v("humidity"), "%") + " / " + _eink_fmt(live_v("dewpoint"), "°"),
+        font=font_small, fill=_EINK_BLACK,
+    )
+
+    # Bottom strip: 24h sparkline, sunrise/sunset, updated stamp.
+    strip_y = _EINK_H - 70
+    draw.line([(0, strip_y), (_EINK_W, strip_y)], fill=_EINK_BLACK, width=2)
+    _eink_draw_sparkline(draw, temp_series, 20, strip_y + 10, 380, 50, _EINK_BLACK)
+
+    # sunrise/sunset: the design spec calls for these from "the daily
+    # forecast entry", but map_forecasts's daily entries only ever carry
+    # t/hi/lo/cond/precip_pct (see _map_daily_entry) — there is no
+    # sunrise/sunset key anywhere upstream today. Reading it defensively via
+    # .get() means this renders "—" now and lights up for free the day a
+    # forecast source adds those fields, without another code change here.
+    sunrise, sunset = _eink_fmt_str(daily0.get("sunrise")), _eink_fmt_str(daily0.get("sunset"))
+    sun_str = "sun " + sunrise + " / " + sunset
+    draw.text((430, strip_y + 10), sun_str, font=font_small, fill=_EINK_BLACK)
+
+    generated_at = now_payload.get("generated_at")
+    try:
+        stamp = None
+        if generated_at is not None:
+            stamp = datetime.fromtimestamp(generated_at).strftime("%H:%M")
+    except (TypeError, ValueError, OSError, OverflowError):
+        stamp = None
+    stamp_text = "updated " + (stamp or "—")
+    stamp_w = draw.textlength(stamp_text, font=font_small)
+    draw.text((_EINK_W - 20 - stamp_w, strip_y + 10), stamp_text, font=font_small, fill=_EINK_BLACK)
+
+    return img
+
+
+def render_eink(now_payload, history):
+    """Render the 800x480 Spectra-6 e-ink frame (see SPECTRA6) from one
+    `/api/now`-shaped payload plus a `history["series"]`-shaped dict (the
+    HISTORY["24h"] cache) for the temp sparkline. Always returns an RGB
+    image, exactly 800x480, with every pixel quantized to SPECTRA6.
+
+    Never raises: composing the frame is wrapped, and any exception falls
+    back to the last successfully rendered frame (module global
+    `_eink_last_good_image`) — or, on the very first-ever failure, before
+    anything has rendered successfully, a blank frame reading "wx-page
+    starting".
+    """
+    global _eink_last_good_image
+
+    from PIL import Image, ImageDraw
+
+    try:
+        img = _eink_quantize(_eink_body(now_payload, history))
+        _eink_last_good_image = img
+        return img
+    except Exception:
+        log.exception("render_eink failed; serving last-good frame")
+        if _eink_last_good_image is not None:
+            return _eink_last_good_image
+        img = Image.new("RGB", (_EINK_W, _EINK_H), _EINK_WHITE)
+        draw = ImageDraw.Draw(img)
+        draw.text((260, 220), "wx-page starting", font=_eink_find_font(32), fill=_EINK_BLACK)
+        return _eink_quantize(img)
+
+
+def _eink_png_bytes(store, history_meta_fn, now):
+    """PNG bytes for /eink.png, re-rendered at most every _EINK_REFRESH_S
+    seconds (cached alongside the timestamp of that render). Falls back to
+    the last cached bytes if building/encoding this round fails for any
+    reason outside render_eink itself (e.g. store/history_meta blowing up) —
+    render_eink's own failures are already invisible to this layer since it
+    never raises.
+    """
+    if _eink_http_cache["png"] is not None and now - _eink_http_cache["at"] < _EINK_REFRESH_S:
+        return _eink_http_cache["png"]
+    try:
+        payload = build_now(store, history_meta_fn(), now)
+        img = render_eink(payload, HISTORY.get("24h"))
+        import io
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        _eink_http_cache["png"] = buf.getvalue()
+        _eink_http_cache["at"] = now
+    except Exception:
+        log.exception("eink PNG encode failed; serving last-good bytes")
+    return _eink_http_cache["png"]
+
+
 def _history_payload(span):
     """`/api/history?span=` body for one span: the cached map_statistics()
     result if poll_history has ever completed for it, else an all-empty
@@ -736,6 +1053,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, build_healthz(self.store, time.time()))
         if path == "/api/live":
             return self._api_live()
+        if path == "/eink.png":
+            return self._eink_png()
         return self._json(404, {"error": "not found"})
 
     def _api_history(self, parsed):
@@ -743,6 +1062,10 @@ class Handler(BaseHTTPRequestHandler):
         if span not in HISTORY:
             return self._json(400, {"error": "span must be one of %s" % ", ".join(HISTORY)})
         return self._json(200, _history_payload(span))
+
+    def _eink_png(self):
+        png = _eink_png_bytes(self.store, self.history_meta, time.time())
+        return self._send(200, png, "image/png")
 
     def _api_live(self):
         if self.command == "HEAD":

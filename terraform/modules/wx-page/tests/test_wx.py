@@ -284,3 +284,56 @@ def test_build_healthz_ok_thresholds():
     assert empty["ok"] is False
     assert empty["sources"]["mqtt"] is None
     assert empty["sources"]["ha"] is None
+
+
+def _now_payload(**overrides):
+    payload = {
+        "generated_at": 1000,
+        "live": {
+            "temperature_f": {"v": 72.0, "age": 5},
+            "feels_like": {"v": 70.0, "age": 5},
+            "wind_speed_mph": {"v": 8.0, "age": 5},
+            "wind_cardinal": {"v": "NW", "age": 5},
+            "rain_today": {"v": 0.1, "age": 5},
+            "pressure": {"v": 29.92, "age": 5},
+            "pressure_trend": {"v": "rising", "age": 5},
+            "humidity": {"v": 55.0, "age": 5},
+            "dewpoint": {"v": 54.0, "age": 5},
+        },
+        "forecast": {
+            "hourly": [{"cond": "sunny"}],
+            "daily": [{"hi": 80.0, "lo": 60.0, "cond": "sunny"}],
+        },
+        "alert": None,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_render_eink_exact_size():
+    img = wx.render_eink(_now_payload(), None)
+    assert img.size == (800, 480)
+    assert img.mode == "RGB"
+
+
+def test_render_eink_empty_payload_never_raises():
+    img = wx.render_eink({"live": {}, "forecast": None, "alert": None}, None)
+    assert img.size == (800, 480)
+
+
+def test_render_eink_colors_are_subset_of_spectra6():
+    img = wx.render_eink(_now_payload(), None)
+    colors = {rgb for _, rgb in img.getcolors(maxcolors=100000)}
+    assert colors <= set(wx.SPECTRA6)
+
+
+def test_render_eink_alert_adds_red_pixels():
+    no_alert = wx.render_eink(_now_payload(alert=None), None)
+    no_alert_colors = {rgb for _, rgb in no_alert.getcolors(maxcolors=100000)}
+    assert (255, 0, 0) not in no_alert_colors
+
+    with_alert = wx.render_eink(
+        _now_payload(alert={"event": "Flood Watch", "expires": None, "text": None}), None
+    )
+    with_alert_colors = {rgb for _, rgb in with_alert.getcolors(maxcolors=100000)}
+    assert (255, 0, 0) in with_alert_colors
