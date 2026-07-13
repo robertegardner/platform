@@ -7,7 +7,8 @@ Design: docs/superpowers/specs/2026-07-13-wx-page-design.md
 This module is being built incrementally (see that spec's task plan). This
 revision provides the state cache, the MQTT `sdr/davis/#` field mapping, the
 HA REST states poller, forecast mapping, 24h/7d history from HA long-term
-statistics, and the alert/GOES metadata pollers: a thread-safe `StateStore`
+statistics, the alert/GOES metadata pollers, and the HTTP API/SSE layer that
+turns all of it into a runnable service: a thread-safe `StateStore`
 that timestamps every field on update and reports `{"v": ..., "age": ...}`
 per field on snapshot (values older than `STALE_S` read back as `None` with
 the age preserved); `map_mqtt`, which turns one MQTT (topic, payload) pair
@@ -28,22 +29,39 @@ the url from whichever of `url`/`path`/`latest` is present first.
 `poll_ha_states`/`poll_forecasts`/`poll_history`/`poll_alert`/`poll_goes` +
 the generic `loop(name, interval, fn)` runner (log + sleep + continue, never
 die — the comics.py scraper_loop pattern) are the poller scaffolding; none
-of it is unit-tested, only the pure mapping functions are. The HTTP API/SSE
-server and the e-ink renderer arrive in later tasks.
+of it is unit-tested, only the pure mapping functions are.
+
+`build_now(store, history_meta, now)` assembles the `/api/now` payload,
+lifting `forecast`/`alert`/`goes` out of the live snapshot to the top level
+(value + `<key>_age`) since each is a whole dict from its own poller, not a
+scalar reading like the rest of "live". `build_healthz(store, now)` reduces
+the snapshot to `{"ok": bool, "sources": {name: age|null}}` (ok = mqtt age
+< 300 s and ha age < 120 s). `SSEBus` backs `/api/live`: `publish(fields,
+now)` merges into a per-client pending dict, delivering at most one
+merged event per second per client and never letting a slow client's queue
+back up past one pending item (drop-and-replace). All three are pure/
+injectable-`now` and unit-tested; `Handler` (routes: `/api/now`,
+`/api/history?span=`, `/healthz`, `/api/live`) and `main()` (poller
+threads + paho MQTT client + `ThreadingHTTPServer`) are thin wiring over
+them and are not unit-tested. The e-ink renderer arrives in a later task.
 
 Env: WX_PORT (8096), MQTT_HOST/MQTT_PORT/MQTT_USER/MQTT_PASSWORD (sdr/davis/#
 publisher, 192.168.6.39), HA_URL/HA_TOKEN (helpers + forecasts + history,
 polled every 15 s / 15 min / 5 min respectively), ALERT_API
 (192.168.6.84:8090, polled every 60 s), GOES_API (192.168.6.85:8095, polled
-every 5 min).
+every 5 min). `main()` exits with a clear message if HA_TOKEN is empty
+rather than let every poller quietly fail auth.
 """
 import json
 import logging
 import os
+import queue
 import threading
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 log = logging.getLogger("wx")
 
@@ -60,6 +78,17 @@ HA_TOKEN = os.environ.get("HA_TOKEN", "")
 # unauthenticated GETs — no token like HA_TOKEN needed.
 ALERT_API = os.environ.get("ALERT_API", "http://192.168.6.84:8090")
 GOES_API = os.environ.get("GOES_API", "http://192.168.6.85:8095")
+
+# sdr/davis/# MQTT publisher (see module docstring). Poller-only, like
+# HA_URL/HA_TOKEN above — main() is the only reader.
+MQTT_HOST = os.environ.get("MQTT_HOST", "192.168.6.39")
+MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
+MQTT_USER = os.environ.get("MQTT_USER", "")
+MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "")
+
+# HTTP API port (main() only).
+WX_PORT = int(os.environ.get("WX_PORT", "8096"))
+
 
 def _int(payload):
     """int() by way of float(): rtl_433/MQTT bridges often send whole
@@ -363,6 +392,128 @@ class StateStore:
         return out
 
 
+# Fields StateStore.snapshot() reports that are lifted out of "live" to the
+# top level by build_now — each has its own richer payload (a whole dict, not
+# a scalar) and its own age, so the front-end treats them separately from the
+# flat live-sensor fields.
+_LIFTED_FIELDS = ("forecast", "alert", "goes")
+
+
+def build_now(store, history_meta, now):
+    """Build the `/api/now` payload: `{"generated_at": unix, "history":
+    history_meta, "live": {...}, "forecast": ..., "forecast_age": ...,
+    "alert": ..., "alert_age": ..., "goes": ..., "goes_age": ...}`.
+
+    `forecast`/`alert`/`goes` are lifted out of `store.snapshot(now)` to the
+    top level as their value plus a sibling `<key>_age` (each already a
+    whole dict from its own poller, not a scalar reading — unlike the live
+    sensor fields, which stay nested under "live" as `{"v": ..., "age":
+    ...}`). `history_meta` is opaque here: the HISTORY 24h/7d cache lives at
+    module level, not in StateStore, so its freshness has to be computed by
+    the caller and passed straight through, not derived from `store`.
+    """
+    live = store.snapshot(now)
+    out = {"generated_at": int(now), "history": history_meta}
+    for key in _LIFTED_FIELDS:
+        field = live.pop(key)
+        out[key] = field["v"]
+        out[key + "_age"] = field["age"]
+    out["live"] = live
+    return out
+
+
+class SSEBus:
+    """Coalescing pub/sub backing `/api/live`.
+
+    Each attached client gets its own `queue.Queue(maxsize=1)`. `publish`
+    merges the given fields into every client:
+
+    - If a client already has an unconsumed item sitting in its queue (it
+      hasn't been read yet), the new fields are merged into that item in
+      place — drop-and-replace, so a slow/backlogged client's queue never
+      holds more than one pending event, and that one event is the union of
+      everything published since it was last read.
+    - If a client's queue is empty (caught up), delivery is throttled to at
+      most once per `interval` seconds: fields published sooner than that
+      are buffered in a per-client pending dict and merged into the next
+      delivery, rather than flooding a fast reader with one event per
+      publish call.
+
+    `now` is an explicit argument on every call — like `StateStore.update`/
+    `snapshot` — so tests can drive it with simulated time instead of the
+    wall clock.
+    """
+
+    def __init__(self, interval=1.0):
+        self._interval = interval
+        self._lock = threading.Lock()
+        self._clients = []  # each: {"queue": Queue(1), "pending": {}, "last_sent": float|None}
+
+    def attach(self):
+        client = {"queue": queue.Queue(maxsize=1), "pending": {}, "last_sent": None}
+        with self._lock:
+            self._clients.append(client)
+        return client["queue"]
+
+    def detach(self, q):
+        """Drop a client (its queue, as returned by attach()) — called when
+        an SSE connection closes so publish() stops bothering with it."""
+        with self._lock:
+            self._clients = [c for c in self._clients if c["queue"] is not q]
+
+    def publish(self, fields, now):
+        with self._lock:
+            for c in self._clients:
+                try:
+                    backlog = c["queue"].get_nowait()
+                except queue.Empty:
+                    backlog = None
+                if backlog is not None:
+                    c["queue"].put_nowait({**backlog, **fields})
+                    continue
+                if c["last_sent"] is None or now - c["last_sent"] >= self._interval:
+                    c["queue"].put_nowait({**c["pending"], **fields})
+                    c["pending"] = {}
+                    c["last_sent"] = now
+                else:
+                    c["pending"].update(fields)
+
+
+# Fields that feed /healthz's "mqtt"/"ha" source ages: the freshest (min-age)
+# reading among each group stands in for "is this feed alive at all".
+_MQTT_SOURCE_FIELDS = tuple(_MQTT_FIELDS) + _HEALTH_FIELDS
+_HA_SOURCE_FIELDS = tuple(HA_ENTITIES.values())
+
+
+def _min_age(snapshot, fields):
+    ages = [snapshot[f]["age"] for f in fields if snapshot[f]["age"] is not None]
+    return min(ages) if ages else None
+
+
+def build_healthz(store, now):
+    """Build the `/healthz` payload: `{"ok": bool, "sources": {name:
+    age|null}}`. "sources" reports the freshest age among each feed's
+    fields — "mqtt" (the sdr/davis/# fields), "ha" (the /api/states
+    helpers) — plus the forecast/alert/goes ages directly. `ok` is true
+    only when both mqtt age < 300 s and ha age < 120 s; a feed that has
+    never reported (age None) is treated as not ok, never as fresh.
+    """
+    snap = store.snapshot(now)
+    mqtt_age = _min_age(snap, _MQTT_SOURCE_FIELDS)
+    ha_age = _min_age(snap, _HA_SOURCE_FIELDS)
+    ok = mqtt_age is not None and mqtt_age < 300 and ha_age is not None and ha_age < 120
+    return {
+        "ok": ok,
+        "sources": {
+            "mqtt": mqtt_age,
+            "ha": ha_age,
+            "forecast": snap["forecast"]["age"],
+            "alert": snap["alert"]["age"],
+            "goes": snap["goes"]["age"],
+        },
+    }
+
+
 # ---- Pollers ----------------------------------------------------------------
 # Not unit-tested (network I/O) — only the pure mapping functions above are.
 # Every poller follows the comics.py scraper_loop pattern: an exception logs
@@ -378,9 +529,15 @@ def _ha_get(path):
 
 
 def poll_ha_states(store):
-    """One /api/states poll: fetch, map, and push every field into store."""
-    now = time.time()
+    """One /api/states poll: fetch, map, and push every field into store.
+
+    `now` is captured AFTER the fetch, not before — timestamping fields with
+    the moment the data actually arrived, not the moment we started asking
+    for it, keeps the reported age from under-counting the fetch's own
+    latency (reviewer finding, carried over from Task 3).
+    """
     states = _ha_get("/api/states")
+    now = time.time()
     mapped = map_ha_states(states)
     for field, value in mapped.items():
         store.update(field, value, now)
@@ -408,10 +565,14 @@ _FORECASTS_PATH = "/api/services/weather/get_forecasts?return_response"
 
 def poll_forecasts(store):
     """One forecast poll: two weather.get_forecasts service calls (hourly +
-    daily), mapped and pushed into store as a single "forecast" field."""
-    now = time.time()
+    daily), mapped and pushed into store as a single "forecast" field.
+
+    `now` is captured after both fetches complete, same reasoning as
+    poll_ha_states.
+    """
     hourly_resp = _ha_post(_FORECASTS_PATH, {"entity_id": FORECAST_HOURLY_ENTITY, "type": "hourly"})
     daily_resp = _ha_post(_FORECASTS_PATH, {"entity_id": FORECAST_DAILY_ENTITY, "type": "daily"})
+    now = time.time()
     store.update("forecast", map_forecasts(hourly_resp, daily_resp), now)
 
 
@@ -480,16 +641,24 @@ def _get_json(url):
 
 def poll_alert(store):
     """One /api/alert poll: fetch, map, and push the "alert" field (None
-    when there is no active/unexpired alert)."""
-    now = time.time()
+    when there is no active/unexpired alert).
+
+    `now` is captured after the fetch (same reasoning as poll_ha_states) and
+    reused both as map_alert's expiry-check clock and the store timestamp —
+    a single fetch should have one consistent "as of" instant.
+    """
     body = _get_json(ALERT_API + "/api/alert")
+    now = time.time()
     store.update("alert", map_alert(body, now), now)
 
 
 def poll_goes(store):
-    """One /api/goes/latest poll: fetch, map, and push the "goes" field."""
-    now = time.time()
+    """One /api/goes/latest poll: fetch, map, and push the "goes" field.
+
+    `now` is captured after the fetch (same reasoning as poll_ha_states).
+    """
     body = _get_json(GOES_API + "/api/goes/latest")
+    now = time.time()
     store.update("goes", map_goes_meta(body), now)
 
 
@@ -504,3 +673,151 @@ def loop(name, interval, fn):
         except Exception:  # noqa: BLE001 — never let a poller die
             log.exception("%s poll failed", name)
         time.sleep(interval)
+
+
+# ---- HTTP -------------------------------------------------------------------
+# Handler + main() are not unit-tested (sockets/threads/network) — only the
+# pure build_now/build_healthz/SSEBus logic above is. Handler is deliberately
+# thin: every route just calls one of those pure functions and serializes the
+# result; the routing/socket plumbing itself has nothing worth unit-testing.
+def _history_payload(span):
+    """`/api/history?span=` body for one span: the cached map_statistics()
+    result if poll_history has ever completed for it, else an all-empty
+    series (every HISTORY_STATS metric present, so shape stays stable) —
+    "not fetched yet" is presented the same way a mid-series gap is: absence,
+    never a fabricated value.
+    """
+    cached = HISTORY.get(span)
+    if cached is not None:
+        return cached
+    return {"span": span, "series": {metric: [] for metric in HISTORY_STATS}}
+
+
+class Handler(BaseHTTPRequestHandler):
+    """Routes: GET /api/now, /api/history?span=24h|7d, /healthz, /api/live
+    (SSE). 404 otherwise. `store`/`bus`/`history_meta` are class attributes
+    main() sets once before serve_forever — every request reads through
+    them, there is no per-request state.
+    """
+
+    server_version = "wx-page/1.0"
+
+    store = None
+    bus = None
+    history_meta = staticmethod(lambda: {})  # main() overrides with the real one
+
+    def log_message(self, *a):  # quiet — matches comics.py
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, code, obj):
+        self._send(code, json.dumps(obj), "application/json")
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        if path == "/api/now":
+            return self._json(200, build_now(self.store, self.history_meta(), time.time()))
+        if path == "/api/history":
+            return self._api_history(parsed)
+        if path == "/healthz":
+            return self._json(200, build_healthz(self.store, time.time()))
+        if path == "/api/live":
+            return self._api_live()
+        return self._json(404, {"error": "not found"})
+
+    def _api_history(self, parsed):
+        span = parse_qs(parsed.query).get("span", ["24h"])[0]
+        if span not in HISTORY:
+            return self._json(400, {"error": "span must be one of %s" % ", ".join(HISTORY)})
+        return self._json(200, _history_payload(span))
+
+    def _api_live(self):
+        q = self.bus.attach()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            while True:
+                fields = q.get()
+                self.wfile.write(("data: %s\n\n" % json.dumps(fields)).encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # client went away — just stop, nothing to clean up but the queue
+        finally:
+            self.bus.detach(q)
+
+
+def main():
+    # Reviewer finding carried over from Task 3: fail fast and clearly rather
+    # than let every poller quietly 401 forever with an empty token.
+    if not HA_TOKEN:
+        raise SystemExit(
+            "HA_TOKEN is empty — set it in the environment (or /etc/wx-page/wx.env) "
+            "before starting wx-page"
+        )
+
+    store = StateStore()
+    bus = SSEBus()
+
+    def _history_meta():
+        return {span: HISTORY[span] is not None for span in HISTORY}
+
+    Handler.store = store
+    Handler.bus = bus
+    Handler.history_meta = staticmethod(_history_meta)
+
+    for name, interval, fn in (
+        ("ha_states", 15, lambda: poll_ha_states(store)),
+        ("forecasts", 900, lambda: poll_forecasts(store)),
+        ("history", 300, poll_history),
+        ("alert", 60, lambda: poll_alert(store)),
+        ("goes", 300, lambda: poll_goes(store)),
+    ):
+        threading.Thread(target=loop, args=(name, interval, fn), daemon=True).start()
+
+    # Imported here, not at module level, so `import wx` and the test suite
+    # never need paho installed (mirrors fetch_statistics's websockets import).
+    import paho.mqtt.client as mqtt
+
+    def _on_connect(client, userdata, flags, reason_code, properties):
+        client.subscribe("sdr/davis/#")
+
+    def _on_message(client, userdata, msg):
+        fields = map_mqtt(msg.topic, msg.payload.decode("utf-8", "replace"))
+        if not fields:
+            return
+        now = time.time()
+        for field, value in fields.items():
+            store.update(field, value, now)
+        bus.publish(fields, now)
+
+    mqtt_client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
+    if MQTT_USER:
+        mqtt_client.username_pw_set(MQTT_USER, MQTT_PASSWORD)
+    mqtt_client.on_connect = _on_connect
+    mqtt_client.on_message = _on_message
+    mqtt_client.connect(MQTT_HOST, MQTT_PORT, 60)
+    mqtt_client.loop_start()
+
+    srv = ThreadingHTTPServer(("127.0.0.1", WX_PORT), Handler)
+    log.info("wx-page HTTP API on 127.0.0.1:%d", WX_PORT)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

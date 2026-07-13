@@ -197,3 +197,90 @@ def test_map_goes_meta_missing_fields_are_none():
         "age_sec": None,
         "url": "a.jpg",
     }
+
+
+def test_build_now_lifts_forecast_alert_goes_and_keeps_live():
+    store = wx.StateStore()
+    store.update("temperature_f", 78.9, now=1000.0)
+    store.update("forecast", {"hourly": [], "daily": []}, now=1000.0)
+    store.update("alert", {"event": "Flood Watch"}, now=1000.0)
+    store.update("goes", {"age_sec": 30, "url": "x.jpg"}, now=1000.0)
+
+    result = wx.build_now(store, history_meta={"24h": True, "7d": False}, now=1010.0)
+
+    assert result["generated_at"] == 1010
+    assert result["history"] == {"24h": True, "7d": False}
+
+    assert result["forecast"] == {"hourly": [], "daily": []}
+    assert result["forecast_age"] == 10
+    assert result["alert"] == {"event": "Flood Watch"}
+    assert result["alert_age"] == 10
+    assert result["goes"] == {"age_sec": 30, "url": "x.jpg"}
+    assert result["goes_age"] == 10
+
+    # lifted fields are gone from "live"; everything else is still there.
+    assert "forecast" not in result["live"]
+    assert "alert" not in result["live"]
+    assert "goes" not in result["live"]
+    assert result["live"]["temperature_f"] == {"v": 78.9, "age": 10}
+    assert result["live"]["humidity"] == {"v": None, "age": None}  # untouched field
+
+
+def test_build_now_unset_forecast_alert_goes_are_none_with_none_age():
+    store = wx.StateStore()
+    result = wx.build_now(store, history_meta={}, now=1.0)
+    assert result["forecast"] is None and result["forecast_age"] is None
+    assert result["alert"] is None and result["alert_age"] is None
+    assert result["goes"] is None and result["goes_age"] is None
+
+
+def test_sse_bus_coalesces_burst_into_one_event():
+    # 5 separate publishes over 0.2s of simulated time, with nothing draining
+    # the queue in between, must collapse into a single queued event holding
+    # the union of all 5 fields -- never a backlog > 1.
+    bus = wx.SSEBus()
+    q = bus.attach()
+    t = 1000.0
+    for field in ({"a": 1}, {"b": 2}, {"c": 3}, {"d": 4}, {"e": 5}):
+        bus.publish(field, now=t)
+        t += 0.05
+    assert q.qsize() == 1
+    assert q.get_nowait() == {"a": 1, "b": 2, "c": 3, "d": 4, "e": 5}
+
+
+def test_sse_bus_throttles_a_draining_client_to_one_event_per_second():
+    bus = wx.SSEBus(interval=1.0)
+    q = bus.attach()
+
+    bus.publish({"a": 1}, now=1000.0)
+    assert q.get_nowait() == {"a": 1}  # first-ever publish delivers immediately
+
+    bus.publish({"b": 2}, now=1000.3)  # client drained the queue, but too soon
+    assert q.empty()
+
+    bus.publish({"c": 3}, now=1000.9)  # still under the 1 s interval
+    assert q.empty()
+
+    bus.publish({"d": 4}, now=1001.2)  # interval elapsed -> flush merged pending
+    assert q.get_nowait() == {"b": 2, "c": 3, "d": 4}
+
+
+def test_build_healthz_ok_thresholds():
+    store = wx.StateStore()
+    store.update("temperature_f", 78.9, now=1000.0)          # mqtt field
+    store.update("dewpoint", 67.9, now=1000.0)                # ha field
+    healthz = wx.build_healthz(store, now=1000.0 + 100)
+    assert healthz["ok"] is True
+    assert healthz["sources"]["mqtt"] == 100
+    assert healthz["sources"]["ha"] == 100
+
+    # HA age crosses the 120 s threshold -> not ok, even though mqtt is fine
+    stale = wx.build_healthz(store, now=1000.0 + 121)
+    assert stale["ok"] is False
+    assert stale["sources"]["ha"] == 121
+
+    # nothing ever updated -> all source ages None, not ok
+    empty = wx.build_healthz(wx.StateStore(), now=1.0)
+    assert empty["ok"] is False
+    assert empty["sources"]["mqtt"] is None
+    assert empty["sources"]["ha"] is None
