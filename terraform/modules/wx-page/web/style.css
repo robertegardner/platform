@@ -43,6 +43,47 @@
   --gap: 18px;
   --pad: clamp(18px, 2.4vw, 26px);
   --shadow: 0 18px 44px rgba(0, 0, 0, 0.42);
+
+  /* Multiplier on the hero + tile headline type. 1 normally; kiosk mode bumps
+   * it so the readout carries across a room. */
+  --type-scale: 1;
+}
+
+/* ---- Display modes (?kiosk=1, ?blur=0) — set once on <html> at boot ------ */
+
+:root.kiosk {
+  --type-scale: 1.15;
+  user-select: none;
+  -webkit-user-select: none;
+  scrollbar-width: none;
+}
+
+:root.kiosk::-webkit-scrollbar,
+:root.kiosk ::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+/* No zoom control on an unattended display — the radar band is fixed. */
+:root.kiosk .leaflet-control-zoom {
+  display: none;
+}
+
+/* Opaque fill instead of the glass blur: cheaper to composite on low-power
+ * panels. The --glass tokens stay defined; this class just overrides where
+ * they're consumed. */
+:root.no-blur .panel,
+:root.no-blur .leaflet-bar a,
+:root.no-blur .leaflet-bar a:hover {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: rgba(20, 30, 50, 0.82);
+}
+
+:root.no-blur .ring::before {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 * {
@@ -196,13 +237,14 @@ body {
 
 .alert-ribbon {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
   gap: 0.4rem 0.9rem;
   padding: 0.85rem 1.15rem;
   border-radius: 14px;
   background: color-mix(in srgb, var(--alert-red) 20%, transparent);
   border: 1px solid color-mix(in srgb, var(--alert-red) 55%, transparent);
+  /* A solid red seam on the leading edge reads as an NWS band, not a tint. */
+  border-left: 4px solid var(--alert-red);
   color: var(--text-hi);
 }
 
@@ -210,13 +252,36 @@ body {
   display: none;
 }
 
+/* Pulse once when the ribbon first appears (re-armed only on hidden -> shown
+ * in renderAlert). prefers-reduced-motion suppresses it via the global rule. */
+.alert-ribbon--enter {
+  animation: alert-enter 2s ease-out 1;
+}
+
+@keyframes alert-enter {
+  0%,
+  100% {
+    box-shadow: var(--shadow);
+  }
+  30%,
+  70% {
+    box-shadow: var(--shadow), 0 0 20px color-mix(in srgb, var(--alert-red) 42%, transparent);
+  }
+}
+
 .alert-ribbon__event {
+  flex: none;
   font-weight: 700;
   letter-spacing: 0.02em;
   color: color-mix(in srgb, var(--alert-red) 62%, var(--text-hi));
 }
 
 .alert-ribbon__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text-lo);
   font-size: 0.9rem;
 }
@@ -243,7 +308,7 @@ body {
 }
 
 .hero__temp {
-  font-size: clamp(4rem, 13vw, 8.6rem);
+  font-size: calc(clamp(4rem, 13vw, 8.6rem) * var(--type-scale));
   font-weight: 200;
   line-height: 0.9;
   letter-spacing: -0.02em;
@@ -399,7 +464,7 @@ body {
   align-items: baseline;
   gap: 0.15rem;
   margin-top: auto;
-  font-size: clamp(2rem, 4.4vw, 2.7rem);
+  font-size: calc(clamp(2rem, 4.4vw, 2.7rem) * var(--type-scale));
   font-weight: 300;
   color: var(--text-hi);
 }
@@ -461,6 +526,24 @@ body {
   margin-top: auto;
 }
 
+/* The ring lives in the UV tile but its fill encodes solar irradiance, not
+ * UV — this caption names that so the encoding isn't a guess. */
+.tile__ringwrap {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.ring__caption {
+  font-size: 0.56rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
 .ring {
   --deg: 0deg;
   position: relative;
@@ -497,26 +580,80 @@ body {
   color: var(--text-hi);
 }
 
-/* ---- Deferred shells ----------------------------------------------------- */
+/* ---- GOES satellite card ------------------------------------------------- */
 
-.shell {
+.goes-card {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  gap: 0.7rem;
   min-height: 200px;
-  background: color-mix(in srgb, var(--glass-fill) 60%, transparent);
-  border-style: dashed;
 }
 
-.shell--wide {
-  min-height: 150px;
+.goes-card__link {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  flex: 1;
+  min-height: 0;
+  text-decoration: none;
+  color: inherit;
 }
 
-.shell__hint {
-  align-self: flex-start;
+/* Fixed 16:10 window so the full-disk image always seats the same, cropped
+ * (object-fit: cover) rather than letterboxed. */
+.goes-card__frame {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: calc(var(--glass-radius) - 8px);
+  overflow: hidden;
+  background: var(--sky);
+  border: 1px solid var(--glass-border);
+}
+
+.goes-card__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.goes-card__img.hidden {
+  display: none;
+}
+
+/* Quiet stand-in when there's no image yet or a load fails — never the
+ * browser's broken-image icon. */
+.goes-card__placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
   font-size: 0.78rem;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   color: var(--text-faint);
+}
+
+.goes-card__placeholder.hidden {
+  display: none;
+}
+
+.goes-card__caption {
+  font-size: 0.8rem;
+  letter-spacing: 0.03em;
+  color: var(--text-lo);
+  font-variant-numeric: tabular-nums;
+}
+
+.goes-card__link:hover .goes-card__frame {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--glass-border));
+}
+
+.goes-card__link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 6px;
 }
 
 /* ---- Condition glyphs (forecast strip + daily row) ------------------------ */

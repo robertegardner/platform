@@ -149,7 +149,10 @@
         <article class="panel tile tile--uv" aria-label="UV and solar">
           <span class="label">UV Index</span>
           <div class="tile__uv">
-            <div class="ring" id="uv-ring"><span class="ring__value" id="uv-value">—</span></div>
+            <div class="tile__ringwrap">
+              <div class="ring" id="uv-ring"><span class="ring__value" id="uv-value">—</span></div>
+              <span class="ring__caption">solar</span>
+            </div>
             <div class="tile__uvmeta">
               <span class="faint">Solar</span>
               <span id="solar-value">—</span>
@@ -176,17 +179,24 @@
         <div id="map-note" class="map-note hidden"></div>
       </section>
 
-      <!-- Deferred zone: styled shell filled by a later build. -->
-      <section id="goes" class="panel shell" aria-label="GOES satellite">
+      <!-- GOES-19 self-received full-disk image; whole card opens the archive. -->
+      <section id="goes" class="panel goes-card" aria-label="GOES satellite">
         <span class="label">GOES</span>
-        <span class="shell__hint">coming online</span>
+        <a class="goes-card__link" href="https://goes.rg2.io" target="_blank" rel="noopener"
+           aria-label="Open the GOES image archive">
+          <span class="goes-card__frame">
+            <img id="goes-img" class="goes-card__img hidden" alt="Latest GOES-19 full-disk image" />
+            <span id="goes-placeholder" class="goes-card__placeholder">Image offline</span>
+          </span>
+          <span class="goes-card__caption" id="goes-caption">GOES-19</span>
+        </a>
       </section>
       <section id="forecast" class="panel forecast" aria-label="Forecast">
         <span class="label">Forecast</span>
         <div id="forecast-hourly" class="forecast__hourly"></div>
         <div id="forecast-daily" class="forecast__daily"></div>
       </section>
-      <section id="charts" class="panel shell--wide chart-panel" aria-label="History charts">
+      <section id="charts" class="panel chart-panel" aria-label="History charts">
         <div class="chart-panel__head">
           <span class="label">History</span>
           <div class="chart-tabs" role="tablist">

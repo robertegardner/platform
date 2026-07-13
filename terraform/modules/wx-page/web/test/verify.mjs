@@ -494,6 +494,129 @@ async function main() {
   const skewedSecondX = Number(skewedPath.getAttribute("d").match(/ L([\d.]+) /)[1]);
   assert(Math.abs(skewedSecondX - 10) < 0.5, `non-uniform timestamps position by time (1000/10000 -> x~10), got ${skewedSecondX}`);
 
+  // ---- 13. Alert ribbon final semantics (T14) ----------------------------
+  // A fresh instance so its alertVisible entrance-state starts clean.
+  const alertApp = await import(new URL("../app.js?verify-alert", import.meta.url));
+  const ribbon = elements.get("alert-ribbon");
+
+  // 13a. A non-null alert with no usable content (null/empty event AND text)
+  // is suppressed entirely — an empty red banner is upstream noise.
+  alertApp.renderAlert({ alert: { event: null, text: null } });
+  assert(ribbon.classList.contains("hidden"), "an alert with null event and null text is suppressed (hidden)");
+  alertApp.renderAlert({ alert: { event: "  ", text: "" } });
+  assert(ribbon.classList.contains("hidden"), "an alert with whitespace-only event and empty text is suppressed");
+  alertApp.renderAlert({ alert: null });
+  assert(ribbon.classList.contains("hidden"), "a null alert is suppressed");
+
+  // 13b. Event-only renders: one event span, ribbon shown, entrance pulse
+  // armed on the hidden -> shown transition.
+  alertApp.renderAlert({ alert: { event: "Tornado Warning", text: null } });
+  assert(!ribbon.classList.contains("hidden"), "an event-only alert renders (not hidden)");
+  assert(ribbon.children.length === 1, `an event-only alert renders exactly one span, got ${ribbon.children.length}`);
+  assert(
+    ribbon.children[0].className === "alert-ribbon__event" && ribbon.children[0].textContent === "Tornado Warning",
+    "the event-only span is the bold event, text set via textContent (not HTML)"
+  );
+  assert(ribbon.classList.contains("alert-ribbon--enter"), "the ribbon arms the entrance pulse on first appearance");
+
+  // 13c. A re-render while already visible does NOT re-arm the pulse.
+  alertApp.renderAlert({ alert: { event: "Tornado Warning", text: null } });
+  assert(
+    !ribbon.classList.contains("alert-ribbon--enter"),
+    "a re-render of an already-visible alert does not re-arm the entrance pulse"
+  );
+
+  // 13d. Text-only renders: one text span, full text mirrored into the title
+  // attr (the visible text is single-line ellipsis in CSS).
+  alertApp.renderAlert({ alert: { event: null, text: "Seek shelter immediately" } });
+  assert(!ribbon.classList.contains("hidden"), "a text-only alert renders (not hidden)");
+  assert(
+    ribbon.children.length === 1 && ribbon.children[0].className === "alert-ribbon__text",
+    "a text-only alert renders exactly the text span"
+  );
+  assert(ribbon.getAttribute("title") === "Seek shelter immediately", "the full alert text is mirrored into the title attr");
+
+  // 13e. Both present -> event + text spans.
+  alertApp.renderAlert({ alert: { event: "Flood Watch", text: "Rivers rising" } });
+  assert(ribbon.children.length === 2, `an event+text alert renders both spans, got ${ribbon.children.length}`);
+
+  // ---- 14. GOES card: url prefixing, cache-bust, placeholder (T14) --------
+  globalThis.location = { search: "" };
+  const goesApp = await import(new URL("../app.js?verify-goes", import.meta.url));
+
+  // 14a. goesCardUrl: bare service path gets the /goes proxy prefix (once);
+  // an already-prefixed path and an absolute https url pass through verbatim.
+  assert(
+    goesApp.goesCardUrl("/api/goes/latest.jpg") === "/goes/api/goes/latest.jpg",
+    "goesCardUrl prefixes a bare service path with /goes"
+  );
+  assert(goesApp.goesCardUrl("/goes/latest.jpg") === "/goes/latest.jpg", "goesCardUrl does not double-prefix");
+  assert(
+    goesApp.goesCardUrl("https://goes.rg2.io/full.jpg") === "https://goes.rg2.io/full.jpg",
+    "goesCardUrl passes an absolute https url through unchanged"
+  );
+  assert(goesApp.goesCardUrl(null) === null, "goesCardUrl(null) -> null (no image available)");
+
+  // 14b. renderGoes wires the <img> src (prefixed + cache-busted) and the age
+  // caption from payload.goes.
+  goesApp.renderGoes({ goes: { age_sec: 120, url: "/api/goes/latest.jpg" } });
+  const goesImg = elements.get("goes-img");
+  assert(
+    /^\/goes\/api\/goes\/latest\.jpg\?t=\d+$/.test(goesImg.src),
+    `renderGoes sets a /goes-prefixed, cache-busted img src, got ${goesImg.src}`
+  );
+  assert(
+    elements.get("goes-caption").textContent === "GOES-19 · 2m old",
+    `renderGoes captions the age, got "${elements.get("goes-caption").textContent}"`
+  );
+
+  // 14c. No url -> quiet placeholder, img hidden, src removed (no broken icon).
+  goesApp.renderGoes({ goes: { age_sec: null, url: null } });
+  assert(goesImg.classList.contains("hidden"), "renderGoes with no url hides the img");
+  assert(
+    !elements.get("goes-placeholder").classList.contains("hidden"),
+    "renderGoes with no url shows the quiet placeholder"
+  );
+  assert(
+    elements.get("goes-caption").textContent === "GOES-19",
+    "renderGoes with no age drops the age clause from the caption"
+  );
+
+  // ---- 15. Boot modes: ?kiosk=1 / ?blur=0 toggle <html> classes (T14) -----
+  const root = document.documentElement;
+  assert(!root.classList.contains("kiosk") && !root.classList.contains("no-blur"), "no mode classes before applyModes()");
+  globalThis.location = { search: "?kiosk=1&blur=0" };
+  const modeApp = await import(new URL("../app.js?verify-modes", import.meta.url));
+  modeApp.applyModes();
+  assert(root.classList.contains("kiosk"), "?kiosk=1 adds the kiosk class to <html>");
+  assert(root.classList.contains("no-blur"), "?blur=0 adds the no-blur class to <html>");
+
+  // ---- 16. FHSS chip: missing/null reads amber, like the battery chip (T14) --
+  const stationApp = await import(new URL("../app.js?verify-station", import.meta.url));
+  stationApp.renderNow({
+    generated_at: 1700000000,
+    forecast: {},
+    alert: null,
+    live: {}, // no fhss_locked at all -> missing
+  });
+  const chipsHtml = elements.get("station-chips").innerHTML;
+  assert(
+    /chip chip--alert"><span class="chip__label">FHSS<\/span>/.test(chipsHtml),
+    "a missing fhss_locked renders an amber (chip--alert) FHSS chip"
+  );
+  // An explicit locked reading is not an alert.
+  stationApp.renderNow({
+    generated_at: 1700000000,
+    forecast: {},
+    alert: null,
+    live: { fhss_locked: { v: true, age: 0 } },
+  });
+  const lockedHtml = elements.get("station-chips").innerHTML;
+  assert(
+    /chip"><span class="chip__label">FHSS<\/span><span class="chip__value">Locked/.test(lockedHtml),
+    "a locked fhss_locked renders a plain (non-alert) FHSS chip"
+  );
+
   console.log(`${assertions} assertions, ${failures} failures`);
   if (failures > 0) process.exit(1);
 }

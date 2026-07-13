@@ -420,6 +420,7 @@ export function renderNow(payload) {
   updateSolar(payload);
 
   renderAlert(payload);
+  renderGoes(payload);
   renderStation(payload);
 
   const stampEl = $("footer-stamp");
@@ -543,6 +544,81 @@ function updateSolar(payload) {
   }
 }
 
+// ---- GOES card ----------------------------------------------------------
+//
+// `payload.goes` is `{age_sec: int|None, url: str|None}`: metadata for the
+// latest self-received full-disk image, served through the same nginx
+// `/goes/` proxy the map underlay uses. The url may arrive as a bare service
+// path (prefix `/goes`, same as the map's wxlayer frames) or already
+// absolute (`https://goes.rg2.io/...`, used verbatim).
+
+const GOES_REFRESH_MS = 300000; // force a re-pull every 5 min even if the url is unchanged
+let goesImgUrl = null; // last prefixed url handed to the <img> (sans cache-bust)
+let goesBustAt = 0; // Date.now() of the last cache-bust
+
+// Resolve a raw goes url to something the <img> can load: absolute http(s)
+// urls pass through; a bare service path gets the `/goes` proxy prefix,
+// never doubled. Falsy input -> null (no image available).
+export function goesCardUrl(url) {
+  if (!url) return null;
+  if (/^https?:\/\//i.test(url)) return url;
+  return url.startsWith("/goes") ? url : `/goes${url}`;
+}
+
+// Append a cache-busting `t=` param so a fresh poll (or the 5 min refresh)
+// re-fetches an image the service overwrote at the same path.
+function withCacheBust(url, t) {
+  return `${url}${url.includes("?") ? "&" : "?"}t=${t}`;
+}
+
+// Wires the <img>'s load/error handlers once at boot: a failed load swaps to
+// the quiet placeholder rather than showing the browser's broken-image icon.
+export function initGoesCard() {
+  const img = $("goes-img");
+  const placeholder = $("goes-placeholder");
+  if (!img) return;
+  img.onload = () => {
+    img.classList.remove("hidden");
+    if (placeholder) placeholder.classList.add("hidden");
+  };
+  img.onerror = () => {
+    img.classList.add("hidden");
+    if (placeholder) placeholder.classList.remove("hidden");
+  };
+}
+
+export function renderGoes(payload) {
+  const caption = $("goes-caption");
+  const img = $("goes-img");
+  const placeholder = $("goes-placeholder");
+  const goes = (payload && payload.goes) || null;
+  const age = goes ? goes.age_sec : null;
+  const url = goes ? goesCardUrl(goes.url) : null;
+
+  if (caption) {
+    const ageStr = fmtAge(age);
+    caption.textContent = ageStr ? `GOES-19 · ${ageStr} old` : "GOES-19";
+  }
+
+  if (!img) return;
+  if (!url) {
+    img.removeAttribute("src");
+    img.classList.add("hidden");
+    if (placeholder) placeholder.classList.remove("hidden");
+    goesImgUrl = null;
+    return;
+  }
+
+  // Re-fetch when the url changes, or on the periodic refresh (renderNow runs
+  // every 15 s, so a >=5 min gap since the last bust triggers a fresh pull).
+  const now = Date.now();
+  if (url !== goesImgUrl || now - goesBustAt >= GOES_REFRESH_MS) {
+    goesImgUrl = url;
+    goesBustAt = now;
+    img.src = withCacheBust(url, now);
+  }
+}
+
 // Station-health chips are a single small innerHTML rebuild — cheap enough
 // that any of their five fields arriving just redraws the whole chip row.
 function updateStationChips(payload) {
@@ -595,28 +671,57 @@ function mergeLive(fields) {
   }
 }
 
-function renderAlert(payload) {
+// Whether the ribbon was visible on the previous render — drives the
+// "pulse once on first appearance" behavior: the entrance animation is
+// re-armed only on a hidden -> shown transition, never on a re-render that
+// leaves an already-visible alert in place.
+let alertVisible = false;
+
+// An /api/now `alert` can be non-null yet carry no usable content (upstream
+// noise): a null/empty event AND null/empty text is suppressed entirely — an
+// empty red banner reads as a false alarm. Event-only or text-only renders.
+export function renderAlert(payload) {
   const ribbon = $("alert-ribbon");
   if (!ribbon) return;
   const alert = payload.alert;
+  const event = alert && typeof alert === "object" && alert.event ? String(alert.event).trim() : "";
+  const text = alert && typeof alert === "object" && alert.text ? String(alert.text).trim() : "";
+
   ribbon.textContent = ""; // clear previous render
-  if (alert && typeof alert === "object") {
-    ribbon.classList.remove("hidden");
-    // Upstream alert text is external input — build nodes and assign via
-    // textContent so it can never be parsed as HTML.
-    const event = document.createElement("span");
-    event.className = "alert-ribbon__event";
-    event.textContent = alert.event || "Weather Alert";
-    ribbon.appendChild(event);
-    if (alert.text) {
-      const text = document.createElement("span");
-      text.className = "alert-ribbon__text";
-      text.textContent = alert.text;
-      ribbon.appendChild(text);
-    }
-  } else {
+
+  if (!event && !text) {
     ribbon.classList.add("hidden");
+    ribbon.classList.remove("alert-ribbon--enter");
+    ribbon.removeAttribute("title");
+    alertVisible = false;
+    return;
   }
+
+  const wasVisible = alertVisible;
+  ribbon.classList.remove("hidden");
+  // Full text lives in the title attr; the visible text is single-line
+  // ellipsis (CSS), so the whole message is still reachable on hover.
+  if (text) ribbon.setAttribute("title", text);
+  else ribbon.removeAttribute("title");
+
+  // Upstream alert text is external input — build nodes and assign via
+  // textContent so it can never be parsed as HTML.
+  if (event) {
+    const eventEl = document.createElement("span");
+    eventEl.className = "alert-ribbon__event";
+    eventEl.textContent = event;
+    ribbon.appendChild(eventEl);
+  }
+  if (text) {
+    const textEl = document.createElement("span");
+    textEl.className = "alert-ribbon__text";
+    textEl.textContent = text;
+    ribbon.appendChild(textEl);
+  }
+
+  // Re-arm the entrance pulse only when the ribbon first appears.
+  ribbon.classList.toggle("alert-ribbon--enter", !wasVisible);
+  alertVisible = true;
 }
 
 // Station-health chips. Each chip is ok (grey) or alert (amber) by the same
@@ -640,9 +745,22 @@ function renderStation(payload) {
     chip("Missed", missed.v === null ? "—" : `${missedPct.toFixed(1)}%`, missedPct !== null && missedPct > 5, missed)
   );
 
-  // FHSS radio lock.
+  // FHSS radio lock: locked=OK, unlocked=alert, missing=unknown. Both non-OK
+  // states alert amber — same missing-is-amber rule as the battery chip.
   const fhss = get("fhss_locked");
-  chips.push(chip("FHSS", fhss.v === null ? "—" : fhss.v ? "Locked" : "Unlocked", fhss.v === false, fhss));
+  let fhssText;
+  let fhssAlert;
+  if (fhss.v === true) {
+    fhssText = "Locked";
+    fhssAlert = false;
+  } else if (fhss.v === false) {
+    fhssText = "Unlocked";
+    fhssAlert = true;
+  } else {
+    fhssText = "—";
+    fhssAlert = true;
+  }
+  chips.push(chip("FHSS", fhssText, fhssAlert, fhss));
 
   // Battery: off=OK, on=low, missing=unknown (both non-OK states alert).
   const bat = get("battery_low");
@@ -1488,8 +1606,23 @@ async function tick() {
   }
 }
 
+// Boot-time display modes, read once from the query string:
+//   ?kiosk=1 — unattended wall-display mode (no scrollbars, no text
+//              selection, larger tile/hero type, no map zoom control).
+//   ?blur=0  — swap the glass backdrop-filter for an opaque fill, the same
+//              escape hatch the Lovelace build offers for low-power panels.
+// Both set a class on <html>; the CSS tokens stay put, the class overrides.
+export function applyModes() {
+  const root = document.documentElement;
+  if (!root) return;
+  if (PARAMS.get("kiosk") === "1") root.classList.add("kiosk");
+  if (PARAMS.get("blur") === "0") root.classList.add("no-blur");
+}
+
 if (typeof document !== "undefined") {
   window.addEventListener("DOMContentLoaded", () => {
+    applyModes();
+    initGoesCard();
     tick();
     setInterval(tick, REFRESH_MS);
     startLive();
