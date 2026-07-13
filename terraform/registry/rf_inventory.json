@@ -1,6 +1,6 @@
 {
   "_comment": "PHYSICAL RF-layer registry \u2014 antennas, LNAs, filters, splitters, hosts, and the wires between them. Complements terraform/registry/devices.json (the Terraform provisioning contract, which is a flat per-device list and cannot express shared antennas/splitters). SDR nodes reference a device KEY in devices.json; the rf-inventory app flags drift between the two. Edited live at rf.rg2.io (Node-RED-style editor); the phone view is exported to docs/rf-inventory.html. Do NOT hand-merge into devices.json.",
-  "version": 9,
+  "version": 11,
   "updated": "2026-07-13",
   "hosts": [
     {
@@ -11,8 +11,8 @@
       "model": "Raspberry Pi 5 (attic)",
       "role": "FM/AM/scanner/NWR acquisition",
       "draw_w": 9,
-      "usb_budget": "externally-powered SDR hub; thermally throttling (0xe0006, 84.5\u00b0C)",
-      "notes": "Bare-metal acquisition node (pi-acquisition). Serves dx-R2/HF+/Airspy-R2 over SoapyRemote. wlan0 OFF."
+      "usb_budget": "2x PoE-powered SDR hubs (bus1 + bus3); thermally throttling (0xe0006, 84.5\u00b0C)",
+      "notes": "Bare-metal acquisition node (pi-acquisition). Serves dx-R2/HF+/Airspy-R2 over SoapyRemote + AIS V4 over rtl_tcp :1234. wlan0 OFF."
     },
     {
       "id": "host-goes",
@@ -22,8 +22,8 @@
       "model": "Raspberry Pi 5 (PoE, outdoor)",
       "role": "GOES + Meteor + AIS",
       "draw_w": 9,
-      "usb_budget": "throttled=0x0; 3 dongles on separate USB2 hubs, usb_max_current_enable=1",
-      "notes": "GOES decodes on-Pi (SatDump live). Meteor + AIS decode-on-Pi (jittery ~40 Mbps wireless bridge to rack)."
+      "usb_budget": "throttled=0x0; 2 dongles direct on separate USB2 buses (no hub since 2026-07-12), usb_max_current_enable=1",
+      "notes": "GOES decodes on-Pi (SatDump live). Meteor decode-on-Pi (jittery ~40 Mbps wireless bridge to rack). AIS left 2026-07-11."
     },
     {
       "id": "host-p24",
@@ -43,7 +43,7 @@
       "model": "LXC 908 on beelink-proxmox",
       "role": "indoor USB audition",
       "usb_budget": "privileged LXC, USB passthrough (the one sanctioned privileged CT)",
-      "notes": "NWR001 audition on the 162.5 whip. AIS V4 previously here (now relocated to goes.srvr)."
+      "notes": "NWR001 on the 162.5 whip + DAVIS1 XTR (433/915, unprovisioned) on beelink USB. AIS V4 relocated to radio.srvr (attic hub #2)."
     },
     {
       "id": "host-weather",
@@ -229,16 +229,16 @@
       "ports": 4,
       "powered": "PoE (RTL8153 ethernet = power feed)",
       "draw_w": 8,
-      "notes": "radio.srvr bus1. HF+ on p1, Airspy-R2 on p3, RTL8153 LAN on p4 (its ethernet cable is the PoE power feed). Confirmed via lsusb -t 2026-07-11."
+      "notes": "radio.srvr bus1. HF+ on p1, SMArTee XTR ISM001 on p2 (unprovisioned), Airspy-R2 on p3, RTL8153 LAN on p4 (its ethernet cable is the PoE power feed). Confirmed via lsusb -t 2026-07-13."
     },
     {
       "id": "hub-goes",
-      "name": "/AIS USB hub",
+      "name": "Attic SDR hub #2 (ex-GOES)",
       "model": "Genesys Logic 05e3:0610 4-port USB2 (PoE)",
       "ports": 4,
       "powered": "PoE (RTL8153 ethernet = power feed)",
       "draw_w": 8,
-      "notes": "goes.srvr bus1. GOES XTR (47360874) on p1, AIS V4 (AIS001) on p3, RTL8153 LAN on p4 (=PoE power feed, NEVER unplug). Isolates GOES+AIS on bus1 so Meteor sits alone on bus3 \u2014 the conducted-RFI fix. Confirmed via lsusb -t 2026-07-11."
+      "notes": "MOVED goes.srvr -> radio.srvr (attic) 2026-07-12 with the AIS V4; now radio.srvr bus3. dx-R2 on p1, AIS V4 (AIS001) on p3, RTL8153 LAN on p4 (=PoE power feed, NEVER unplug). goes.srvr now runs hub-less. Confirmed via lsusb -t 2026-07-13."
     }
   ],
   "poe_sources": [
@@ -432,7 +432,7 @@
     {
       "id": "n-sdr-aisgoes",
       "kind": "sdr",
-      "ref_id": "rtl-v4-ais-goes",
+      "ref_id": "rtl-v4-ais-attic",
       "x": 832,
       "y": 327
     },
@@ -574,7 +574,7 @@
     {
       "id": "n-sdr-1",
       "kind": "sdr",
-      "ref_id": "davis-vantage",
+      "ref_id": "rtl-ism",
       "x": 764,
       "y": 413
     },
@@ -595,7 +595,7 @@
     {
       "id": "n-sdr-2",
       "kind": "sdr",
-      "ref_id": "nooelec-nwr",
+      "ref_id": "rtl-davis",
       "x": 1737,
       "y": 1338
     },
@@ -748,7 +748,7 @@
       "to_node": "n-host-p24",
       "to_port": "bus1",
       "link": "usb",
-      "notes": "readsb \u2192 Beast to rack \u2014 1090 (serial 00001090) on the Pi4 internal bus1 hub"
+      "notes": "readsb \u2192 Beast to rack \u2014 1090 (serial ADSB1090, burned 2026-07-12) on the Pi4 internal bus1 hub"
     },
     {
       "id": "e25",
@@ -765,7 +765,7 @@
       "to_node": "n-host-p24",
       "to_port": "bus1",
       "link": "usb",
-      "notes": "dump978-fa \u2192 UAT to rack \u2014 978 (serial 00000001) shares the Pi4 internal bus1 with 1090"
+      "notes": "dump978-fa \u2192 UAT to rack \u2014 978 (serial ADSB978, burned 2026-07-12) shares the Pi4 internal bus1 with 1090"
     },
     {
       "id": "e-1",
@@ -833,7 +833,8 @@
       "from_node": "n-poe-1",
       "from_port": "out",
       "to_node": "n-lna-1",
-      "to_port": "power"
+      "to_port": "power",
+      "link": "power"
     },
     {
       "id": "e-8",
@@ -847,42 +848,51 @@
       "from_node": "n-poe-radio-sw",
       "from_port": "out",
       "to_node": "n-host-radio",
-      "to_port": "power"
+      "to_port": "power",
+      "link": "power"
     },
     {
       "id": "e-10",
       "from_node": "n-poe-radio-sw",
       "from_port": "out",
       "to_node": "n-poe-1",
-      "to_port": "in"
+      "to_port": "in",
+      "link": "power"
     },
     {
       "id": "e-12",
       "from_node": "n-poe-radio-sw",
       "from_port": "out",
       "to_node": "n-host-p24",
-      "to_port": "power"
+      "to_port": "power",
+      "link": "power"
     },
     {
       "id": "e-13",
       "from_node": "n-sdr-dxr2",
       "from_port": "usb",
-      "to_node": "n-hub-radio",
-      "to_port": "p4"
+      "to_node": "n-usb-hub-1",
+      "to_port": "p1",
+      "link": "usb",
+      "notes": "SoapyRemote :55001 \u2014 dx-R2 on attic hub #2 port 1"
     },
     {
       "id": "e-16",
       "from_node": "n-sdr-goes",
       "from_port": "usb",
       "to_node": "n-host-goes",
-      "to_port": "bus1"
+      "to_port": "bus3",
+      "link": "usb",
+      "notes": "SatDump live goes_hrit on-Pi \u2014 GOES XTR (47360874) direct on Pi bus3"
     },
     {
       "id": "e-11",
       "from_node": "n-sdr-aisgoes",
       "from_port": "usb",
-      "to_node": "n-hub-radio",
-      "to_port": "p2"
+      "to_node": "n-usb-hub-1",
+      "to_port": "p3",
+      "link": "usb",
+      "notes": "rtl_tcp :1234 (rtltcp@rtl-v4-ais-attic) \u2014 AIS V4 (AIS001) on attic hub #2 port 3"
     },
     {
       "id": "e-17",
@@ -910,21 +920,26 @@
       "from_node": "n-sdr-meteor",
       "from_port": "usb",
       "to_node": "n-host-goes",
-      "to_port": "bus3"
+      "to_port": "bus1",
+      "link": "usb",
+      "notes": "rtl_tcp :1234 (Meteor decode on-Pi) \u2014 Meteor XTR (74111838) direct on Pi bus1"
     },
     {
       "id": "e-15",
       "from_node": "n-poe-radio-sw",
       "from_port": "out",
       "to_node": "n-usb-hub-1",
-      "to_port": "power"
+      "to_port": "power",
+      "link": "power"
     },
     {
       "id": "e-20",
       "from_node": "n-sdr-1",
       "from_port": "usb",
-      "to_node": "n-usb-hub-1",
-      "to_port": "p1"
+      "to_node": "n-hub-radio",
+      "to_port": "p2",
+      "link": "usb",
+      "notes": "SMArTee XTR ISM001 on hub port 2 \u2014 unprovisioned (no source unit yet)"
     },
     {
       "id": "e-21",
@@ -938,7 +953,18 @@
       "from_node": "n-sdr-2",
       "from_port": "usb",
       "to_node": "n-host-indoor",
-      "to_port": "bus1"
+      "to_port": "bus1",
+      "link": "usb",
+      "notes": "SMArTee XTR DAVIS1 direct on beelink bus1 \u2014 unprovisioned (no source unit yet)"
+    },
+    {
+      "id": "e-23",
+      "from_node": "n-usb-hub-1",
+      "from_port": "uplink",
+      "to_node": "n-host-radio",
+      "to_port": "bus3",
+      "link": "usb",
+      "notes": "Genesys hub #2 uplink \u2192 Pi bus3 (shared by dx-R2 + AIS V4)"
     }
   ]
 }
