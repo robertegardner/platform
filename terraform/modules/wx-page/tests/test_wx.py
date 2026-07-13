@@ -95,3 +95,26 @@ def test_map_forecasts():
         {"t": 1783987200, "hi": 79.0, "lo": None, "cond": "rainy", "precip_pct": 80},
         {"t": 1784073600, "hi": 81.0, "lo": 60.0, "cond": None, "precip_pct": None},
     ]
+
+
+def test_map_statistics():
+    result = {
+        "sensor.davis_temperature": [
+            {"start": 1760000000000, "mean": 78.1, "max": 79.0, "min": 77.0},
+            {"start": 1760000300000, "mean": None, "max": None, "min": None},  # gap: no reading
+        ],
+        "sensor.davis_rain_total": [
+            {"start": 1760000000000, "mean": 0.2, "max": 0.5, "min": 0.0},
+        ],
+        # sensor.davis_dewpoint, wind, gust, pressure, solar, uv all absent
+        # entirely -> empty series, no KeyError.
+    }
+
+    out = wx.map_statistics(result, "24h")
+
+    assert out["span"] == "24h"
+    series = out["series"]
+    assert series["temp"] == [[1760000000, 78.1], [1760000300, None]]
+    assert series["rain"] == [[1760000000, 0.5]]  # rain uses "max", not "mean"
+    assert series["dew"] == []
+    assert set(series.keys()) == set(wx.HISTORY_STATS.keys())

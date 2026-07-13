@@ -6,25 +6,30 @@ Design: docs/superpowers/specs/2026-07-13-wx-page-design.md
 
 This module is being built incrementally (see that spec's task plan). This
 revision provides the state cache, the MQTT `sdr/davis/#` field mapping, the
-HA REST states poller, and forecast mapping: a thread-safe `StateStore` that
-timestamps every field on update and reports `{"v": ..., "age": ...}` per
-field on snapshot (values older than `STALE_S` read back as `None` with the
-age preserved); `map_mqtt`, which turns one MQTT (topic, payload) pair into a
-`{field: value}` dict, dropping anything unknown or malformed; `map_ha_states`,
-which does the same for a `/api/states` response against the `HA_ENTITIES`
-table; and `map_forecasts`, which turns the pair of
-`weather.get_forecasts?return_response` JSON bodies (hourly + daily) into
-`{"hourly": [...12], "daily": [...7]}`. `poll_ha_states`/`poll_forecasts` +
-the generic `loop(name, interval, fn)` runner (log + sleep + continue, never
-die — the comics.py scraper_loop pattern) are the poller scaffolding later
-tasks' pollers (alerts, GOES) reuse; none of it is unit-tested, only the pure
+HA REST states poller, forecast mapping, and 24h/7d history from HA
+long-term statistics: a thread-safe `StateStore` that timestamps every field
+on update and reports `{"v": ..., "age": ...}` per field on snapshot (values
+older than `STALE_S` read back as `None` with the age preserved); `map_mqtt`,
+which turns one MQTT (topic, payload) pair into a `{field: value}` dict,
+dropping anything unknown or malformed; `map_ha_states`, which does the same
+for a `/api/states` response against the `HA_ENTITIES` table; `map_forecasts`,
+which turns the pair of `weather.get_forecasts?return_response` JSON bodies
+(hourly + daily) into `{"hourly": [...12], "daily": [...7]}`; and
+`map_statistics`, which turns one `recorder/statistics_during_period`
+websocket response into `{"span": ..., "series": {metric: [[unix_s,
+value|None], ...]}}` per `HISTORY_STATS`, converting HA's millisecond `start`
+to unix seconds and reading `max` (not `mean`) for the cumulative `rain`
+metric. `poll_ha_states`/`poll_forecasts`/`poll_history` + the generic
+`loop(name, interval, fn)` runner (log + sleep + continue, never die — the
+comics.py scraper_loop pattern) are the poller scaffolding later tasks'
+pollers (alerts, GOES) reuse; none of it is unit-tested, only the pure
 mapping functions are. Alerts, GOES/radar relaying, the HTTP API/SSE server,
 and the e-ink renderer arrive in later tasks.
 
 Env: WX_PORT (8096), MQTT_HOST/MQTT_PORT/MQTT_USER/MQTT_PASSWORD (sdr/davis/#
-publisher, 192.168.6.39), HA_URL/HA_TOKEN (helpers + forecasts, polled every
-15 s / 15 min respectively), WX_ALERT_URL (192.168.6.84:8090),
-WX_GOES_URL (192.168.6.85:8095).
+publisher, 192.168.6.39), HA_URL/HA_TOKEN (helpers + forecasts + history,
+polled every 15 s / 15 min / 5 min respectively), WX_ALERT_URL
+(192.168.6.84:8090), WX_GOES_URL (192.168.6.85:8095).
 """
 import json
 import logging
@@ -32,7 +37,7 @@ import os
 import threading
 import time
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 
 log = logging.getLogger("wx")
 
@@ -96,6 +101,29 @@ _HA_UNAVAILABLE_STATES = {"unknown", "unavailable"}
 # comes from pirateweather, daily from the NWS-backed kmocapeg36 entity.
 FORECAST_HOURLY_ENTITY = "weather.pirateweather"
 FORECAST_DAILY_ENTITY = "weather.kmocapeg36"
+
+# HA long-term statistics (recorder/statistics_during_period over the HA
+# websocket API) entity_ids, keyed by the metric name map_statistics reports
+# them under. Polled every 5 min by poll_history into the HISTORY cache.
+HISTORY_STATS = {
+    "temp": "sensor.davis_temperature",
+    "dew": "sensor.davis_dewpoint",
+    "wind": "sensor.davis_wind_speed",
+    "gust": "sensor.davis_wind_gust",
+    "rain": "sensor.davis_rain_total",
+    "pressure": "sensor.weewx_barometric_pressure",
+    "solar": "sensor.davis_solar_radiation",
+    "uv": "sensor.davis_uv",
+}
+
+# HA websocket endpoint, derived from HA_URL (http(s):// -> ws(s)://). Used
+# only by fetch_statistics (function-level import of `websockets` keeps this
+# module importable/testable on a machine without that package installed).
+HA_WS_URL = HA_URL.replace("http", "ws", 1) + "/api/websocket"
+
+# 24h/7d long-term-statistics cache, refreshed by poll_history every 5 min.
+# Each value is either None (not yet fetched) or a map_statistics() result.
+HISTORY = {"24h": None, "7d": None}
 
 # Every field StateStore.snapshot() reports, regardless of whether it has
 # been updated yet. Flat tuple so later tasks (forecast, alert, goes) can
@@ -218,6 +246,26 @@ def map_forecasts(hourly_resp, daily_resp):
     }
 
 
+def map_statistics(result, span):
+    """Map one `recorder/statistics_during_period` response (`result`: HA
+    statistic_id -> list of {"start": ms, "mean": .., "max": .., "min": ..}
+    rows) to `{"span": span, "series": {metric: [[unix_s, value|None], ...]}}`
+    for every metric in HISTORY_STATS. `start` arrives in milliseconds; the
+    series reports unix seconds. Every metric but "rain" reads each row's
+    "mean"; "rain" reads "max" instead (a cumulative-total sensor's max in
+    the bucket is its end-of-bucket reading). A statistic_id missing from
+    `result` entirely maps to an empty series rather than raising; a row
+    present but missing its value key maps to None (a gap), never
+    interpolated.
+    """
+    series = {}
+    for metric, statistic_id in HISTORY_STATS.items():
+        value_key = "max" if metric == "rain" else "mean"
+        rows = result.get(statistic_id, [])
+        series[metric] = [[int(row["start"] / 1000), row.get(value_key)] for row in rows]
+    return {"span": span, "series": series}
+
+
 class StateStore:
     """Thread-safe last-value cache: field -> (value, received_at_epoch)."""
 
@@ -299,6 +347,60 @@ def poll_forecasts(store):
     hourly_resp = _ha_post(_FORECASTS_PATH, {"entity_id": FORECAST_HOURLY_ENTITY, "type": "hourly"})
     daily_resp = _ha_post(_FORECASTS_PATH, {"entity_id": FORECAST_DAILY_ENTITY, "type": "daily"})
     store.update("forecast", map_forecasts(hourly_resp, daily_resp), now)
+
+
+def fetch_statistics(period, start_time, statistic_ids):
+    """One `recorder/statistics_during_period` call over the HA websocket
+    API. `period` is "5minute" or "hour"; `start_time` is an ISO 8601 UTC
+    string; `statistic_ids` is the list of HA statistic_ids to request.
+    Returns the raw `result` dict (statistic_id -> list of rows), ready for
+    map_statistics. `websockets` is imported here, not at module level, so
+    the pure map_statistics/map_* functions and the test suite never require
+    the package to be installed (mirrors the davis bridges' optional-import
+    convention).
+    """
+    import websockets.sync.client
+
+    with websockets.sync.client.connect(HA_WS_URL) as ws:
+        msg = json.loads(ws.recv())
+        if msg.get("type") != "auth_required":
+            raise RuntimeError("unexpected HA websocket greeting: %r" % msg)
+
+        ws.send(json.dumps({"type": "auth", "access_token": HA_TOKEN}))
+        msg = json.loads(ws.recv())
+        if msg.get("type") != "auth_ok":
+            raise RuntimeError("HA websocket auth failed: %r" % msg)
+
+        ws.send(json.dumps({
+            "id": 1,
+            "type": "recorder/statistics_during_period",
+            "start_time": start_time,
+            "period": period,
+            "statistic_ids": statistic_ids,
+        }))
+        while True:
+            msg = json.loads(ws.recv())
+            if msg.get("id") == 1:
+                return msg["result"]
+
+
+def poll_history():
+    """One refresh of both HISTORY cache entries: "24h" over the last 24
+    hours at "5minute" resolution, "7d" over the last 7 days at "hour"
+    resolution. Takes no arguments — unlike poll_ha_states/poll_forecasts,
+    history isn't a StateStore field, it lives in the module-level HISTORY
+    cache, so there's no store to thread through.
+    """
+    statistic_ids = list(HISTORY_STATS.values())
+    now = datetime.utcnow()
+
+    start_24h = (now - timedelta(hours=24)).isoformat() + "Z"
+    result_24h = fetch_statistics("5minute", start_24h, statistic_ids)
+    HISTORY["24h"] = map_statistics(result_24h, "24h")
+
+    start_7d = (now - timedelta(days=7)).isoformat() + "Z"
+    result_7d = fetch_statistics("hour", start_7d, statistic_ids)
+    HISTORY["7d"] = map_statistics(result_7d, "7d")
 
 
 def loop(name, interval, fn):
