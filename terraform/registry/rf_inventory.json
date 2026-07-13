@@ -1,7 +1,7 @@
 {
   "_comment": "PHYSICAL RF-layer registry \u2014 antennas, LNAs, filters, splitters, hosts, and the wires between them. Complements terraform/registry/devices.json (the Terraform provisioning contract, which is a flat per-device list and cannot express shared antennas/splitters). SDR nodes reference a device KEY in devices.json; the rf-inventory app flags drift between the two. Edited live at rf.rg2.io (Node-RED-style editor); the phone view is exported to docs/rf-inventory.html. Do NOT hand-merge into devices.json.",
-  "version": 5,
-  "updated": "2026-07-11",
+  "version": 11,
+  "updated": "2026-07-13",
   "hosts": [
     {
       "id": "host-radio",
@@ -11,8 +11,8 @@
       "model": "Raspberry Pi 5 (attic)",
       "role": "FM/AM/scanner/NWR acquisition",
       "draw_w": 9,
-      "usb_budget": "externally-powered SDR hub; thermally throttling (0xe0006, 84.5\u00b0C)",
-      "notes": "Bare-metal acquisition node (pi-acquisition). Serves dx-R2/HF+/Airspy-R2 over SoapyRemote. wlan0 OFF."
+      "usb_budget": "2x PoE-powered SDR hubs (bus1 + bus3); thermally throttling (0xe0006, 84.5\u00b0C)",
+      "notes": "Bare-metal acquisition node (pi-acquisition). Serves dx-R2/HF+/Airspy-R2 over SoapyRemote + AIS V4 over rtl_tcp :1234. wlan0 OFF."
     },
     {
       "id": "host-goes",
@@ -22,8 +22,8 @@
       "model": "Raspberry Pi 5 (PoE, outdoor)",
       "role": "GOES + Meteor + AIS",
       "draw_w": 9,
-      "usb_budget": "throttled=0x0; 3 dongles on separate USB2 hubs, usb_max_current_enable=1",
-      "notes": "GOES decodes on-Pi (SatDump live). Meteor + AIS decode-on-Pi (jittery ~40 Mbps wireless bridge to rack)."
+      "usb_budget": "throttled=0x0; 2 dongles direct on separate USB2 buses (no hub since 2026-07-12), usb_max_current_enable=1",
+      "notes": "GOES decodes on-Pi (SatDump live). Meteor decode-on-Pi (jittery ~40 Mbps wireless bridge to rack). AIS left 2026-07-11."
     },
     {
       "id": "host-p24",
@@ -43,7 +43,7 @@
       "model": "LXC 908 on beelink-proxmox",
       "role": "indoor USB audition",
       "usb_budget": "privileged LXC, USB passthrough (the one sanctioned privileged CT)",
-      "notes": "NWR001 audition on the 162.5 whip. AIS V4 previously here (now relocated to goes.srvr)."
+      "notes": "NWR001 on the 162.5 whip + DAVIS1 XTR (433/915, unprovisioned) on beelink USB. AIS V4 relocated to radio.srvr (attic hub #2)."
     },
     {
       "id": "host-weather",
@@ -123,10 +123,10 @@
     },
     {
       "id": "ant-aiswhip",
-      "name": "AIS 162 whip",
+      "name": "whip",
       "type": "vertical whip",
-      "band": "161.975/162.025 MHz",
-      "location": "outdoor (goes.srvr)",
+      "band": "433/915",
+      "location": "attic",
       "notes": "Reused from the indoor seat; needs the FM band-stop to beat local 96.5 FM overload."
     },
     {
@@ -229,16 +229,16 @@
       "ports": 4,
       "powered": "PoE (RTL8153 ethernet = power feed)",
       "draw_w": 8,
-      "notes": "radio.srvr bus1. HF+ on p1, Airspy-R2 on p3, RTL8153 LAN on p4 (its ethernet cable is the PoE power feed). Confirmed via lsusb -t 2026-07-11."
+      "notes": "radio.srvr bus1. HF+ on p1, SMArTee XTR ISM001 on p2 (unprovisioned), Airspy-R2 on p3, RTL8153 LAN on p4 (its ethernet cable is the PoE power feed). Confirmed via lsusb -t 2026-07-13."
     },
     {
       "id": "hub-goes",
-      "name": "GOES/AIS USB hub",
+      "name": "Attic SDR hub #2 (ex-GOES)",
       "model": "Genesys Logic 05e3:0610 4-port USB2 (PoE)",
       "ports": 4,
       "powered": "PoE (RTL8153 ethernet = power feed)",
       "draw_w": 8,
-      "notes": "goes.srvr bus1. GOES XTR (47360874) on p1, AIS V4 (AIS001) on p3, RTL8153 LAN on p4 (=PoE power feed, NEVER unplug). Isolates GOES+AIS on bus1 so Meteor sits alone on bus3 \u2014 the conducted-RFI fix. Confirmed via lsusb -t 2026-07-11."
+      "notes": "MOVED goes.srvr -> radio.srvr (attic) 2026-07-12 with the AIS V4; now radio.srvr bus3. dx-R2 on p1, AIS V4 (AIS001) on p3, RTL8153 LAN on p4 (=PoE power feed, NEVER unplug). goes.srvr now runs hub-less. Confirmed via lsusb -t 2026-07-13."
     }
   ],
   "poe_sources": [
@@ -280,22 +280,22 @@
       "id": "n-ant-5120",
       "kind": "antenna",
       "ref_id": "ant-5120",
-      "x": 60,
-      "y": 70
+      "x": 57,
+      "y": 22
     },
     {
       "id": "n-flt-fmbp",
       "kind": "filter",
       "ref_id": "flt-fm-bandpass",
-      "x": 360,
-      "y": 70
+      "x": 1009,
+      "y": 55
     },
     {
       "id": "n-sdr-dxr2",
       "kind": "sdr",
       "ref_id": "dx-r2",
-      "x": 719,
-      "y": 121,
+      "x": 1332,
+      "y": 126,
       "ports": {
         "in": [
           "A",
@@ -308,43 +308,43 @@
       "id": "n-ant-amloop",
       "kind": "antenna",
       "ref_id": "ant-amloop",
-      "x": 60,
-      "y": 150
+      "x": 51,
+      "y": 111
     },
     {
       "id": "n-flt-balun",
       "kind": "filter",
       "ref_id": "flt-balun-9-1",
-      "x": 360,
-      "y": 150
+      "x": 308,
+      "y": 105
     },
     {
       "id": "n-ant-longwire",
       "kind": "antenna",
       "ref_id": "ant-longwire",
       "x": 60,
-      "y": 220
+      "y": 234
     },
     {
       "id": "n-ant-youloop",
       "kind": "antenna",
       "ref_id": "ant-youloop",
-      "x": 60,
-      "y": 300
+      "x": 1100,
+      "y": 259
     },
     {
       "id": "n-sdr-hfplus",
       "kind": "sdr",
       "ref_id": "hf-plus",
-      "x": 720,
-      "y": 300
+      "x": 1337,
+      "y": 258
     },
     {
       "id": "n-host-radio",
       "kind": "host",
       "ref_id": "host-radio",
-      "x": 1160,
-      "y": 200,
+      "x": 2002,
+      "y": 172,
       "ports": {
         "in": [
           "bus1",
@@ -356,92 +356,92 @@
       "id": "n-ant-discone",
       "kind": "antenna",
       "ref_id": "ant-discone",
-      "x": 60,
-      "y": 390
+      "x": 447,
+      "y": 491
     },
     {
       "id": "n-flt-bs-disc",
       "kind": "filter",
       "ref_id": "flt-fm-bandstop",
-      "x": 360,
-      "y": 390
+      "x": 734,
+      "y": 522
     },
     {
       "id": "n-sdr-airspyr2",
       "kind": "sdr",
       "ref_id": "airspy-r2",
-      "x": 720,
-      "y": 390
+      "x": 1333,
+      "y": 400
     },
     {
       "id": "n-ant-vdipole",
       "kind": "antenna",
       "ref_id": "ant-vdipole",
-      "x": 60,
-      "y": 470
+      "x": 1145,
+      "y": 1013
     },
     {
       "id": "n-lna-noaa",
       "kind": "lna",
       "ref_id": "lna-sawbird-noaa",
-      "x": 360,
-      "y": 470
+      "x": 1401,
+      "y": 1069
     },
     {
       "id": "n-sdr-meteor",
       "kind": "sdr",
       "ref_id": "nooelec-wx",
-      "x": 720,
-      "y": 470
+      "x": 1648,
+      "y": 1063
     },
     {
       "id": "n-ant-goesdish",
       "kind": "antenna",
       "ref_id": "ant-goesdish",
-      "x": 60,
-      "y": 540
+      "x": 1347,
+      "y": 953
     },
     {
       "id": "n-lna-goes",
       "kind": "lna",
       "ref_id": "lna-sawbird-goes",
-      "x": 360,
-      "y": 540
+      "x": 1551,
+      "y": 948
     },
     {
       "id": "n-sdr-goes",
       "kind": "sdr",
       "ref_id": "goes",
-      "x": 720,
-      "y": 540
+      "x": 1749,
+      "y": 949
     },
     {
       "id": "n-ant-aiswhip",
       "kind": "antenna",
       "ref_id": "ant-aiswhip",
-      "x": 60,
-      "y": 610
+      "x": 57,
+      "y": 364
     },
     {
       "id": "n-flt-bs-ais",
       "kind": "filter",
       "ref_id": "flt-fm-bandstop-ais",
-      "x": 360,
-      "y": 610
+      "x": 744,
+      "y": 88
     },
     {
       "id": "n-sdr-aisgoes",
       "kind": "sdr",
-      "ref_id": "rtl-v4-ais-goes",
-      "x": 720,
-      "y": 610
+      "ref_id": "rtl-v4-ais-attic",
+      "x": 832,
+      "y": 327
     },
     {
       "id": "n-host-goes",
       "kind": "host",
       "ref_id": "host-goes",
-      "x": 1160,
-      "y": 540,
+      "x": 2023,
+      "y": 963,
       "ports": {
         "in": [
           "bus1",
@@ -453,22 +453,22 @@
       "id": "n-ant-nwrwhip",
       "kind": "antenna",
       "ref_id": "ant-nwrwhip",
-      "x": 60,
-      "y": 690
+      "x": 1470,
+      "y": 1477
     },
     {
       "id": "n-sdr-nwr",
       "kind": "sdr",
       "ref_id": "nooelec-nwr",
-      "x": 720,
-      "y": 690
+      "x": 1769,
+      "y": 1461
     },
     {
       "id": "n-host-indoor",
       "kind": "host",
       "ref_id": "host-indoor",
-      "x": 1160,
-      "y": 690,
+      "x": 2061,
+      "y": 1362,
       "ports": {
         "in": [
           "bus1"
@@ -479,36 +479,36 @@
       "id": "n-ant-1090",
       "kind": "antenna",
       "ref_id": "ant-1090",
-      "x": 60,
-      "y": 760
+      "x": 41,
+      "y": 755
     },
     {
       "id": "n-sdr-adsb1090",
       "kind": "sdr",
       "ref_id": "adsb-1090",
-      "x": 720,
-      "y": 760
+      "x": 322,
+      "y": 775
     },
     {
       "id": "n-ant-978",
       "kind": "antenna",
       "ref_id": "ant-978",
-      "x": 60,
-      "y": 820
+      "x": 35,
+      "y": 851
     },
     {
       "id": "n-sdr-adsb978",
       "kind": "sdr",
       "ref_id": "adsb-978",
-      "x": 720,
-      "y": 820
+      "x": 322,
+      "y": 847
     },
     {
       "id": "n-host-p24",
       "kind": "host",
       "ref_id": "host-p24",
-      "x": 1160,
-      "y": 790,
+      "x": 619,
+      "y": 781,
       "ports": {
         "in": [
           "bus1"
@@ -519,125 +519,22 @@
       "id": "n-hub-radio",
       "kind": "usb-hub",
       "ref_id": "hub-radio",
-      "x": 920,
-      "y": 330
-    },
-    {
-      "id": "n-hub-goes",
-      "kind": "usb-hub",
-      "ref_id": "hub-goes",
-      "x": 920,
-      "y": 560
+      "x": 1652,
+      "y": 265
     },
     {
       "id": "n-poe-radio-sw",
       "kind": "poe",
       "ref_id": "poe-radio-sw",
-      "x": 1440,
-      "y": 200
+      "x": 1052,
+      "y": 656
     },
     {
       "id": "n-poe-goes-sw",
       "kind": "poe",
       "ref_id": "poe-goes-sw",
-      "x": 1440,
-      "y": 560
-    },
-    {
-      "id": "n-st-poe-sw",
-      "kind": "poe",
-      "ref_id": "poe-attic-sw",
-      "x": 240,
-      "y": 1160,
-      "staged": true
-    },
-    {
-      "id": "n-st-poe-spl",
-      "kind": "poe",
-      "ref_id": "poe-spl-attic",
-      "x": 460,
-      "y": 1160,
-      "staged": true
-    },
-    {
-      "id": "n-st-ant5120",
-      "kind": "antenna",
-      "ref_id": "ant-5120",
-      "x": 60,
-      "y": 940,
-      "staged": true
-    },
-    {
-      "id": "n-st-zfsc",
-      "kind": "splitter",
-      "ref_id": "spl-zfsc-2",
-      "x": 300,
-      "y": 940,
-      "staged": true
-    },
-    {
-      "id": "n-st-fmbp",
-      "kind": "filter",
-      "ref_id": "flt-fm-bandpass",
-      "x": 540,
-      "y": 910,
-      "staged": true
-    },
-    {
-      "id": "n-st-dxr2",
-      "kind": "sdr",
-      "ref_id": "dx-r2",
-      "x": 760,
-      "y": 910,
-      "staged": true
-    },
-    {
-      "id": "n-st-v4attic",
-      "kind": "sdr",
-      "ref_id": "rtl-v4-ais-attic",
-      "x": 760,
-      "y": 970,
-      "staged": true
-    },
-    {
-      "id": "n-st-discone",
-      "kind": "antenna",
-      "ref_id": "ant-discone",
-      "x": 60,
-      "y": 1050,
-      "staged": true
-    },
-    {
-      "id": "n-st-bs",
-      "kind": "filter",
-      "ref_id": "flt-fm-bandstop",
-      "x": 260,
-      "y": 1050,
-      "staged": true
-    },
-    {
-      "id": "n-st-lana",
-      "kind": "lna",
-      "ref_id": "lna-lana",
-      "x": 460,
-      "y": 1050,
-      "staged": true
-    },
-    {
-      "id": "n-st-4way",
-      "kind": "splitter",
-      "ref_id": "spl-4way",
-      "x": 640,
-      "y": 1050,
-      "staged": true
-    },
-    {
-      "id": "n-st-airspy",
-      "kind": "sdr",
-      "ref_id": "airspy-r2",
-      "x": 860,
-      "y": 1050,
-      "staged": true
+      "x": 1806,
+      "y": 849
     },
     {
       "id": "n-filter-1",
@@ -652,19 +549,65 @@
       "ref_id": "flt-1",
       "x": 293,
       "y": 231
+    },
+    {
+      "id": "n-splitter-1",
+      "kind": "splitter",
+      "ref_id": "spl-zfsc-2",
+      "x": 430,
+      "y": 10
+    },
+    {
+      "id": "n-lna-1",
+      "kind": "lna",
+      "ref_id": "lna-lana",
+      "x": 1025,
+      "y": 479
+    },
+    {
+      "id": "n-poe-1",
+      "kind": "poe",
+      "ref_id": "poe-spl-attic",
+      "x": 1065,
+      "y": 572
+    },
+    {
+      "id": "n-sdr-1",
+      "kind": "sdr",
+      "ref_id": "rtl-ism",
+      "x": 764,
+      "y": 413
+    },
+    {
+      "id": "n-filter-3",
+      "kind": "filter",
+      "ref_id": "flt-fm-bandstop",
+      "x": 299,
+      "y": 355
+    },
+    {
+      "id": "n-usb-hub-1",
+      "kind": "usb-hub",
+      "ref_id": "hub-goes",
+      "x": 1635,
+      "y": 439
+    },
+    {
+      "id": "n-sdr-2",
+      "kind": "sdr",
+      "ref_id": "rtl-davis",
+      "x": 1737,
+      "y": 1338
+    },
+    {
+      "id": "n-antenna-1",
+      "kind": "antenna",
+      "ref_id": "ant-aiswhip",
+      "x": 1468,
+      "y": 1350
     }
   ],
   "edges": [
-    {
-      "id": "e1",
-      "from_node": "n-ant-5120",
-      "from_port": "out",
-      "to_node": "n-flt-fmbp",
-      "to_port": "in",
-      "coax": "RG-8X",
-      "connector": "SMA",
-      "notes": "leg A \u2014 live FM"
-    },
     {
       "id": "e2",
       "from_node": "n-flt-fmbp",
@@ -691,15 +634,6 @@
       "notes": "AM loop \u2192 dx-R2 port B"
     },
     {
-      "id": "e6",
-      "from_node": "n-sdr-dxr2",
-      "from_port": "usb",
-      "to_node": "n-host-radio",
-      "to_port": "bus3",
-      "link": "usb",
-      "notes": "SoapyRemote :55001 — SDRplay dx-R2 alone on Pi bus3 (isolated from the hub)"
-    },
-    {
       "id": "e7",
       "from_node": "n-ant-youloop",
       "from_port": "out",
@@ -714,7 +648,7 @@
       "to_node": "n-hub-radio",
       "to_port": "p1",
       "link": "usb",
-      "notes": "SoapyRemote :55002 — HF+ on hub port 1"
+      "notes": "SoapyRemote :55002 \u2014 HF+ on hub port 1"
     },
     {
       "id": "e9",
@@ -725,21 +659,13 @@
       "connector": "SMA"
     },
     {
-      "id": "e10",
-      "from_node": "n-flt-bs-disc",
-      "from_port": "out",
-      "to_node": "n-sdr-airspyr2",
-      "to_port": "in",
-      "connector": "SMA"
-    },
-    {
       "id": "e11",
       "from_node": "n-sdr-airspyr2",
       "from_port": "usb",
       "to_node": "n-hub-radio",
       "to_port": "p3",
       "link": "usb",
-      "notes": "SoapyRemote :55003 (P25/ATC/ACARS/VDL2 time-share) — Airspy-R2 on hub port 3"
+      "notes": "SoapyRemote :55003 (P25/ATC/ACARS/VDL2 time-share) \u2014 Airspy-R2 on hub port 3"
     },
     {
       "id": "e-usb-hubradio",
@@ -748,7 +674,7 @@
       "to_node": "n-host-radio",
       "to_port": "bus1",
       "link": "usb",
-      "notes": "Genesys hub uplink → Pi bus1 (shared by HF+ + Airspy-R2)"
+      "notes": "Genesys hub uplink \u2192 Pi bus1 (shared by HF+ + Airspy-R2)"
     },
     {
       "id": "e12",
@@ -767,15 +693,6 @@
       "connector": "SMA"
     },
     {
-      "id": "e14",
-      "from_node": "n-sdr-meteor",
-      "from_port": "usb",
-      "to_node": "n-host-goes",
-      "to_port": "bus3",
-      "link": "usb",
-      "notes": "rtl_tcp :1234 (Meteor decode on-Pi) — Meteor XTR alone on bus3, RFI-isolated from AIS/GOES"
-    },
-    {
       "id": "e15",
       "from_node": "n-ant-goesdish",
       "from_port": "out",
@@ -792,47 +709,12 @@
       "connector": "SMA"
     },
     {
-      "id": "e17",
-      "from_node": "n-sdr-goes",
-      "from_port": "usb",
-      "to_node": "n-hub-goes",
-      "to_port": "p1",
-      "link": "usb",
-      "notes": "SatDump live goes_hrit on-Pi — GOES XTR (47360874) on hub port 1"
-    },
-    {
-      "id": "e18",
-      "from_node": "n-ant-aiswhip",
-      "from_port": "out",
-      "to_node": "n-flt-bs-ais",
-      "to_port": "in",
-      "connector": "SMA"
-    },
-    {
       "id": "e19",
       "from_node": "n-flt-bs-ais",
       "from_port": "out",
       "to_node": "n-sdr-aisgoes",
       "to_port": "in",
       "connector": "SMA"
-    },
-    {
-      "id": "e20",
-      "from_node": "n-sdr-aisgoes",
-      "from_port": "usb",
-      "to_node": "n-hub-goes",
-      "to_port": "p3",
-      "link": "usb",
-      "notes": "AIS-catcher decode-on-Pi \u2192 NMEA UDP :10110 to .83 \u2014 AIS V4 (AIS001) on hub port 3"
-    },
-    {
-      "id": "e-usb-hubgoes",
-      "from_node": "n-hub-goes",
-      "from_port": "uplink",
-      "to_node": "n-host-goes",
-      "to_port": "bus1",
-      "link": "usb",
-      "notes": "Genesys hub uplink \u2192 Pi bus1 (shared by GOES + AIS \u2014 the RFI-isolation grouping)"
     },
     {
       "id": "e21",
@@ -849,7 +731,7 @@
       "to_node": "n-host-indoor",
       "to_port": "bus1",
       "link": "usb",
-      "notes": "SoapyRemote :55006 (NWR audition) — RTL2838 on beelink internal bus1"
+      "notes": "SoapyRemote :55006 (NWR audition) \u2014 RTL2838 on beelink internal bus1"
     },
     {
       "id": "e23",
@@ -866,7 +748,7 @@
       "to_node": "n-host-p24",
       "to_port": "bus1",
       "link": "usb",
-      "notes": "readsb \u2192 Beast to rack \u2014 1090 (serial 00001090) on the Pi4 internal bus1 hub"
+      "notes": "readsb \u2192 Beast to rack \u2014 1090 (serial ADSB1090, burned 2026-07-12) on the Pi4 internal bus1 hub"
     },
     {
       "id": "e25",
@@ -883,85 +765,7 @@
       "to_node": "n-host-p24",
       "to_port": "bus1",
       "link": "usb",
-      "notes": "dump978-fa \u2192 UAT to rack \u2014 978 (serial 00000001) shares the Pi4 internal bus1 with 1090"
-    },
-    {
-      "id": "se1",
-      "from_node": "n-st-ant5120",
-      "from_port": "out",
-      "to_node": "n-st-zfsc",
-      "to_port": "in",
-      "connector": "SMA",
-      "staged": true,
-      "notes": "5120 \u2192 passive 2-way (\u22123.4 dB/leg)"
-    },
-    {
-      "id": "se2",
-      "from_node": "n-st-zfsc",
-      "from_port": "portA",
-      "to_node": "n-st-fmbp",
-      "to_port": "in",
-      "connector": "SMA",
-      "staged": true,
-      "notes": "leg A"
-    },
-    {
-      "id": "se3",
-      "from_node": "n-st-fmbp",
-      "from_port": "out",
-      "to_node": "n-st-dxr2",
-      "to_port": "A",
-      "connector": "SMA",
-      "staged": true
-    },
-    {
-      "id": "se4",
-      "from_node": "n-st-zfsc",
-      "from_port": "portB",
-      "to_node": "n-st-v4attic",
-      "to_port": "in",
-      "connector": "SMA",
-      "staged": true,
-      "notes": "leg B \u2014 no band-stop (FM is wanted on leg A)"
-    },
-    {
-      "id": "se5",
-      "from_node": "n-st-discone",
-      "from_port": "out",
-      "to_node": "n-st-bs",
-      "to_port": "in",
-      "connector": "SMA",
-      "staged": true,
-      "notes": "band-stop MUST be first"
-    },
-    {
-      "id": "se6",
-      "from_node": "n-st-bs",
-      "from_port": "out",
-      "to_node": "n-st-lana",
-      "to_port": "in",
-      "connector": "SMA",
-      "staged": true
-    },
-    {
-      "id": "se7",
-      "from_node": "n-st-lana",
-      "from_port": "out",
-      "to_node": "n-st-4way",
-      "to_port": "in",
-      "connector": "SMA\u2194F",
-      "staged": true,
-      "notes": "SMA\u2194F adapter"
-    },
-    {
-      "id": "se8",
-      "from_node": "n-st-4way",
-      "from_port": "port1",
-      "to_node": "n-st-airspy",
-      "to_port": "in",
-      "connector": "F\u2194SMA",
-      "staged": true,
-      "notes": "port 1 active; ports 2\u20134 = 75\u03a9 F term (dormant \u2192 ka9q)"
+      "notes": "dump978-fa \u2192 UAT to rack \u2014 978 (serial ADSB978, burned 2026-07-12) shares the Pi4 internal bus1 with 1090"
     },
     {
       "id": "e-1",
@@ -976,7 +780,7 @@
       "from_port": "out",
       "to_node": "n-filter-1",
       "to_port": "in",
-      "notes": "long-wire → ferrites → 9:1 balun (user live edit 2026-07-11)"
+      "notes": "long-wire \u2192 ferrites \u2192 9:1 balun (user live edit 2026-07-11)"
     },
     {
       "id": "e-2",
@@ -992,16 +796,7 @@
       "to_node": "n-host-goes",
       "to_port": "power",
       "link": "power",
-      "notes": "PoE HAT → goes.srvr Pi 5"
-    },
-    {
-      "id": "pe2",
-      "from_node": "n-poe-goes-sw",
-      "from_port": "out",
-      "to_node": "n-hub-goes",
-      "to_port": "power",
-      "link": "power",
-      "notes": "hub ethernet = PoE power feed (NEVER unplug — kills GOES + AIS)"
+      "notes": "PoE HAT \u2192 goes.srvr Pi 5"
     },
     {
       "id": "pe3",
@@ -1013,24 +808,163 @@
       "notes": "attic hub ethernet = PoE power feed"
     },
     {
-      "id": "pe-st-1",
-      "from_node": "n-st-poe-sw",
+      "id": "e-4",
+      "from_node": "n-ant-5120",
       "from_port": "out",
-      "to_node": "n-st-poe-spl",
-      "to_port": "in",
-      "link": "power",
-      "staged": true,
-      "notes": "STAGED — attic PoE → 5V splitter"
+      "to_node": "n-splitter-1",
+      "to_port": "in"
     },
     {
-      "id": "pe-st-2",
-      "from_node": "n-st-poe-spl",
+      "id": "e-5",
+      "from_node": "n-splitter-1",
+      "from_port": "portA",
+      "to_node": "n-flt-fmbp",
+      "to_port": "in"
+    },
+    {
+      "id": "e-6",
+      "from_node": "n-flt-bs-disc",
       "from_port": "out",
-      "to_node": "n-st-lana",
+      "to_node": "n-lna-1",
+      "to_port": "in"
+    },
+    {
+      "id": "e-7",
+      "from_node": "n-poe-1",
+      "from_port": "out",
+      "to_node": "n-lna-1",
       "to_port": "power",
-      "link": "power",
-      "staged": true,
-      "notes": "STAGED — 5V USB → discone LaNA"
+      "link": "power"
+    },
+    {
+      "id": "e-8",
+      "from_node": "n-lna-1",
+      "from_port": "out",
+      "to_node": "n-sdr-airspyr2",
+      "to_port": "in"
+    },
+    {
+      "id": "e-9",
+      "from_node": "n-poe-radio-sw",
+      "from_port": "out",
+      "to_node": "n-host-radio",
+      "to_port": "power",
+      "link": "power"
+    },
+    {
+      "id": "e-10",
+      "from_node": "n-poe-radio-sw",
+      "from_port": "out",
+      "to_node": "n-poe-1",
+      "to_port": "in",
+      "link": "power"
+    },
+    {
+      "id": "e-12",
+      "from_node": "n-poe-radio-sw",
+      "from_port": "out",
+      "to_node": "n-host-p24",
+      "to_port": "power",
+      "link": "power"
+    },
+    {
+      "id": "e-13",
+      "from_node": "n-sdr-dxr2",
+      "from_port": "usb",
+      "to_node": "n-usb-hub-1",
+      "to_port": "p1",
+      "link": "usb",
+      "notes": "SoapyRemote :55001 \u2014 dx-R2 on attic hub #2 port 1"
+    },
+    {
+      "id": "e-16",
+      "from_node": "n-sdr-goes",
+      "from_port": "usb",
+      "to_node": "n-host-goes",
+      "to_port": "bus3",
+      "link": "usb",
+      "notes": "SatDump live goes_hrit on-Pi \u2014 GOES XTR (47360874) direct on Pi bus3"
+    },
+    {
+      "id": "e-11",
+      "from_node": "n-sdr-aisgoes",
+      "from_port": "usb",
+      "to_node": "n-usb-hub-1",
+      "to_port": "p3",
+      "link": "usb",
+      "notes": "rtl_tcp :1234 (rtltcp@rtl-v4-ais-attic) \u2014 AIS V4 (AIS001) on attic hub #2 port 3"
+    },
+    {
+      "id": "e-17",
+      "from_node": "n-splitter-1",
+      "from_port": "portB",
+      "to_node": "n-flt-bs-ais",
+      "to_port": "in"
+    },
+    {
+      "id": "e-18",
+      "from_node": "n-ant-aiswhip",
+      "from_port": "out",
+      "to_node": "n-filter-3",
+      "to_port": "in"
+    },
+    {
+      "id": "e-19",
+      "from_node": "n-filter-3",
+      "from_port": "out",
+      "to_node": "n-sdr-1",
+      "to_port": "in"
+    },
+    {
+      "id": "e-14",
+      "from_node": "n-sdr-meteor",
+      "from_port": "usb",
+      "to_node": "n-host-goes",
+      "to_port": "bus1",
+      "link": "usb",
+      "notes": "rtl_tcp :1234 (Meteor decode on-Pi) \u2014 Meteor XTR (74111838) direct on Pi bus1"
+    },
+    {
+      "id": "e-15",
+      "from_node": "n-poe-radio-sw",
+      "from_port": "out",
+      "to_node": "n-usb-hub-1",
+      "to_port": "power",
+      "link": "power"
+    },
+    {
+      "id": "e-20",
+      "from_node": "n-sdr-1",
+      "from_port": "usb",
+      "to_node": "n-hub-radio",
+      "to_port": "p2",
+      "link": "usb",
+      "notes": "SMArTee XTR ISM001 on hub port 2 \u2014 unprovisioned (no source unit yet)"
+    },
+    {
+      "id": "e-21",
+      "from_node": "n-antenna-1",
+      "from_port": "out",
+      "to_node": "n-sdr-2",
+      "to_port": "in"
+    },
+    {
+      "id": "e-22",
+      "from_node": "n-sdr-2",
+      "from_port": "usb",
+      "to_node": "n-host-indoor",
+      "to_port": "bus1",
+      "link": "usb",
+      "notes": "SMArTee XTR DAVIS1 direct on beelink bus1 \u2014 unprovisioned (no source unit yet)"
+    },
+    {
+      "id": "e-23",
+      "from_node": "n-usb-hub-1",
+      "from_port": "uplink",
+      "to_node": "n-host-radio",
+      "to_port": "bus3",
+      "link": "usb",
+      "notes": "Genesys hub #2 uplink \u2192 Pi bus3 (shared by dx-R2 + AIS V4)"
     }
   ]
 }
