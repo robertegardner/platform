@@ -251,14 +251,23 @@ function renderAlert(payload) {
   const ribbon = $("alert-ribbon");
   if (!ribbon) return;
   const alert = payload.alert;
+  ribbon.textContent = ""; // clear previous render
   if (alert && typeof alert === "object") {
     ribbon.classList.remove("hidden");
-    ribbon.innerHTML =
-      `<span class="alert-ribbon__event">${alert.event || "Weather Alert"}</span>` +
-      (alert.text ? `<span class="alert-ribbon__text">${alert.text}</span>` : "");
+    // Upstream alert text is external input — build nodes and assign via
+    // textContent so it can never be parsed as HTML.
+    const event = document.createElement("span");
+    event.className = "alert-ribbon__event";
+    event.textContent = alert.event || "Weather Alert";
+    ribbon.appendChild(event);
+    if (alert.text) {
+      const text = document.createElement("span");
+      text.className = "alert-ribbon__text";
+      text.textContent = alert.text;
+      ribbon.appendChild(text);
+    }
   } else {
     ribbon.classList.add("hidden");
-    ribbon.innerHTML = "";
   }
 }
 
