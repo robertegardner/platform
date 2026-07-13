@@ -5,6 +5,7 @@ mod = importlib.util.module_from_spec(_s); _s.loader.exec_module(mod)
 evaluate_conflict = mod.evaluate_conflict
 network_id_for_ip = mod.network_id_for_ip
 build_reservation = mod.build_reservation
+_retry_wait = mod._retry_wait
 
 NOW = 1_800_000_000
 DAY = 86400
@@ -88,6 +89,23 @@ class TestHelpers(unittest.TestCase):
     def test_build_reservation_missing(self):
         with self.assertRaises(KeyError):
             build_reservation([], "no:such:mac", "192.168.6.96", "srv", "wx-page")
+
+
+class TestRetryWait(unittest.TestCase):
+    def test_exponential_backoff(self):
+        self.assertEqual(_retry_wait(0, 0, 0), 1)
+        self.assertEqual(_retry_wait(1, 0, 0), 2)
+        self.assertEqual(_retry_wait(2, 0, 0), 4)
+
+    def test_backoff_capped_at_8(self):
+        self.assertEqual(_retry_wait(5, 0, 0), 8)
+        self.assertEqual(_retry_wait(10, 0, 0), 8)
+
+    def test_retry_after_honored(self):
+        self.assertEqual(_retry_wait(0, 30, 0), 30)  # server's Retry-After wins over backoff
+
+    def test_jitter_added(self):
+        self.assertEqual(_retry_wait(1, 0, 0.5), 2.5)
 
 if __name__ == "__main__":
     unittest.main()
