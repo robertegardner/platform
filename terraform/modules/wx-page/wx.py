@@ -5,23 +5,26 @@ NWS alerts, and GOES/radar metadata into one live weather page for wx.rg2.io.
 Design: docs/superpowers/specs/2026-07-13-wx-page-design.md
 
 This module is being built incrementally (see that spec's task plan). This
-revision provides the state cache, the MQTT `sdr/davis/#` field mapping, and
-the first HA REST poller: a thread-safe `StateStore` that timestamps every
-field on update and reports `{"v": ..., "age": ...}` per field on snapshot
-(values older than `STALE_S` read back as `None` with the age preserved);
-`map_mqtt`, which turns one MQTT (topic, payload) pair into a `{field: value}`
-dict, dropping anything unknown or malformed; and `map_ha_states`, which does
-the same for a `/api/states` response against the `HA_ENTITIES` table.
-`poll_ha_states` + the generic `loop(name, interval, fn)` runner (log +
-sleep + continue, never die — the comics.py scraper_loop pattern) are the
-poller scaffolding later tasks' pollers (forecast, alerts, GOES) reuse; none
-of it is unit-tested, only the pure mapping functions are. Forecasts, alerts,
-GOES/radar relaying, the HTTP API/SSE server, and the e-ink renderer arrive in
-later tasks.
+revision provides the state cache, the MQTT `sdr/davis/#` field mapping, the
+HA REST states poller, and forecast mapping: a thread-safe `StateStore` that
+timestamps every field on update and reports `{"v": ..., "age": ...}` per
+field on snapshot (values older than `STALE_S` read back as `None` with the
+age preserved); `map_mqtt`, which turns one MQTT (topic, payload) pair into a
+`{field: value}` dict, dropping anything unknown or malformed; `map_ha_states`,
+which does the same for a `/api/states` response against the `HA_ENTITIES`
+table; and `map_forecasts`, which turns the pair of
+`weather.get_forecasts?return_response` JSON bodies (hourly + daily) into
+`{"hourly": [...12], "daily": [...7]}`. `poll_ha_states`/`poll_forecasts` +
+the generic `loop(name, interval, fn)` runner (log + sleep + continue, never
+die — the comics.py scraper_loop pattern) are the poller scaffolding later
+tasks' pollers (alerts, GOES) reuse; none of it is unit-tested, only the pure
+mapping functions are. Alerts, GOES/radar relaying, the HTTP API/SSE server,
+and the e-ink renderer arrive in later tasks.
 
 Env: WX_PORT (8096), MQTT_HOST/MQTT_PORT/MQTT_USER/MQTT_PASSWORD (sdr/davis/#
 publisher, 192.168.6.39), HA_URL/HA_TOKEN (helpers + forecasts, polled every
-15 s), WX_ALERT_URL (192.168.6.84:8090), WX_GOES_URL (192.168.6.85:8095).
+15 s / 15 min respectively), WX_ALERT_URL (192.168.6.84:8090),
+WX_GOES_URL (192.168.6.85:8095).
 """
 import json
 import logging
@@ -29,6 +32,7 @@ import os
 import threading
 import time
 import urllib.request
+from datetime import datetime
 
 log = logging.getLogger("wx")
 
@@ -88,10 +92,18 @@ _HA_STRING_FIELDS = {"wind_cardinal", "pressure_trend"}
 # reading, so map_ha_states drops the field rather than caching junk.
 _HA_UNAVAILABLE_STATES = {"unknown", "unavailable"}
 
+# weather.get_forecasts entity_ids (see module docstring table). Hourly
+# comes from pirateweather, daily from the NWS-backed kmocapeg36 entity.
+FORECAST_HOURLY_ENTITY = "weather.pirateweather"
+FORECAST_DAILY_ENTITY = "weather.kmocapeg36"
+
 # Every field StateStore.snapshot() reports, regardless of whether it has
 # been updated yet. Flat tuple so later tasks (forecast, alert, goes) can
-# extend it in place.
-KNOWN_FIELDS = tuple(_MQTT_FIELDS) + _HEALTH_FIELDS + tuple(HA_ENTITIES.values())
+# extend it in place. "forecast" holds the whole map_forecasts() dict as a
+# single field value (Step 5 below), not one scalar per data point.
+KNOWN_FIELDS = (
+    tuple(_MQTT_FIELDS) + _HEALTH_FIELDS + tuple(HA_ENTITIES.values()) + ("forecast",)
+)
 
 _TOPIC_PREFIX = "sdr/davis/"
 
@@ -154,6 +166,58 @@ def map_ha_states(states):
     return out
 
 
+def _forecast_unix(entry):
+    """entry["datetime"] (an ISO 8601 string) -> unix seconds, or None if the
+    key is missing/unparseable. HA always sends offset-aware ISO strings for
+    forecast entries, so plain datetime.fromisoformat is sufficient."""
+    dt_str = entry.get("datetime")
+    if dt_str is None:
+        return None
+    try:
+        return int(datetime.fromisoformat(dt_str).timestamp())
+    except (ValueError, TypeError):
+        return None
+
+
+def _map_hourly_entry(entry):
+    return {
+        "t": _forecast_unix(entry),
+        "temp": entry.get("temperature"),
+        "cond": entry.get("condition"),
+        "precip_pct": entry.get("precipitation_probability"),
+    }
+
+
+def _map_daily_entry(entry):
+    return {
+        "t": _forecast_unix(entry),
+        "hi": entry.get("temperature"),
+        "lo": entry.get("templow"),
+        "cond": entry.get("condition"),
+        "precip_pct": entry.get("precipitation_probability"),
+    }
+
+
+def _forecast_list(resp, entity_id):
+    return resp.get("service_response", {}).get(entity_id, {}).get("forecast", [])
+
+
+def map_forecasts(hourly_resp, daily_resp):
+    """Map the two `weather.get_forecasts?return_response` JSON bodies
+    (hourly for FORECAST_HOURLY_ENTITY, daily for FORECAST_DAILY_ENTITY) to
+    `{"hourly": [...], "daily": [...]}`. Hourly is truncated to 12 entries,
+    daily to 7. Each entry's `datetime` is converted to unix seconds; any
+    other missing key maps to None rather than raising. Daily `lo` comes from
+    that same entry's `templow` when present, else None.
+    """
+    hourly = _forecast_list(hourly_resp, FORECAST_HOURLY_ENTITY)
+    daily = _forecast_list(daily_resp, FORECAST_DAILY_ENTITY)
+    return {
+        "hourly": [_map_hourly_entry(e) for e in hourly[:12]],
+        "daily": [_map_daily_entry(e) for e in daily[:7]],
+    }
+
+
 class StateStore:
     """Thread-safe last-value cache: field -> (value, received_at_epoch)."""
 
@@ -206,6 +270,35 @@ def poll_ha_states(store):
     mapped = map_ha_states(states)
     for field, value in mapped.items():
         store.update(field, value, now)
+
+
+def _ha_post(path, body):
+    """POST {HA_URL}{path} with a JSON body + the long-lived token. Returns
+    parsed JSON. Twin of _ha_get for the weather.get_forecasts service call,
+    which HA only exposes via POST (?return_response), not GET."""
+    req = urllib.request.Request(
+        HA_URL + path,
+        data=json.dumps(body).encode("utf-8"),
+        method="POST",
+        headers={
+            "Authorization": "Bearer %s" % HA_TOKEN,
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+_FORECASTS_PATH = "/api/services/weather/get_forecasts?return_response"
+
+
+def poll_forecasts(store):
+    """One forecast poll: two weather.get_forecasts service calls (hourly +
+    daily), mapped and pushed into store as a single "forecast" field."""
+    now = time.time()
+    hourly_resp = _ha_post(_FORECASTS_PATH, {"entity_id": FORECAST_HOURLY_ENTITY, "type": "hourly"})
+    daily_resp = _ha_post(_FORECASTS_PATH, {"entity_id": FORECAST_DAILY_ENTITY, "type": "daily"})
+    store.update("forecast", map_forecasts(hourly_resp, daily_resp), now)
 
 
 def loop(name, interval, fn):

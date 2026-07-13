@@ -33,3 +33,65 @@ def test_map_ha_states():
     ]
     m = wx.map_ha_states(states)
     assert m == {"dewpoint": 67.9, "pressure_trend": "steady", "battery_low": False}
+
+
+def _hourly_entry(hour):
+    return {
+        "datetime": "2026-07-13T%02d:00:00+00:00" % hour,
+        "condition": "sunny",
+        "temperature": 70.0 + hour,
+        "precipitation_probability": 10,
+    }
+
+
+def test_map_forecasts():
+    hourly_resp = {
+        "service_response": {
+            "weather.pirateweather": {
+                "forecast": [_hourly_entry(h) for h in range(14)],  # 14 -> truncate to 12
+            }
+        }
+    }
+    daily_resp = {
+        "service_response": {
+            "weather.kmocapeg36": {
+                "forecast": [
+                    {
+                        "datetime": "2026-07-13T00:00:00+00:00",
+                        "condition": "partlycloudy",
+                        "temperature": 88.0,
+                        "templow": 68.0,
+                        "precipitation_probability": 20,
+                    },
+                    {
+                        "datetime": "2026-07-14T00:00:00+00:00",
+                        "condition": "rainy",
+                        "temperature": 79.0,
+                        # no templow -> lo is None
+                        "precipitation_probability": 80,
+                    },
+                    {
+                        # missing condition/precip keys entirely -> None
+                        "datetime": "2026-07-15T00:00:00+00:00",
+                        "temperature": 81.0,
+                        "templow": 60.0,
+                    },
+                ]
+            }
+        }
+    }
+
+    result = wx.map_forecasts(hourly_resp, daily_resp)
+
+    assert len(result["hourly"]) == 12
+    assert result["hourly"][0] == {
+        "t": 1783900800,
+        "temp": 70.0,
+        "cond": "sunny",
+        "precip_pct": 10,
+    }
+    assert result["daily"] == [
+        {"t": 1783900800, "hi": 88.0, "lo": 68.0, "cond": "partlycloudy", "precip_pct": 20},
+        {"t": 1783987200, "hi": 79.0, "lo": None, "cond": "rainy", "precip_pct": 80},
+        {"t": 1784073600, "hi": 81.0, "lo": 60.0, "cond": None, "precip_pct": None},
+    ]
