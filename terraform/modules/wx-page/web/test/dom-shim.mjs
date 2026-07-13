@@ -1,11 +1,15 @@
 // Minimal DOM shim for structurally verifying app.js without a browser.
 //
 // Covers exactly what app.js touches: getElementById/createElement,
-// textContent/innerHTML, classList, and a style object that supports both
-// direct property assignment (`el.style.transform = ...`) and
-// `.setProperty()/.getPropertyValue()` (used for the --accent custom
-// properties and the UV ring's --deg). Anything app.js doesn't use is left
-// out on purpose — this is a structural test harness, not a DOM polyfill.
+// createElementNS (Task 13's hand-rolled SVG charts build a real element
+// tree, not innerHTML strings), textContent/innerHTML, classList,
+// setAttribute/getAttribute (so a built <path>'s `d`/`stroke` and a built
+// <svg>'s `viewBox` are inspectable), children (appendChild), and a style
+// object that supports both direct property assignment
+// (`el.style.transform = ...`) and `.setProperty()/.getPropertyValue()`
+// (used for the --accent custom properties and the UV ring's --deg).
+// Anything app.js doesn't use is left out on purpose — this is a
+// structural test harness, not a DOM polyfill.
 
 function makeStyle() {
   const store = {};
@@ -45,10 +49,13 @@ class FakeClassList {
 }
 
 class FakeElement {
-  constructor(id) {
+  constructor(id, tag = null, ns = null) {
     this.id = id || null;
+    this.tagName = tag;
+    this.namespaceURI = ns;
     this._text = "";
     this._html = "";
+    this._attrs = {};
     this.style = makeStyle();
     this.classList = new FakeClassList();
     this.className = "";
@@ -74,7 +81,16 @@ class FakeElement {
     this.children.push(child);
     return child;
   }
-  setAttribute() {}
+  setAttribute(name, value) {
+    this._attrs[name] = String(value);
+    if (name === "class") this.className = String(value);
+  }
+  getAttribute(name) {
+    return Object.prototype.hasOwnProperty.call(this._attrs, name) ? this._attrs[name] : null;
+  }
+  removeAttribute(name) {
+    delete this._attrs[name];
+  }
 }
 
 export function installDomShim() {
@@ -88,8 +104,11 @@ export function installDomShim() {
       if (!elements.has(id)) elements.set(id, new FakeElement(id));
       return elements.get(id);
     },
-    createElement() {
-      return new FakeElement(null);
+    createElement(tag) {
+      return new FakeElement(null, tag ? String(tag).toLowerCase() : null, null);
+    },
+    createElementNS(ns, tag) {
+      return new FakeElement(null, tag ? String(tag).toLowerCase() : null, ns);
     },
     addEventListener() {},
   };

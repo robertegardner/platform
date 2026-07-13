@@ -1,7 +1,9 @@
-// Structural verification for Task 11 (live SSE + wind compass + hero
-// ticking) — no browser. Exercises the exported surface of app.js against
-// the DOM shim in ./dom-shim.mjs: the SSE merge path, wraparound-safe needle
-// rotation, reconnect backoff/cap/reset, and the mock-jitter path.
+// Structural verification for Tasks 11-13 (live SSE + wind compass + hero
+// ticking, radar/GOES map panel, forecast strip + SVG history charts) — no
+// browser. Exercises the exported surface of app.js against the DOM shim in
+// ./dom-shim.mjs: the SSE merge path, wraparound-safe needle rotation,
+// reconnect backoff/cap/reset, the mock-jitter path, the radar/GOES map's
+// pure logic, the forecast strip's DOM, and the hand-rolled chart math.
 //
 // Run: node web/test/verify.mjs
 
@@ -268,6 +270,176 @@ async function main() {
   assert(
     mapApp.scrubIndexAfterRefresh(newFrames, null) === 2,
     "scrubIndexAfterRefresh with no previous position falls back to the newest observed frame"
+  );
+
+  // ---- 8. Forecast strip DOM (T13) ---------------------------------------
+  // A fresh module instance so its own elements map starts clean, though
+  // renderForecast() doesn't touch any state shared with the earlier tests.
+  const fcApp = await import(new URL("../app.js?verify-forecast", import.meta.url));
+
+  const hourlyFixture = Array.from({ length: 12 }, (_, i) => ({
+    t: 1700000000 + i * 3600,
+    temp: 60 + i,
+    cond: i === 3 ? "some-unmapped-condition" : "sunny",
+    precip_pct: i === 0 ? 0 : 10 + i,
+  }));
+  const dailyFixture = [
+    { t: 1700000000, hi: 90, lo: 70, cond: "sunny" },
+    { t: 1700086400, hi: 95, lo: 72, cond: "sunny" }, // week max hi
+    { t: 1700172800, hi: 85, lo: 60, cond: "cloudy" }, // week min lo
+    { t: 1700259200, hi: 88, lo: 68, cond: "rainy" },
+    { t: 1700345600, hi: 80, lo: 65, cond: "pouring" },
+    { t: 1700432000, hi: 82, lo: 66, cond: "lightning" },
+    { t: 1700518400, hi: 91, lo: 74, cond: "snowy" },
+  ];
+  fcApp.renderForecast({ hourly: hourlyFixture, daily: dailyFixture });
+
+  const hourlyHtml = elements.get("forecast-hourly").innerHTML;
+  const hourlyCellCount = (hourlyHtml.match(/hourly__cell/g) || []).length;
+  assert(hourlyCellCount === 12, `renderForecast draws exactly 12 hourly cells, got ${hourlyCellCount}`);
+  assert(
+    hourlyHtml.includes("#icon-cloudy") && !hourlyHtml.includes("#icon-some-unmapped-condition"),
+    "an unrecognized hourly condition maps to the cloudy glyph, not a broken href"
+  );
+  assert(hourlyHtml.includes('class="hourly__precip faint">0%'), "a 0% precip hour renders faint, not rain-cyan");
+  assert(hourlyHtml.includes('class="hourly__precip is-wet">11%'), "a >0% precip hour (index 1, 11%) gets the is-wet class");
+
+  const dailyHtml = elements.get("forecast-daily").innerHTML;
+  const dailyCellCount = (dailyHtml.match(/daily__cell/g) || []).length;
+  assert(dailyCellCount === 7, `renderForecast draws exactly 7 daily cells, got ${dailyCellCount}`);
+  // Shared scale: weekMax hi=95 (day 1), weekMin lo=60 (day 2), span=35.
+  // Day 0 (hi 90, lo 70): top = (95-90)/35*100 = 14.3%, height = (90-70)/35*100 = 57.1%.
+  const dailyCells = dailyHtml.split('<div class="daily__cell">').slice(1);
+  const bar0 = dailyCells[0].match(/top:([\d.]+)%;height:([\d.]+)%/);
+  assert(bar0 !== null, "day 0's range bar has a top/height style");
+  assert(Math.abs(Number(bar0[1]) - 14.3) < 0.2, `day 0 bar top ~14.3%, got ${bar0 && bar0[1]}`);
+  assert(Math.abs(Number(bar0[2]) - 57.1) < 0.2, `day 0 bar height ~57.1%, got ${bar0 && bar0[2]}`);
+  // Day 1 owns the week's hottest hi -> its bar starts at the very top (0%).
+  const bar1 = dailyCells[1].match(/top:([\d.]+)%;height:([\d.]+)%/);
+  assert(Number(bar1[1]) === 0, `day 1 (week-max hi) bar top is 0%, got ${bar1[1]}`);
+  // Day 2 owns the week's coldest lo -> its bar reaches all the way down (top+height = 100%).
+  const bar2 = dailyCells[2].match(/top:([\d.]+)%;height:([\d.]+)%/);
+  assert(
+    Math.abs(Number(bar2[1]) + Number(bar2[2]) - 100) < 0.2,
+    `day 2 (week-min lo) bar reaches the bottom, top+height ~100%, got ${Number(bar2[1]) + Number(bar2[2])}`
+  );
+
+  // Missing forecast entirely -> placeholders, not a throw, still 12+7 cells.
+  fcApp.renderForecast(undefined);
+  const emptyHourlyHtml = elements.get("forecast-hourly").innerHTML;
+  assert(
+    (emptyHourlyHtml.match(/hourly__cell/g) || []).length === 12,
+    "renderForecast(undefined) still draws 12 placeholder hourly cells"
+  );
+  assert(emptyHourlyHtml.includes(">—<"), "a missing forecast's hourly cells render em-dash placeholders");
+  const emptyDailyHtml = elements.get("forecast-daily").innerHTML;
+  assert(
+    (emptyDailyHtml.match(/daily__cell/g) || []).length === 7,
+    "renderForecast(undefined) still draws 7 placeholder daily cells"
+  );
+
+  // ---- 9. svgLine / autorange / path math (T13) --------------------------
+
+  // 9a. autorange: known min/max expanded by 8% padding on each side.
+  const range = fcApp.autorange([[0, 10], [1, 20]]);
+  assert(range !== null, "autorange over finite values returns a range");
+  assert(Math.abs(range.min - 9.2) < 0.01, `autorange pads the low end by 8%, expected 9.2 got ${range.min}`);
+  assert(Math.abs(range.max - 20.8) < 0.01, `autorange pads the high end by 8%, expected 20.8 got ${range.max}`);
+  assert(fcApp.autorange([]) === null, "autorange over an empty series returns null");
+  assert(fcApp.autorange([[0, null], [1, null]]) === null, "autorange over an all-null series returns null");
+  const flatRange = fcApp.autorange([[0, 5], [1, 5]]);
+  assert(flatRange.min < 5 && flatRange.max > 5, "autorange on a flat (all-equal) series still opens a synthetic band");
+
+  // 9b. null gap produces two M segments in the rendered line path.
+  const gappy = [[0, 1], [1, null], [2, 3], [3, 4]];
+  const gapChart = fcApp.svgLine(gappy, {});
+  const gapLine = gapChart.children.find((c) => c.getAttribute("class") === "chart-line__stroke");
+  assert(gapLine !== undefined, "svgLine draws the primary line path");
+  const mCount = (gapLine.getAttribute("d").match(/M/g) || []).length;
+  assert(mCount === 2, `a null gap breaks the path into 2 "M" segments, got ${mCount}`);
+
+  // 9c. area fill closes each run down to the baseline (chart bottom, y=36).
+  const areaChart = fcApp.svgLine([[0, 5], [1, 10]], { area: true });
+  const areaPath = areaChart.children.find((c) => c.getAttribute("class") === "chart-line__area");
+  assert(areaPath !== undefined, "svgLine({area:true}) draws an area fill path");
+  const areaD = areaPath.getAttribute("d");
+  assert(areaD.includes(" 36.00 ") || areaD.trim().endsWith("36.00 Z"), `area path closes at the baseline y=36, got "${areaD}"`);
+
+  // 9d. an all-null series (and, with an overlay, both series null) renders
+  // an empty frame with a "no data yet" note instead of a chart with no line.
+  const emptyChart = fcApp.svgLine([[0, null], [1, null]], {});
+  assert(emptyChart.children.length === 1, "an all-null series renders exactly one child: the note");
+  assert(emptyChart.children[0].textContent === "no data yet", 'an all-null series renders a "no data yet" note');
+  const emptyOverlayChart = fcApp.svgLine([[0, null]], { overlay: { series: [[0, null]] } });
+  assert(
+    emptyOverlayChart.children[0].textContent === "no data yet",
+    "an all-null primary+overlay pair still renders the no-data note, not an empty overlay-only chart"
+  );
+  const overlayHasData = fcApp.svgLine([[0, null]], { overlay: { series: [[0, 7]] } });
+  assert(
+    overlayHasData.children.some((c) => c.getAttribute("class") === "chart-line__overlay"),
+    "when only the overlay series has data, the chart still renders (scaled off the overlay)"
+  );
+
+  // ---- 10. Tab switch calls fetchHistory("7d") (mock intercept) (T13) ----
+  const fetchCalls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    fetchCalls.push(url);
+    return { ok: true, json: async () => ({ span: url.includes("7d") ? "7d" : "24h", series: {} }) };
+  };
+
+  await fcApp.initHistoryPanel();
+  assert(fetchCalls.length === 1, `initHistoryPanel() fetches once on load, got ${fetchCalls.length}`);
+  assert(fetchCalls[0].includes("24h"), `initial history load requests the 24h span, got "${fetchCalls[0]}"`);
+  assert(
+    elements.get("chart-tab-24h").classList.contains("is-active"),
+    "the 24h tab starts active"
+  );
+
+  const tab7 = elements.get("chart-tab-7d");
+  await tab7.onclick();
+  assert(fetchCalls.length === 2, "clicking the 7d tab issues a second fetch");
+  assert(fetchCalls[1].includes("7d"), `the 7d tab click requests the 7d span, got "${fetchCalls[1]}"`);
+  assert(tab7.classList.contains("is-active"), "clicking the 7d tab marks it active");
+  assert(
+    !elements.get("chart-tab-24h").classList.contains("is-active"),
+    "clicking the 7d tab deactivates the 24h tab"
+  );
+
+  globalThis.fetch = realFetch;
+
+  // ---- 11. renderCharts: null-safe grid, 4 cards, rain uses the accumulation series (T13) --
+  fcApp.renderCharts({
+    span: "24h",
+    series: {
+      temp: [[0, 70], [1, 72]],
+      dew: [[0, 60], [1, 61]],
+      wind: [[0, 5], [1, 6]],
+      gust: [[0, 9], [1, 10]],
+      rain: [[0, 1.2], [1, 1.4]],
+      pressure: [[0, 30.1], [1, 30.0]],
+    },
+  });
+  const grid = elements.get("charts-grid");
+  assert(grid.children.length === 4, `renderCharts builds exactly 4 chart cards, got ${grid.children.length}`);
+  const titles = grid.children.map((card) => card.children[0].textContent);
+  assert(
+    titles.join(",") === "Temp / Dew,Wind / Gust,Rain,Pressure",
+    `renderCharts' 4 cards are Temp/Dew, Wind/Gust, Rain, Pressure in order, got ${titles.join(",")}`
+  );
+
+  // A history payload missing every series entirely still renders 4 cards
+  // (each its own "no data yet" frame), never throws.
+  fcApp.renderCharts({ span: "24h", series: {} });
+  assert(
+    elements.get("charts-grid").children.length === 4,
+    "renderCharts on an empty series map still renders 4 empty-frame cards"
+  );
+  fcApp.renderCharts(null);
+  assert(
+    elements.get("charts-grid").children.length === 4,
+    "renderCharts(null) still renders 4 empty-frame cards, no throw"
   );
 
   console.log(`${assertions} assertions, ${failures} failures`);

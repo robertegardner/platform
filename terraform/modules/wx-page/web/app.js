@@ -3,8 +3,9 @@
 // Live weather readout for wx.rg2.io. This module owns data fetching, the
 // null-safe formatting rules, the temperature-driven accent, and the DOM
 // render for the zones this build fills: hero, wind, the four metric tiles,
-// and the station-health footer. map / goes / forecast / charts are styled
-// shells that later builds wire up.
+// the station-health footer, the radar/GOES map, the 12h/7d forecast strip,
+// and the hand-rolled SVG history charts. goes (satellite card) is still a
+// styled shell a later build wires up.
 //
 // Contract: payloads match wx.py's build_now()/map_statistics() output exactly
 // (see mock/*.json). ?mock=1 swaps the API for the local fixtures so the page
@@ -104,6 +105,42 @@ function conditionWord(cond) {
   if (!cond) return "—";
   if (CONDITION_LABELS[cond]) return CONDITION_LABELS[cond];
   return cond.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+// HA condition slug -> one of the sprite's 8 glyph ids (see the <symbol>
+// set in index.html). Anything not listed here — an unrecognized slug, or
+// no condition at all — falls back to "cloudy", never a broken <use> ref.
+const CONDITION_GLYPH = {
+  sunny: "sunny",
+  "clear-night": "clear-night",
+  partlycloudy: "partly",
+  cloudy: "cloudy",
+  fog: "fog",
+  hail: "pouring",
+  lightning: "lightning",
+  "lightning-rainy": "lightning",
+  pouring: "pouring",
+  rainy: "rainy",
+  snowy: "snowy",
+  "snowy-rainy": "snowy",
+  windy: "cloudy",
+  "windy-variant": "cloudy",
+  exceptional: "cloudy",
+};
+
+export function conditionGlyphId(cond) {
+  return CONDITION_GLYPH[cond] || "cloudy";
+}
+
+// Small inline <svg><use> referencing the sprite defined once in
+// index.html. Built as a string (not a DOM node) because both the hourly
+// and daily strips are assembled through innerHTML, matching the rest of
+// this file's chip/station-row rendering.
+function glyphSvg(cond, extraClass) {
+  return (
+    `<svg class="glyph ${extraClass}" viewBox="0 0 24 24" aria-hidden="true">` +
+    `<use href="#icon-${conditionGlyphId(cond)}"/></svg>`
+  );
 }
 
 // Dewpoint comfort band (°F). Thresholds from the design brief.
@@ -236,6 +273,107 @@ function trendArrowSvg(trend) {
   return `<svg viewBox="0 0 22 22" class="trend" aria-hidden="true"><path d="${d}"/></svg>`;
 }
 
+// ---- forecast strip ----------------------------------------------------
+
+const WEEKDAY_ABBR = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const HOURLY_COLS = 12;
+const DAILY_ROWS = 7;
+
+// "3p" / "12a" — a compact local hour label for the hourly strip. Written
+// by hand rather than via toLocaleTimeString/Intl so it's deterministic
+// under Node's test harness and reads at a glance in the strip's narrow
+// columns.
+function fmtHourLabel(unix) {
+  if (unix === null || unix === undefined || !Number.isFinite(unix)) return "—";
+  const d = new Date(unix * 1000);
+  let h = d.getHours();
+  const suffix = h >= 12 ? "p" : "a";
+  h %= 12;
+  if (h === 0) h = 12;
+  return `${h}${suffix}`;
+}
+
+function fmtWeekday(unix) {
+  if (unix === null || unix === undefined || !Number.isFinite(unix)) return "—";
+  return WEEKDAY_ABBR[new Date(unix * 1000).getDay()];
+}
+
+// The 12-hour strip: hour label, condition glyph, temp, precip% (rain-cyan
+// above 0, faint otherwise). Always renders exactly HOURLY_COLS cells —
+// missing entries (a short or absent forecast.hourly) render as em-dash
+// placeholders rather than shrinking the strip.
+function renderHourly(hourly) {
+  const wrap = $("forecast-hourly");
+  if (!wrap) return;
+  const cells = [];
+  for (let i = 0; i < HOURLY_COLS; i += 1) {
+    const h = hourly[i] || {};
+    const precip = Number.isFinite(h.precip_pct) ? h.precip_pct : null;
+    const wet = precip !== null && precip > 0;
+    cells.push(
+      `<div class="hourly__cell">` +
+        `<span class="hourly__hour">${fmtHourLabel(h.t)}</span>` +
+        glyphSvg(h.cond, "hourly__glyph") +
+        `<span class="hourly__temp">${fmt(h.temp, 0, "°")}</span>` +
+        `<span class="hourly__precip ${wet ? "is-wet" : "faint"}">${precip === null ? "—" : precip.toFixed(0) + "%"}</span>` +
+        `</div>`
+    );
+  }
+  wrap.innerHTML = cells.join("");
+}
+
+// The 7-day row: weekday, glyph, a mini vertical hi/lo range bar sharing one
+// scale across all 7 days (so a cool day's bar visibly sits lower than a hot
+// day's, not just a same-size bar with different numbers next to it), and
+// the hi/lo numerals. A degenerate week (every hi/lo identical, or fewer
+// than two data points) draws a full-height bar rather than dividing by a
+// zero span.
+function renderDaily(daily) {
+  const wrap = $("forecast-daily");
+  if (!wrap) return;
+  const his = daily.map((d) => d && d.hi).filter((v) => Number.isFinite(v));
+  const los = daily.map((d) => d && d.lo).filter((v) => Number.isFinite(v));
+  const weekMax = his.length ? Math.max(...his) : null;
+  const weekMin = los.length ? Math.min(...los) : null;
+  const span = weekMax !== null && weekMin !== null ? weekMax - weekMin : 0;
+
+  const cells = [];
+  for (let i = 0; i < DAILY_ROWS; i += 1) {
+    const d = daily[i] || {};
+    const hi = Number.isFinite(d.hi) ? d.hi : null;
+    const lo = Number.isFinite(d.lo) ? d.lo : null;
+    let top = 0;
+    let height = 0;
+    if (hi !== null && lo !== null) {
+      if (weekMax !== null && weekMin !== null && span > 0) {
+        top = ((weekMax - hi) / span) * 100;
+        height = ((hi - lo) / span) * 100;
+      } else {
+        height = 100;
+      }
+    }
+    cells.push(
+      `<div class="daily__cell">` +
+        `<span class="daily__day">${fmtWeekday(d.t)}</span>` +
+        glyphSvg(d.cond, "daily__glyph") +
+        `<span class="daily__bar-track"><span class="daily__bar" style="top:${top.toFixed(1)}%;height:${height.toFixed(1)}%"></span></span>` +
+        `<span class="daily__hi">${fmt(hi, 0, "°")}</span>` +
+        `<span class="daily__lo faint">${fmt(lo, 0, "°")}</span>` +
+        `</div>`
+    );
+  }
+  wrap.innerHTML = cells.join("");
+}
+
+// payload.forecast may be entirely absent (both renderHourly/renderDaily
+// default to [] and render placeholder cells) or any individual field
+// within an entry may be null — every formatter above is already null-safe.
+export function renderForecast(fc) {
+  const forecast = fc || {};
+  renderHourly(forecast.hourly || []);
+  renderDaily(forecast.daily || []);
+}
+
 // ---- render -----------------------------------------------------------------
 
 export function renderNow(payload) {
@@ -244,6 +382,8 @@ export function renderNow(payload) {
   const forecast = payload.forecast || {};
   const daily0 = (forecast.daily && forecast.daily[0]) || {};
   const cond = currentCond(payload);
+
+  renderForecast(forecast);
 
   // Hero — temp/accent and wind needle go through the same updaters the SSE
   // live-tick path uses, so a full poll and a live tick never disagree about
@@ -544,6 +684,329 @@ function chip(label, value, isAlert, entry, hideLabel = false) {
   const badge = stale ? `<span class="age-badge">${fmtAge(entry.age)}</span>` : "";
   const labelHtml = hideLabel ? "" : `<span class="chip__label">${label}</span>`;
   return `<span class="${cls.join(" ")}">${labelHtml}<span class="chip__value">${value}</span>${badge}</span>`;
+}
+
+// ---- history charts -----------------------------------------------------
+//
+// svgLine() hand-rolls a small multiples chart: viewBox 100x36 so CSS (not
+// JS) sizes the rendered box, preserveAspectRatio="none" so that box can be
+// any aspect ratio without letterboxing, and every coordinate computed
+// straight from the data — no charting library.
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const CHART_VB_W = 100;
+const CHART_VB_H = 36;
+const CHART_PAD_FRAC = 0.08; // 8% headroom top/bottom so the line never hugs an edge
+
+// [min, max] over a series' non-null values, expanded by CHART_PAD_FRAC on
+// each side. A collapsed range (a single point, or every value identical)
+// gets a synthetic band instead of dividing by zero. Returns null for a
+// series with no finite values at all (the "no data yet" case).
+export function autorange(series) {
+  const vals = (series || []).map((p) => p && p[1]).filter((v) => Number.isFinite(v));
+  if (!vals.length) return null;
+  let min = Math.min(...vals);
+  let max = Math.max(...vals);
+  if (min === max) {
+    const bump = Math.abs(min) > 0 ? Math.abs(min) * 0.1 : 1;
+    min -= bump;
+    max += bump;
+  }
+  const pad = (max - min) * CHART_PAD_FRAC;
+  return { min: min - pad, max: max + pad };
+}
+
+// The raw (unpadded) data extremes — what the y-axis min/max labels show.
+// Padding above is a plotting concern only; the axis should read the actual
+// data bounds.
+function dataMinMax(series) {
+  const vals = (series || []).map((p) => p && p[1]).filter((v) => Number.isFinite(v));
+  if (!vals.length) return null;
+  return { min: Math.min(...vals), max: Math.max(...vals) };
+}
+
+// series -> an SVG path `d` string over [0,width]x[0,height] scaled to
+// `range`. A null/missing value breaks the path rather than interpolating
+// across it: each contiguous run of finite values gets its own "M ... L ..."
+// segment, so a gap in the data reads as a gap on the chart.
+export function pathFor(series, range, opts = {}) {
+  const pts = series || [];
+  const n = pts.length;
+  if (!n || !range) return "";
+  const w = opts.width ?? CHART_VB_W;
+  const h = opts.height ?? CHART_VB_H;
+  const { min, max } = range;
+  const span = max - min || 1;
+  // Each contiguous run of finite values gets its own "M ... L ..." segment;
+  // a null/missing value closes the current run so the path breaks there
+  // instead of drawing a line across the gap.
+  let d = "";
+  let open = false;
+  pts.forEach((p, i) => {
+    const v = p ? p[1] : null;
+    if (v === null || v === undefined || !Number.isFinite(v)) {
+      open = false;
+      return;
+    }
+    const x = (i / (n - 1 || 1)) * w;
+    const y = h - ((v - min) / span) * h;
+    d += open ? ` L${x.toFixed(2)} ${y.toFixed(2)}` : `${d ? " " : ""}M${x.toFixed(2)} ${y.toFixed(2)}`;
+    open = true;
+  });
+  return d;
+}
+
+// Area fill for the `area: true` option: closes each contiguous run of
+// finite values down to the baseline (chart bottom, y = height) rather than
+// bridging gaps, matching pathFor()'s gap behavior.
+export function areaPathFor(series, range, opts = {}) {
+  const pts = series || [];
+  const n = pts.length;
+  if (!n || !range) return "";
+  const w = opts.width ?? CHART_VB_W;
+  const h = opts.height ?? CHART_VB_H;
+  const { min, max } = range;
+  const span = max - min || 1;
+  const segments = [];
+  let cur = [];
+  pts.forEach((p, i) => {
+    const v = p ? p[1] : null;
+    if (v === null || v === undefined || !Number.isFinite(v)) {
+      if (cur.length) segments.push(cur);
+      cur = [];
+      return;
+    }
+    const x = (i / (n - 1 || 1)) * w;
+    const y = h - ((v - min) / span) * h;
+    cur.push([x, y]);
+  });
+  if (cur.length) segments.push(cur);
+  return segments
+    .map((seg) => {
+      if (seg.length === 1) {
+        const [x, y] = seg[0];
+        return `M${x.toFixed(2)} ${h} L${x.toFixed(2)} ${y.toFixed(2)} Z`;
+      }
+      const line = seg.map(([x, y], idx) => `${idx === 0 ? "M" : "L"}${x.toFixed(2)} ${y.toFixed(2)}`).join(" ");
+      const first = seg[0];
+      const last = seg[seg.length - 1];
+      return `${line} L${last[0].toFixed(2)} ${h.toFixed(2)} L${first[0].toFixed(2)} ${h.toFixed(2)} Z`;
+    })
+    .join(" ");
+}
+
+// Builds one complete mini chart: an optional area fill, the primary line,
+// an optional faint overlay line sharing the primary's scale (temp+dew,
+// wind+gust), sparse x-axis tick labels, and y-axis min/max labels. An
+// all-null series (both the primary and, if present, the overlay) renders
+// an empty frame with a "no data yet" note instead of a chart with no line.
+export function svgLine(series, opts = {}) {
+  const {
+    width = CHART_VB_W,
+    height = CHART_VB_H,
+    color = "var(--accent)",
+    overlay = null, // { series, color }
+    area = false,
+    xLabels = [], // [{ x, text }]
+    className = "chart-line",
+  } = opts;
+
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("class", className);
+
+  const combined = (series || []).concat(overlay && overlay.series ? overlay.series : []);
+  const hasData = combined.some((p) => p && Number.isFinite(p[1]));
+
+  if (!hasData) {
+    const note = document.createElementNS(SVG_NS, "text");
+    note.setAttribute("x", String(width / 2));
+    note.setAttribute("y", String(height / 2));
+    note.setAttribute("class", "chart-note");
+    note.textContent = "no data yet";
+    svg.appendChild(note);
+    return svg;
+  }
+
+  const range = autorange(combined);
+
+  if (overlay && overlay.series) {
+    const overlayD = pathFor(overlay.series, range, { width, height });
+    if (overlayD) {
+      const overlayPath = document.createElementNS(SVG_NS, "path");
+      overlayPath.setAttribute("d", overlayD);
+      overlayPath.setAttribute("class", "chart-line__overlay");
+      overlayPath.setAttribute("stroke", overlay.color || "var(--text-faint)");
+      svg.appendChild(overlayPath);
+    }
+  }
+
+  if (area) {
+    const areaD = areaPathFor(series, range, { width, height });
+    if (areaD) {
+      const areaPath = document.createElementNS(SVG_NS, "path");
+      areaPath.setAttribute("d", areaD);
+      areaPath.setAttribute("class", "chart-line__area");
+      areaPath.setAttribute("fill", color);
+      svg.appendChild(areaPath);
+    }
+  }
+
+  const lineD = pathFor(series, range, { width, height });
+  if (lineD) {
+    const line = document.createElementNS(SVG_NS, "path");
+    line.setAttribute("d", lineD);
+    line.setAttribute("class", "chart-line__stroke");
+    line.setAttribute("stroke", color);
+    svg.appendChild(line);
+  }
+
+  xLabels.forEach(({ x, text }) => {
+    const t = document.createElementNS(SVG_NS, "text");
+    t.setAttribute("x", String(x));
+    t.setAttribute("y", String(height + 3.5));
+    t.setAttribute("class", "chart-axis chart-axis--x");
+    t.textContent = text;
+    svg.appendChild(t);
+  });
+
+  const labelRange = dataMinMax(combined);
+  if (labelRange) {
+    const yMax = document.createElementNS(SVG_NS, "text");
+    yMax.setAttribute("x", "1");
+    yMax.setAttribute("y", "4.5");
+    yMax.setAttribute("class", "chart-axis chart-axis--y");
+    yMax.textContent = fmt(labelRange.max, 0);
+    svg.appendChild(yMax);
+
+    const yMin = document.createElementNS(SVG_NS, "text");
+    yMin.setAttribute("x", "1");
+    yMin.setAttribute("y", String(height - 1.5));
+    yMin.setAttribute("class", "chart-axis chart-axis--y");
+    yMin.textContent = fmt(labelRange.min, 0);
+    svg.appendChild(yMin);
+  }
+
+  return svg;
+}
+
+// 3-4 sparse tick labels (first, ~1/3, ~2/3, last), deduped by index for
+// short series. `span` picks the label format: HH:MM for the 24h view,
+// weekday abbreviation for the 7d view.
+function sparseXLabels(series, width, span) {
+  const pts = series || [];
+  if (!pts.length) return [];
+  const last = pts.length - 1;
+  const idxs = [...new Set([0, Math.round(last / 3), Math.round((2 * last) / 3), last])];
+  return idxs
+    .map((i) => {
+      const p = pts[i];
+      if (!p || !Number.isFinite(p[0])) return null;
+      return { x: (i / (last || 1)) * width, text: fmtAxisTime(p[0], span) };
+    })
+    .filter(Boolean);
+}
+
+function fmtAxisTime(unix, span) {
+  if (!Number.isFinite(unix)) return "";
+  const d = new Date(unix * 1000);
+  if (span === "7d") return WEEKDAY_ABBR[d.getDay()];
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+// The four charts the spec calls for. Solar/UV is deliberately not a fifth
+// card here: the grid below is a clean 2x2 and a fifth chart would either
+// crowd it or force an uneven third row — solar/uv data stays available in
+// the history payload for a later build to pick up.
+const CHART_SPECS = [
+  { key: "temp", overlayKey: "dew", title: "Temp / Dew", color: "var(--accent)", area: false },
+  { key: "wind", overlayKey: "gust", title: "Wind / Gust", color: "var(--accent)", area: false },
+  { key: "rain", overlayKey: null, title: "Rain", color: "var(--rain)", area: true },
+  { key: "pressure", overlayKey: null, title: "Pressure", color: "var(--accent)", area: false },
+];
+
+function buildChartCard(spec, series, span) {
+  const card = document.createElement("div");
+  card.className = "chart-card";
+
+  const title = document.createElement("div");
+  title.className = "chart-card__title";
+  title.textContent = spec.title;
+  card.appendChild(title);
+
+  const primary = series[spec.key] || [];
+  const overlaySeries = spec.overlayKey ? series[spec.overlayKey] || [] : null;
+  const forLabels = primary.length ? primary : overlaySeries || [];
+
+  const svg = svgLine(primary, {
+    color: spec.color,
+    overlay: overlaySeries && overlaySeries.length ? { series: overlaySeries, color: "var(--text-faint)" } : null,
+    area: spec.area,
+    xLabels: sparseXLabels(forLabels, CHART_VB_W, span),
+  });
+  card.appendChild(svg);
+  return card;
+}
+
+// Rebuilds the 4-card chart grid from a fetchHistory() payload. Null-safe
+// at every level: a missing series key, an empty series, and an all-null
+// series each degrade to that one card's own "no data yet" frame rather
+// than throwing or blanking the whole grid.
+export function renderCharts(hist) {
+  const grid = $("charts-grid");
+  if (!grid) return;
+  const series = (hist && hist.series) || {};
+  const span = (hist && hist.span) || "24h";
+  grid.innerHTML = "";
+  CHART_SPECS.forEach((spec) => {
+    grid.appendChild(buildChartCard(spec, series, span));
+  });
+}
+
+async function loadHistory(span) {
+  try {
+    const hist = await fetchHistory(span);
+    renderCharts(hist);
+  } catch (err) {
+    console.error("wx: history fetch failed", err);
+    renderCharts({ span, series: {} });
+  }
+}
+
+function setActiveChartTab(span) {
+  const tab24 = $("chart-tab-24h");
+  const tab7 = $("chart-tab-7d");
+  if (tab24) {
+    tab24.classList.toggle("is-active", span === "24h");
+    tab24.setAttribute("aria-selected", String(span === "24h"));
+  }
+  if (tab7) {
+    tab7.classList.toggle("is-active", span === "7d");
+    tab7.setAttribute("aria-selected", String(span === "7d"));
+  }
+}
+
+// Wires the 24h/7d tabs and kicks off the initial 24h load. Exported (not
+// just called from the DOMContentLoaded boot below) so tests can invoke it
+// directly against the DOM shim, which never fires real DOM events.
+export function initHistoryPanel() {
+  const tab24 = $("chart-tab-24h");
+  const tab7 = $("chart-tab-7d");
+  if (tab24) {
+    tab24.onclick = () => {
+      setActiveChartTab("24h");
+      loadHistory("24h");
+    };
+  }
+  if (tab7) {
+    tab7.onclick = () => {
+      setActiveChartTab("7d");
+      loadHistory("7d");
+    };
+  }
+  setActiveChartTab("24h");
+  return loadHistory("24h");
 }
 
 // ---- live wiring -------------------------------------------------------
@@ -986,5 +1449,6 @@ if (typeof document !== "undefined") {
     setInterval(tick, REFRESH_MS);
     startLive();
     initMapPanel();
+    initHistoryPanel();
   });
 }

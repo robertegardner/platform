@@ -10,6 +10,52 @@
     <script type="module" src="app.js"></script>
   </head>
   <body>
+    <!-- Condition glyph sprite: one hand-drawn 24x24 stroke icon per HA
+         condition family, referenced by <use href="#icon-*"> from the
+         forecast strip. All stroke currentColor / 1.5px / round caps so a
+         glyph always matches the text color around it. -->
+    <svg aria-hidden="true" style="position: absolute; width: 0; height: 0; overflow: hidden">
+      <defs>
+        <symbol id="icon-sunny" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="4.5" />
+          <path
+            d="M12 2.5v3M12 18.5v3M21.5 12h-3M5.5 12h-3M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1M18.5 18.5l-2.1-2.1M7.6 7.6L5.5 5.5"
+          />
+        </symbol>
+        <symbol id="icon-clear-night" viewBox="0 0 24 24">
+          <path d="M15.5 3.6a8.5 8.5 0 1 0 4.9 4.9 6.5 6.5 0 0 1-4.9-4.9z" />
+        </symbol>
+        <symbol id="icon-partly" viewBox="0 0 24 24">
+          <circle cx="15.5" cy="7.5" r="3" />
+          <path d="M15.5 2.5v1.6M20.4 7.5h-1.6M19 3.9l-1.1 1.1" />
+          <path d="M4.5 19h10.5a3.2 3.2 0 0 0 .3-6.4 4.6 4.6 0 0 0-8.7-1.5A3.6 3.6 0 0 0 4.5 19z" />
+        </symbol>
+        <symbol id="icon-cloudy" viewBox="0 0 24 24">
+          <path d="M6 18h11.5a3.6 3.6 0 0 0 .3-7.2 5.2 5.2 0 0 0-9.8-1.7A4.1 4.1 0 0 0 6 18z" />
+        </symbol>
+        <symbol id="icon-rainy" viewBox="0 0 24 24">
+          <path d="M6 14.5h11.5a3.6 3.6 0 0 0 .3-7.2 5.2 5.2 0 0 0-9.8-1.7A4.1 4.1 0 0 0 6 14.5z" />
+          <path d="M9 18.5l-1.3 2.3M13 18.5l-1.3 2.3M17 18.5l-1.3 2.3" />
+        </symbol>
+        <symbol id="icon-pouring" viewBox="0 0 24 24">
+          <path d="M6 13.5h11.5a3.6 3.6 0 0 0 .3-7.2 5.2 5.2 0 0 0-9.8-1.7A4.1 4.1 0 0 0 6 13.5z" />
+          <path d="M7.5 17l-1.5 3M11 17l-1.5 3M14.5 17l-1.5 3M18 17l-1.5 3" />
+        </symbol>
+        <symbol id="icon-lightning" viewBox="0 0 24 24">
+          <path d="M6 13.5h11.5a3.6 3.6 0 0 0 .3-7.2 5.2 5.2 0 0 0-9.8-1.7A4.1 4.1 0 0 0 6 13.5z" />
+          <path d="M13 15l-3.2 5h3l-1.3 4 4.5-6h-3z" />
+        </symbol>
+        <symbol id="icon-snowy" viewBox="0 0 24 24">
+          <path d="M6 13.5h11.5a3.6 3.6 0 0 0 .3-7.2 5.2 5.2 0 0 0-9.8-1.7A4.1 4.1 0 0 0 6 13.5z" />
+          <path d="M8.5 17v4M6.5 18l4 2M12.5 18l-4 2M15.5 17v4M13.5 18l4 2M19.5 18l-4 2" />
+        </symbol>
+        <symbol id="icon-fog" viewBox="0 0 24 24">
+          <path d="M9.5 5.8a3.6 3.6 0 0 1 6.9-1" />
+          <path d="M4 9.5h13M4 13h16M4 16.5h13" />
+        </symbol>
+      </defs>
+    </svg>
+
     <main class="grid" role="main">
       <!-- NWS alert ribbon: red, only shown when an alert is active. -->
       <section id="alert-ribbon" class="alert-ribbon hidden" aria-live="polite"></section>
@@ -135,13 +181,22 @@
         <span class="label">GOES</span>
         <span class="shell__hint">coming online</span>
       </section>
-      <section id="forecast" class="panel shell" aria-label="Forecast">
+      <section id="forecast" class="panel forecast" aria-label="Forecast">
         <span class="label">Forecast</span>
-        <span class="shell__hint">coming online</span>
+        <div id="forecast-hourly" class="forecast__hourly"></div>
+        <div id="forecast-daily" class="forecast__daily"></div>
       </section>
-      <section id="charts" class="panel shell shell--wide" aria-label="History charts">
-        <span class="label">24-hour history</span>
-        <span class="shell__hint">coming online</span>
+      <section id="charts" class="panel shell--wide chart-panel" aria-label="History charts">
+        <div class="chart-panel__head">
+          <span class="label">History</span>
+          <div class="chart-tabs" role="tablist">
+            <button id="chart-tab-24h" type="button" class="chart-tab is-active" role="tab" aria-selected="true">
+              24 h
+            </button>
+            <button id="chart-tab-7d" type="button" class="chart-tab" role="tab" aria-selected="false">7 d</button>
+          </div>
+        </div>
+        <div id="charts-grid" class="chart-grid"></div>
       </section>
 
       <!-- Station health footer. -->
