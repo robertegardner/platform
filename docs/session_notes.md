@@ -4,6 +4,20 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-13 — wx-page: unified weather page LIVE (wx.rg2.io pending NPM)
+
+New `modules/wx-page` LXC (vmid 912, 192.168.6.96 — INITIALLY 192.168.6.95, which collided with authentik-vm; that IP lives in homelab-monitor's docs/inventory.md, not this repo's variables. IP picks must check that inventory. Operator moved the container; tf reconciled): wx.py aggregator (MQTT sdr/davis
+live feed + HA states/forecasts/LTS + alerts + GOES meta -> /api/now, /api/history,
+SSE /api/live, /healthz, /eink.png Spectra-6 render) behind nginx that same-origin
+proxies LibreWXR (/v2,/public) + GOES (/goes/). No-build front-end ("Instrument at
+night"): SSE hero/compass, radar+GOES-warp map (60s refresh), forecast strips, SVG
+charts, alert ribbon, GOES card, ?kiosk=1/?blur=0. PR #31. Deploy gotchas burned in:
+apt paho-mqtt is 1.x (no CallbackAPIVersion) and apt websockets is 10.x (no .sync) on
+the noble template — wx.py carries compat fallbacks for both; fonts-dejavu-core is NOT
+in the base image. Pending operator: NPM host wx.rg2.io -> .95:80; comics-display
+source add (http://192.168.6.95/eink.png); sensor.weewx_barometric_pressure lacks
+state_class so its LTS/chart is empty (HA-side customize).
+
 ## 2026-07-11 — rf-inventory USB/PoE; NOAA off discone; AIS→attic; HF+ AM
 
 Big attic-RF reorg day. All LIVE + merged to `main` (PRs #20–#23).

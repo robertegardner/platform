@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>wx · rg2.io</title>
+    <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="vendor/leaflet/leaflet.js"></script>
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <!-- Condition glyph sprite: one hand-drawn 24x24 stroke icon per HA
+         condition family, referenced by <use href="#icon-*"> from the
+         forecast strip. All stroke currentColor / 1.5px / round caps so a
+         glyph always matches the text color around it. -->
+    <svg aria-hidden="true" style="position: absolute; width: 0; height: 0; overflow: hidden">
+      <defs>
+        <symbol id="icon-sunny" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="4.5" />
+          <path
+            d="M12 2.5v3M12 18.5v3M21.5 12h-3M5.5 12h-3M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1M18.5 18.5l-2.1-2.1M7.6 7.6L5.5 5.5"
+          />
+        </symbol>
+        <symbol id="icon-clear-night" viewBox="0 0 24 24">
+          <path d="M15.5 3.6a8.5 8.5 0 1 0 4.9 4.9 6.5 6.5 0 0 1-4.9-4.9z" />
+        </symbol>
+        <symbol id="icon-partly" viewBox="0 0 24 24">
+          <circle cx="15.5" cy="7.5" r="3" />
+          <path d="M15.5 2.5v1.6M20.4 7.5h-1.6M19 3.9l-1.1 1.1" />
+          <path d="M4.5 19h10.5a3.2 3.2 0 0 0 .3-6.4 4.6 4.6 0 0 0-8.7-1.5A3.6 3.6 0 0 0 4.5 19z" />
+        </symbol>
+        <symbol id="icon-cloudy" viewBox="0 0 24 24">
+          <path d="M6 18h11.5a3.6 3.6 0 0 0 .3-7.2 5.2 5.2 0 0 0-9.8-1.7A4.1 4.1 0 0 0 6 18z" />
+        </symbol>
+        <symbol id="icon-rainy" viewBox="0 0 24 24">
+          <path d="M6 14.5h11.5a3.6 3.6 0 0 0 .3-7.2 5.2 5.2 0 0 0-9.8-1.7A4.1 4.1 0 0 0 6 14.5z" />
+          <path d="M9 18.5l-1.3 2.3M13 18.5l-1.3 2.3M17 18.5l-1.3 2.3" />
+        </symbol>
+        <symbol id="icon-pouring" viewBox="0 0 24 24">
+          <path d="M6 13.5h11.5a3.6 3.6 0 0 0 .3-7.2 5.2 5.2 0 0 0-9.8-1.7A4.1 4.1 0 0 0 6 13.5z" />
+          <path d="M7.5 17l-1.5 3M11 17l-1.5 3M14.5 17l-1.5 3M18 17l-1.5 3" />
+        </symbol>
+        <symbol id="icon-lightning" viewBox="0 0 24 24">
+          <path d="M6 13.5h11.5a3.6 3.6 0 0 0 .3-7.2 5.2 5.2 0 0 0-9.8-1.7A4.1 4.1 0 0 0 6 13.5z" />
+          <path d="M13 15l-3.2 5h3l-1.3 4 4.5-6h-3z" />
+        </symbol>
+        <symbol id="icon-snowy" viewBox="0 0 24 24">
+          <path d="M6 13.5h11.5a3.6 3.6 0 0 0 .3-7.2 5.2 5.2 0 0 0-9.8-1.7A4.1 4.1 0 0 0 6 13.5z" />
+          <path d="M8.5 17v4M6.5 18l4 2M12.5 18l-4 2M15.5 17v4M13.5 18l4 2M19.5 18l-4 2" />
+        </symbol>
+        <symbol id="icon-fog" viewBox="0 0 24 24">
+          <path d="M9.5 5.8a3.6 3.6 0 0 1 6.9-1" />
+          <path d="M4 9.5h13M4 13h16M4 16.5h13" />
+        </symbol>
+      </defs>
+    </svg>
+
+    <main class="grid" role="main">
+      <!-- NWS alert ribbon: red, only shown when an alert is active. -->
+      <section id="alert-ribbon" class="alert-ribbon hidden" aria-live="polite"></section>
+
+      <!-- Hero: the live temperature is the thesis of the page. -->
+      <section id="hero" class="panel hero" aria-label="Current conditions">
+        <div class="hero__reading">
+          <div class="hero__temp"><span id="hero-temp">—</span></div>
+          <div class="hero__cond" id="hero-cond">—</div>
+        </div>
+        <dl class="hero__stats">
+          <div class="stat">
+            <dt>Feels like</dt>
+            <dd id="hero-feels">—</dd>
+          </div>
+          <div class="stat">
+            <dt>High / Low</dt>
+            <dd id="hero-hilo">—</dd>
+          </div>
+          <div class="stat">
+            <dt>Sunrise</dt>
+            <dd id="hero-sunrise">—</dd>
+          </div>
+          <div class="stat">
+            <dt>Sunset</dt>
+            <dd id="hero-sunset">—</dd>
+          </div>
+        </dl>
+      </section>
+
+      <!-- Wind: compass needle points to the source bearing. -->
+      <section id="wind" class="panel wind" aria-label="Wind">
+        <span class="label">Wind</span>
+        <div class="wind__body">
+          <svg class="compass" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="compass__ring" cx="60" cy="60" r="52" />
+            <g class="compass__ticks">
+              <text x="60" y="18" class="compass__card">N</text>
+              <text x="106" y="65" class="compass__card">E</text>
+              <text x="60" y="112" class="compass__card">S</text>
+              <text x="14" y="65" class="compass__card">W</text>
+            </g>
+            <g id="wind-needle" class="compass__needle">
+              <path d="M60 20 L67 66 L60 60 L53 66 Z" />
+            </g>
+            <circle class="compass__hub" cx="60" cy="60" r="4" />
+          </svg>
+          <div class="wind__read">
+            <div class="wind__speed"><span id="wind-speed">—</span><span class="unit">mph</span></div>
+            <div class="wind__meta">
+              <span id="wind-cardinal">—</span>
+              <span class="dot">·</span>
+              <span>gust <span id="wind-gust">—</span></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Four live metric tiles. -->
+      <section id="tiles" class="tiles" aria-label="Metrics">
+        <article class="panel tile" aria-label="Rain">
+          <span class="label label--rain">Rain</span>
+          <div class="tile__primary"><span id="rain-rate">—</span><span class="unit">in/hr</span></div>
+          <div class="tile__sub">
+            <span>Today <b id="rain-today">—</b></span>
+            <span>Total <b id="rain-total">—</b></span>
+          </div>
+        </article>
+
+        <article class="panel tile" aria-label="Pressure">
+          <span class="label">Pressure</span>
+          <div class="tile__primary">
+            <span id="pressure-value">—</span><span class="unit">inHg</span>
+            <span id="pressure-arrow" class="tile__arrow"></span>
+          </div>
+          <div class="tile__sub">
+            <span id="pressure-trend">—</span>
+            <span class="faint" id="pressure-deriv">—</span>
+          </div>
+        </article>
+
+        <article class="panel tile" aria-label="Humidity">
+          <span class="label">Humidity</span>
+          <div class="tile__primary"><span id="humidity-value">—</span></div>
+          <div class="tile__sub">
+            <span>Dew <b id="dew-value">—</b></span>
+            <span class="comfort" id="dew-comfort">—</span>
+          </div>
+        </article>
+
+        <article class="panel tile tile--uv" aria-label="UV and solar">
+          <span class="label">UV Index</span>
+          <div class="tile__uv">
+            <div class="tile__ringwrap">
+              <div class="ring" id="uv-ring"><span class="ring__value" id="uv-value">—</span></div>
+              <span class="ring__caption">solar</span>
+            </div>
+            <div class="tile__uvmeta">
+              <span class="faint">Solar</span>
+              <span id="solar-value">—</span>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- Radar animation + local GOES underlay. -->
+      <section id="map" class="panel map-panel" aria-label="Radar">
+        <div class="map-panel__head">
+          <span class="label">Radar</span>
+          <select id="map-goes" class="map-select" aria-label="GOES satellite underlay">
+            <option value="">GOES: Off</option>
+          </select>
+        </div>
+        <div id="map-canvas" class="map-canvas"></div>
+        <div class="map-panel__controls">
+          <button id="map-play" type="button" class="map-btn" aria-label="Play radar animation">&#9654;</button>
+          <input id="map-scrub" class="map-scrub" type="range" min="0" max="0" value="0" step="1"
+                 aria-label="Radar timeline" />
+          <span id="map-time" class="map-time">&mdash;</span>
+        </div>
+        <div id="map-note" class="map-note hidden"></div>
+      </section>
+
+      <!-- GOES-19 self-received full-disk image; whole card opens the archive. -->
+      <section id="goes" class="panel goes-card" aria-label="GOES satellite">
+        <span class="label">GOES</span>
+        <a class="goes-card__link" href="https://goes.rg2.io" target="_blank" rel="noopener"
+           aria-label="Open the GOES image archive">
+          <span class="goes-card__frame">
+            <img id="goes-img" class="goes-card__img hidden" alt="Latest GOES-19 full-disk image" />
+            <span id="goes-placeholder" class="goes-card__placeholder">Image offline</span>
+          </span>
+          <span class="goes-card__caption" id="goes-caption">GOES-19</span>
+        </a>
+      </section>
+      <section id="forecast" class="panel forecast" aria-label="Forecast">
+        <span class="label">Forecast</span>
+        <div id="forecast-hourly" class="forecast__hourly"></div>
+        <div id="forecast-daily" class="forecast__daily"></div>
+      </section>
+      <section id="charts" class="panel chart-panel" aria-label="History charts">
+        <div class="chart-panel__head">
+          <span class="label">History</span>
+          <div class="chart-tabs" role="tablist">
+            <button id="chart-tab-24h" type="button" class="chart-tab is-active" role="tab" aria-selected="true">
+              24 h
+            </button>
+            <button id="chart-tab-7d" type="button" class="chart-tab" role="tab" aria-selected="false">7 d</button>
+          </div>
+        </div>
+        <div id="charts-grid" class="chart-grid"></div>
+      </section>
+
+      <!-- Station health footer. -->
+      <section id="footer" class="panel footer" aria-label="Station health">
+        <div class="chips" id="station-chips"></div>
+        <div class="footer__stamp" id="footer-stamp">—</div>
+      </section>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,244 @@
+{
+  "generated_at": 1783974840,
+  "history": {
+    "24h": true,
+    "7d": true
+  },
+  "forecast": {
+    "hourly": [
+      {
+        "t": 1783974840,
+        "temp": 91.4,
+        "cond": "sunny",
+        "precip_pct": 5
+      },
+      {
+        "t": 1783978440,
+        "temp": 92.1,
+        "cond": "sunny",
+        "precip_pct": 5
+      },
+      {
+        "t": 1783982040,
+        "temp": 92.6,
+        "cond": "sunny",
+        "precip_pct": 10
+      },
+      {
+        "t": 1783985640,
+        "temp": 92.3,
+        "cond": "partlycloudy",
+        "precip_pct": 10
+      },
+      {
+        "t": 1783989240,
+        "temp": 91.0,
+        "cond": "partlycloudy",
+        "precip_pct": 15
+      },
+      {
+        "t": 1783992840,
+        "temp": 88.7,
+        "cond": "partlycloudy",
+        "precip_pct": 20
+      },
+      {
+        "t": 1783996440,
+        "temp": 85.9,
+        "cond": "cloudy",
+        "precip_pct": 25
+      },
+      {
+        "t": 1784000040,
+        "temp": 83.4,
+        "cond": "cloudy",
+        "precip_pct": 20
+      },
+      {
+        "t": 1784003640,
+        "temp": 81.7,
+        "cond": "clear-night",
+        "precip_pct": 10
+      },
+      {
+        "t": 1784007240,
+        "temp": 80.2,
+        "cond": "clear-night",
+        "precip_pct": 5
+      },
+      {
+        "t": 1784010840,
+        "temp": 79.1,
+        "cond": "clear-night",
+        "precip_pct": 5
+      },
+      {
+        "t": 1784014440,
+        "temp": 78.3,
+        "cond": "clear-night",
+        "precip_pct": 5
+      }
+    ],
+    "daily": [
+      {
+        "t": 1783962000,
+        "hi": 93,
+        "lo": 74,
+        "cond": "sunny",
+        "precip_pct": 20
+      },
+      {
+        "t": 1784048400,
+        "hi": 95,
+        "lo": 76,
+        "cond": "sunny",
+        "precip_pct": 10
+      },
+      {
+        "t": 1784134800,
+        "hi": 96,
+        "lo": 77,
+        "cond": "partlycloudy",
+        "precip_pct": 20
+      },
+      {
+        "t": 1784221200,
+        "hi": 94,
+        "lo": 76,
+        "cond": "rainy",
+        "precip_pct": 60
+      },
+      {
+        "t": 1784307600,
+        "hi": 89,
+        "lo": 72,
+        "cond": "rainy",
+        "precip_pct": 70
+      },
+      {
+        "t": 1784394000,
+        "hi": 90,
+        "lo": 71,
+        "cond": "partlycloudy",
+        "precip_pct": 30
+      },
+      {
+        "t": 1784480400,
+        "hi": 92,
+        "lo": 73,
+        "cond": "sunny",
+        "precip_pct": 10
+      }
+    ]
+  },
+  "forecast_age": 214,
+  "alert": null,
+  "alert_age": 41,
+  "goes": {
+    "age_sec": 372,
+    "url": "/goes/latest.jpg"
+  },
+  "goes_age": 88,
+  "live": {
+    "temperature_f": {
+      "v": 91.4,
+      "age": 12
+    },
+    "humidity": {
+      "v": 62.0,
+      "age": 12
+    },
+    "wind_speed_mph": {
+      "v": 8.5,
+      "age": 12
+    },
+    "wind_gust_mph": {
+      "v": 14.2,
+      "age": 12
+    },
+    "wind_dir_deg": {
+      "v": 205,
+      "age": 12
+    },
+    "rain_rate_in_hr": {
+      "v": 0.0,
+      "age": 12
+    },
+    "rain_tips": {
+      "v": 4123,
+      "age": 12
+    },
+    "uv_index": {
+      "v": 7.8,
+      "age": 12
+    },
+    "solar_wm2": {
+      "v": 721.0,
+      "age": 12
+    },
+    "battery_ok": {
+      "v": 1,
+      "age": 12
+    },
+    "last_packet_epoch": {
+      "v": 1783974828,
+      "age": 12
+    },
+    "packets_per_min": {
+      "v": 19,
+      "age": 27
+    },
+    "missed_ratio": {
+      "v": 0.021,
+      "age": 27
+    },
+    "fhss_locked": {
+      "v": true,
+      "age": 27
+    },
+    "dewpoint": {
+      "v": 76.8,
+      "age": 9
+    },
+    "feels_like": {
+      "v": 99.5,
+      "age": 9
+    },
+    "wind_cardinal": {
+      "v": "SSW",
+      "age": 9
+    },
+    "rain_today": {
+      "v": 0.0,
+      "age": 9
+    },
+    "rain_total": {
+      "v": 18.44,
+      "age": 9
+    },
+    "pressure": {
+      "v": 29.94,
+      "age": 8
+    },
+    "pressure_deriv": {
+      "v": -0.02,
+      "age": 8
+    },
+    "pressure_trend": {
+      "v": "Falling Slowly",
+      "age": 8
+    },
+    "battery_low": {
+      "v": false,
+      "age": 9
+    },
+    "sun_rise": {
+      "v": 1784026260,
+      "age": 9
+    },
+    "sun_set": {
+      "v": 1783991520,
+      "age": 9
+    }
+  }
+}

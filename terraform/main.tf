@@ -388,3 +388,24 @@ module "fleetd" {
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
 }
+
+# Tier 3 (extra) — wx-page: unified weather page (wx.rg2.io). No depends_on
+# upstreams: a down radar/GOES/HA is a runtime concern.
+module "wx_page" {
+  source = "./modules/wx-page"
+
+  vmid                 = var.vmid_base + 12
+  ip                   = var.wx_page_ip
+  prefix               = var.prefix
+  gw                   = var.gw_server
+  vlan_id              = var.vlan_server
+  node                 = var.pm_node
+  storage              = var.lxc_storage
+  template             = var.lxc_template
+  bridge               = var.pve_bridge
+  ssh_public_key       = var.ssh_public_key
+  ssh_private_key_path = var.ssh_private_key_path
+
+  librewxr_upstream = var.librewxr_upstream
+  goes_upstream     = "${var.goes_archive_ip}:8095"
+}
