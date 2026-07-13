@@ -74,3 +74,8 @@ variable "mqtt_host" {
   type        = string
   default     = "emqx.srvr"
 }
+
+variable "skip_ip_check" {
+  type    = bool
+  default = false
+}

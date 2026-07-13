@@ -90,3 +90,8 @@ variable "timezone" {
   type        = string
   default     = "America/Chicago"
 }
+
+variable "skip_ip_check" {
+  type    = bool
+  default = false
+}

@@ -29,7 +29,19 @@ terraform {
     proxmox = {
       source = "bpg/proxmox"
     }
+    external = {
+      source = "hashicorp/external"
+    }
   }
+}
+
+# --- UniFi IP-conflict guardrail ---------------------------------------------
+# self = "sdr-indoor" (the container's actual hostname literal below) — NOT the
+# module directory name "indoor-acquisition".
+data "external" "ip_check" {
+  count   = var.skip_ip_check ? 0 : 1
+  program = ["bash", "${path.root}/scripts/ipam.sh", "check"]
+  query   = { ip = var.ip, self = "sdr-indoor" }
 }
 
 resource "proxmox_virtual_environment_container" "indoor_acquisition" {
@@ -99,6 +111,21 @@ resource "proxmox_virtual_environment_container" "indoor_acquisition" {
     # API never returns on read — ignore so taint + apply stays safe (see the
     # distribution/goes-archive modules for the full rationale).
     ignore_changes = [tags, initialization[0].user_account, operating_system[0].template_file_id]
+
+    precondition {
+      condition     = var.skip_ip_check || data.external.ip_check[0].result.conflict == "false"
+      error_message = "IP ${var.ip} already assigned in UniFi to ${try(data.external.ip_check[0].result.owner, "?")} — pick a free address or set skip_ip_check=true."
+    }
+  }
+}
+
+# --- Reserve the IP in UniFi once the container has a MAC --------------------
+resource "terraform_data" "ip_reservation" {
+  triggers_replace = [var.ip, proxmox_virtual_environment_container.indoor_acquisition.network_interface[0].mac_address]
+  depends_on       = [proxmox_virtual_environment_container.indoor_acquisition]
+
+  provisioner "local-exec" {
+    command = "bash ${path.root}/scripts/ipam.sh reserve ${var.ip} ${proxmox_virtual_environment_container.indoor_acquisition.network_interface[0].mac_address} sdr-indoor"
   }
 }
 

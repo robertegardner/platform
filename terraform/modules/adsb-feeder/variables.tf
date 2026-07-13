@@ -76,3 +76,8 @@ variable "tar1090_port" {
   type        = number
   default     = 8080
 }
+
+variable "skip_ip_check" {
+  type    = bool
+  default = false
+}

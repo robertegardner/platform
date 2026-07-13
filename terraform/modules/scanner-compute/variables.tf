@@ -91,3 +91,8 @@ variable "whisper_token" {
   sensitive   = true
   default     = ""
 }
+
+variable "skip_ip_check" {
+  type    = bool
+  default = false
+}

@@ -9,7 +9,17 @@ terraform {
     proxmox = {
       source = "bpg/proxmox"
     }
+    external = {
+      source = "hashicorp/external"
+    }
   }
+}
+
+# --- UniFi IP-conflict guardrail ---------------------------------------------
+data "external" "ip_check" {
+  count   = var.skip_ip_check ? 0 : 1
+  program = ["bash", "${path.root}/scripts/ipam.sh", "check"]
+  query   = { ip = var.ip, self = "distribution" }
 }
 
 resource "proxmox_virtual_environment_container" "distribution" {
@@ -76,6 +86,21 @@ resource "proxmox_virtual_environment_container" "distribution" {
     # lost state file) would otherwise force a destroy/recreate. They don't
     # change in practice — ignore them so `taint + apply` stays safe.
     ignore_changes = [tags, initialization[0].user_account, operating_system[0].template_file_id]
+
+    precondition {
+      condition     = var.skip_ip_check || data.external.ip_check[0].result.conflict == "false"
+      error_message = "IP ${var.ip} already assigned in UniFi to ${try(data.external.ip_check[0].result.owner, "?")} — pick a free address or set skip_ip_check=true."
+    }
+  }
+}
+
+# --- Reserve the IP in UniFi once the container has a MAC --------------------
+resource "terraform_data" "ip_reservation" {
+  triggers_replace = [var.ip, proxmox_virtual_environment_container.distribution.network_interface[0].mac_address]
+  depends_on       = [proxmox_virtual_environment_container.distribution]
+
+  provisioner "local-exec" {
+    command = "bash ${path.root}/scripts/ipam.sh reserve ${var.ip} ${proxmox_virtual_environment_container.distribution.network_interface[0].mac_address} distribution"
   }
 }
 

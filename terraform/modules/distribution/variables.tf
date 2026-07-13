@@ -76,3 +76,8 @@ variable "icecast_admin_password" {
   type        = string
   sensitive   = true
 }
+
+variable "skip_ip_check" {
+  type    = bool
+  default = false
+}
