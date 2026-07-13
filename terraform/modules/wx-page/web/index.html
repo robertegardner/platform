@@ -1,1 +1,138 @@
-<h1>wx</h1>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>wx · rg2.io</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <main class="grid" role="main">
+      <!-- NWS alert ribbon: red, only shown when an alert is active. -->
+      <section id="alert-ribbon" class="alert-ribbon hidden" aria-live="polite"></section>
+
+      <!-- Hero: the live temperature is the thesis of the page. -->
+      <section id="hero" class="panel hero" aria-label="Current conditions">
+        <div class="hero__reading">
+          <div class="hero__temp"><span id="hero-temp">—</span></div>
+          <div class="hero__cond" id="hero-cond">—</div>
+        </div>
+        <dl class="hero__stats">
+          <div class="stat">
+            <dt>Feels like</dt>
+            <dd id="hero-feels">—</dd>
+          </div>
+          <div class="stat">
+            <dt>High / Low</dt>
+            <dd id="hero-hilo">—</dd>
+          </div>
+          <div class="stat">
+            <dt>Sunrise</dt>
+            <dd id="hero-sunrise">—</dd>
+          </div>
+          <div class="stat">
+            <dt>Sunset</dt>
+            <dd id="hero-sunset">—</dd>
+          </div>
+        </dl>
+      </section>
+
+      <!-- Wind: compass needle points to the source bearing. -->
+      <section id="wind" class="panel wind" aria-label="Wind">
+        <span class="label">Wind</span>
+        <div class="wind__body">
+          <svg class="compass" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="compass__ring" cx="60" cy="60" r="52" />
+            <g class="compass__ticks">
+              <text x="60" y="18" class="compass__card">N</text>
+              <text x="106" y="65" class="compass__card">E</text>
+              <text x="60" y="112" class="compass__card">S</text>
+              <text x="14" y="65" class="compass__card">W</text>
+            </g>
+            <g id="wind-needle" class="compass__needle">
+              <path d="M60 20 L67 66 L60 60 L53 66 Z" />
+            </g>
+            <circle class="compass__hub" cx="60" cy="60" r="4" />
+          </svg>
+          <div class="wind__read">
+            <div class="wind__speed"><span id="wind-speed">—</span><span class="unit">mph</span></div>
+            <div class="wind__meta">
+              <span id="wind-cardinal">—</span>
+              <span class="dot">·</span>
+              <span>gust <span id="wind-gust">—</span></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Four live metric tiles. -->
+      <section id="tiles" class="tiles" aria-label="Metrics">
+        <article class="panel tile" aria-label="Rain">
+          <span class="label label--rain">Rain</span>
+          <div class="tile__primary"><span id="rain-rate">—</span><span class="unit">in/hr</span></div>
+          <div class="tile__sub">
+            <span>Today <b id="rain-today">—</b></span>
+            <span>Total <b id="rain-total">—</b></span>
+          </div>
+        </article>
+
+        <article class="panel tile" aria-label="Pressure">
+          <span class="label">Pressure</span>
+          <div class="tile__primary">
+            <span id="pressure-value">—</span><span class="unit">inHg</span>
+            <span id="pressure-arrow" class="tile__arrow"></span>
+          </div>
+          <div class="tile__sub">
+            <span id="pressure-trend">—</span>
+            <span class="faint" id="pressure-deriv">—</span>
+          </div>
+        </article>
+
+        <article class="panel tile" aria-label="Humidity">
+          <span class="label">Humidity</span>
+          <div class="tile__primary"><span id="humidity-value">—</span></div>
+          <div class="tile__sub">
+            <span>Dew <b id="dew-value">—</b></span>
+            <span class="comfort" id="dew-comfort">—</span>
+          </div>
+        </article>
+
+        <article class="panel tile tile--uv" aria-label="UV and solar">
+          <span class="label">UV Index</span>
+          <div class="tile__uv">
+            <div class="ring" id="uv-ring"><span class="ring__value" id="uv-value">—</span></div>
+            <div class="tile__uvmeta">
+              <span class="faint">Solar</span>
+              <span id="solar-value">—</span>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- Deferred zones: styled shells filled by later builds. -->
+      <section id="map" class="panel shell" aria-label="Radar">
+        <span class="label">Radar</span>
+        <span class="shell__hint">coming online</span>
+      </section>
+      <section id="goes" class="panel shell" aria-label="GOES satellite">
+        <span class="label">GOES</span>
+        <span class="shell__hint">coming online</span>
+      </section>
+      <section id="forecast" class="panel shell" aria-label="Forecast">
+        <span class="label">Forecast</span>
+        <span class="shell__hint">coming online</span>
+      </section>
+      <section id="charts" class="panel shell shell--wide" aria-label="History charts">
+        <span class="label">24-hour history</span>
+        <span class="shell__hint">coming online</span>
+      </section>
+
+      <!-- Station health footer. -->
+      <section id="footer" class="panel footer" aria-label="Station health">
+        <div class="chips" id="station-chips"></div>
+        <div class="footer__stamp" id="footer-stamp">—</div>
+      </section>
+    </main>
+  </body>
+</html>

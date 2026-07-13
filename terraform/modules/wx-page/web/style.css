@@ -1,0 +1,588 @@
+/* wx-page — "Instrument at night"
+ *
+ * A dark, glass-panelled instrument readout. The one live color on the page is
+ * --accent: JS derives it from the current temperature each render, so the
+ * whole surface warms or cools with the weather. Every color below comes from
+ * a token in :root — nothing is hard-coded past this block.
+ */
+
+:root {
+  /* Sky */
+  --sky: #060b15;
+  --bg-gradient: radial-gradient(
+    ellipse 120% 80% at 50% -10%,
+    #0b1322 0%,
+    #060b15 55%,
+    #04070d 100%
+  );
+
+  /* Glass */
+  --glass-fill: rgba(140, 165, 215, 0.055);
+  --glass-border: rgba(150, 175, 225, 0.13);
+  --glass-radius: 22px;
+  --glass-blur: blur(14px) saturate(1.2);
+
+  /* Text */
+  --text-hi: #eef2fa;
+  --text-lo: rgba(238, 242, 250, 0.52);
+  --text-faint: rgba(238, 242, 250, 0.3);
+
+  /* Semantic accents */
+  --rain: #55c2f0;
+  --alert-amber: #ffb454;
+  --alert-red: #e5484d;
+
+  /* Live accent — overwritten from JS per render (temperature-driven). */
+  --accent: hsl(210 22% 62%);
+  --accent-glow: hsla(210, 22%, 62%, 0.28);
+  --accent-dim: hsla(210, 22%, 62%, 0.14);
+
+  /* Type + rhythm */
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", Roboto, "Segoe UI",
+    "Noto Sans", sans-serif;
+  --gap: 18px;
+  --pad: clamp(18px, 2.4vw, 26px);
+  --shadow: 0 18px 44px rgba(0, 0, 0, 0.42);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg-gradient) fixed;
+  color: var(--text-hi);
+  font-family: var(--font);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: 0.01em;
+}
+
+/* Shared "instrument label": tiny, tracked, quiet. */
+.label {
+  display: block;
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.faint {
+  color: var(--text-faint);
+}
+
+.unit {
+  color: var(--text-lo);
+  font-weight: 400;
+  font-size: 0.42em;
+  letter-spacing: 0.02em;
+  margin-left: 0.35em;
+}
+
+/* Stale-reading badge appended after an em dash. */
+.age-badge {
+  display: inline-block;
+  margin-left: 0.4em;
+  padding: 0.08em 0.42em;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  font-size: 0.5em;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+  vertical-align: middle;
+}
+
+.is-stale {
+  color: var(--text-faint);
+}
+
+/* ---- Layout grid --------------------------------------------------------- */
+
+.grid {
+  display: grid;
+  gap: var(--gap);
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: clamp(16px, 3vw, 34px);
+  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-areas:
+    "alert    alert    alert"
+    "hero     hero     wind"
+    "tiles    tiles    tiles"
+    "map      goes     forecast"
+    "charts   charts   charts"
+    "footer   footer   footer";
+}
+
+#alert-ribbon {
+  grid-area: alert;
+}
+#hero {
+  grid-area: hero;
+}
+#wind {
+  grid-area: wind;
+}
+#tiles {
+  grid-area: tiles;
+}
+#map {
+  grid-area: map;
+}
+#goes {
+  grid-area: goes;
+}
+#forecast {
+  grid-area: forecast;
+}
+#charts {
+  grid-area: charts;
+}
+#footer {
+  grid-area: footer;
+}
+
+@media (max-width: 1100px) {
+  .grid {
+    grid-template-columns: 1fr 1fr;
+    grid-template-areas:
+      "alert     alert"
+      "hero      wind"
+      "tiles     tiles"
+      "map       goes"
+      "forecast  forecast"
+      "charts    charts"
+      "footer    footer";
+  }
+}
+
+@media (max-width: 640px) {
+  .grid {
+    grid-template-columns: 1fr;
+    grid-template-areas:
+      "alert"
+      "hero"
+      "wind"
+      "tiles"
+      "map"
+      "goes"
+      "forecast"
+      "charts"
+      "footer";
+  }
+}
+
+/* ---- Panel base ---------------------------------------------------------- */
+
+.panel {
+  position: relative;
+  background: var(--glass-fill);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--glass-radius);
+  padding: var(--pad);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow);
+}
+
+/* ---- Alert ribbon -------------------------------------------------------- */
+
+.alert-ribbon {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem 0.9rem;
+  padding: 0.85rem 1.15rem;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--alert-red) 20%, transparent);
+  border: 1px solid color-mix(in srgb, var(--alert-red) 55%, transparent);
+  color: var(--text-hi);
+}
+
+.alert-ribbon.hidden {
+  display: none;
+}
+
+.alert-ribbon__event {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: color-mix(in srgb, var(--alert-red) 62%, var(--text-hi));
+}
+
+.alert-ribbon__text {
+  color: var(--text-lo);
+  font-size: 0.9rem;
+}
+
+/* ---- Hero ---------------------------------------------------------------- */
+
+.hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: clamp(20px, 4vw, 48px);
+  overflow: hidden;
+}
+
+/* A thin accent seam along the top edge — the page's live tint made literal. */
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  opacity: 0.7;
+}
+
+.hero__temp {
+  font-size: clamp(4rem, 13vw, 8.6rem);
+  font-weight: 200;
+  line-height: 0.9;
+  letter-spacing: -0.02em;
+  color: var(--accent);
+  text-shadow: 0 0 46px var(--accent-glow);
+}
+
+.hero__cond {
+  margin-top: 0.35rem;
+  font-size: clamp(1.1rem, 2.4vw, 1.5rem);
+  font-weight: 500;
+  color: var(--text-hi);
+}
+
+.hero__stats {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 0.9rem 2.4rem;
+  margin: 0;
+}
+
+.hero__stats .stat {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+}
+
+.hero__stats dt {
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.hero__stats dd {
+  margin: 0;
+  font-size: 1.32rem;
+  font-weight: 500;
+  color: var(--text-hi);
+}
+
+/* ---- Wind ---------------------------------------------------------------- */
+
+.wind__body {
+  display: flex;
+  align-items: center;
+  gap: clamp(14px, 2.5vw, 26px);
+  margin-top: 0.9rem;
+}
+
+.compass {
+  width: clamp(96px, 12vw, 124px);
+  height: auto;
+  flex: none;
+}
+
+.compass__ring {
+  fill: none;
+  stroke: var(--glass-border);
+  stroke-width: 2;
+}
+
+.compass__card {
+  fill: var(--text-faint);
+  font-size: 12px;
+  font-weight: 700;
+  text-anchor: middle;
+  dominant-baseline: middle;
+}
+
+.compass__needle {
+  fill: var(--accent);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+  filter: drop-shadow(0 0 6px var(--accent-glow));
+}
+
+.compass__hub {
+  fill: var(--text-lo);
+}
+
+.wind__speed {
+  font-size: clamp(2.2rem, 5vw, 2.9rem);
+  font-weight: 300;
+  color: var(--text-hi);
+  line-height: 1;
+}
+
+.wind__meta {
+  margin-top: 0.5rem;
+  color: var(--text-lo);
+  font-size: 0.95rem;
+}
+
+.wind__meta .dot {
+  margin: 0 0.4rem;
+  color: var(--text-faint);
+}
+
+/* ---- Tiles --------------------------------------------------------------- */
+
+.tiles {
+  display: grid;
+  gap: var(--gap);
+  grid-template-columns: repeat(4, 1fr);
+}
+
+@media (max-width: 1100px) {
+  .tiles {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 460px) {
+  .tiles {
+    grid-template-columns: 1fr;
+  }
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  min-height: 148px;
+}
+
+.label--rain {
+  color: color-mix(in srgb, var(--rain) 78%, var(--text-faint));
+}
+
+.tile__primary {
+  display: flex;
+  align-items: baseline;
+  gap: 0.15rem;
+  margin-top: auto;
+  font-size: clamp(2rem, 4.4vw, 2.7rem);
+  font-weight: 300;
+  color: var(--text-hi);
+}
+
+#rain-rate,
+#rain-today,
+#rain-total {
+  color: var(--rain);
+}
+
+.tile__sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.1rem;
+  font-size: 0.86rem;
+  color: var(--text-lo);
+}
+
+.tile__sub b {
+  font-weight: 600;
+  color: var(--text-hi);
+}
+
+.tile__arrow {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 0.15rem;
+}
+
+.trend {
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
+.trend path,
+.trend line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.trend circle {
+  fill: var(--text-faint);
+  stroke: none;
+}
+
+.comfort {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* UV tile — conic ring fills with solar/1000. */
+.tile--uv .tile__uv {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-top: auto;
+}
+
+.ring {
+  --deg: 0deg;
+  position: relative;
+  width: 84px;
+  height: 84px;
+  flex: none;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) var(--deg), var(--glass-border) 0);
+  display: grid;
+  place-items: center;
+}
+
+.ring::before {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--glass-fill), var(--sky) 65%);
+  backdrop-filter: var(--glass-blur);
+}
+
+.ring__value {
+  position: relative;
+  font-size: 1.7rem;
+  font-weight: 400;
+  color: var(--text-hi);
+}
+
+.tile__uvmeta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 1rem;
+  color: var(--text-hi);
+}
+
+/* ---- Deferred shells ----------------------------------------------------- */
+
+.shell {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 200px;
+  background: color-mix(in srgb, var(--glass-fill) 60%, transparent);
+  border-style: dashed;
+}
+
+.shell--wide {
+  min-height: 150px;
+}
+
+.shell__hint {
+  align-self: flex-start;
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+}
+
+/* ---- Footer / station chips ---------------------------------------------- */
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem 1.2rem;
+  padding: 1rem var(--pad);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  padding: 0.34rem 0.72rem;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-fill);
+  font-size: 0.82rem;
+  color: var(--text-hi);
+}
+
+.chip__label {
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.chip__value {
+  font-weight: 600;
+}
+
+.chip--alert {
+  border-color: color-mix(in srgb, var(--alert-amber) 55%, transparent);
+  background: color-mix(in srgb, var(--alert-amber) 14%, transparent);
+  color: color-mix(in srgb, var(--alert-amber) 70%, var(--text-hi));
+}
+
+.chip--alert .chip__label {
+  color: color-mix(in srgb, var(--alert-amber) 55%, var(--text-faint));
+}
+
+.chip--stale {
+  color: var(--text-faint);
+}
+
+.chip--stale .chip__value {
+  color: var(--text-faint);
+}
+
+.footer__stamp {
+  font-size: 0.8rem;
+  color: var(--text-faint);
+  letter-spacing: 0.04em;
+}
+
+/* Dim the whole surface if /api/now can't be reached. */
+.is-offline .grid {
+  opacity: 0.55;
+  transition: opacity 0.4s ease;
+}
+
+/* ---- Accessibility floor ------------------------------------------------- */
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
