@@ -1,9 +1,19 @@
 """UniFi IPAM helper for Terraform LXC guardrail.
 Canonical copy: homelab-monitor/terraform/scripts/unifi_ipam.py
 (keep the platform repo copy byte-identical)."""
-import json, sys, ssl, urllib.request, urllib.parse, base64, ipaddress, os
+import json, sys, ssl, urllib.request, urllib.parse, urllib.error, base64, ipaddress, os, time
 
 RECENT_SECONDS = 30 * 86400  # last_ip counts as "in use" only if seen within 30 days
+RETRY_CODES = (429, 503)     # UniFi rate-limits logins; Terraform fans out one process per check
+MAX_TRIES = 5
+
+
+def _retry_wait(attempt, retry_after, jitter):
+    """Seconds to sleep before retrying a rate-limited request. Honors a
+    Retry-After value if the server sent one, else exponential backoff capped
+    at 8s, plus caller-supplied jitter to de-sync concurrent processes."""
+    base = retry_after if retry_after else min(2 ** attempt, 8)
+    return base + jitter
 
 
 def _identity(u):
@@ -77,16 +87,25 @@ class UnifiClient:
 
     def _req(self, method, url, body=None):
         data = json.dumps(body).encode() if body is not None else None
-        r = urllib.request.Request(url, data=data, method=method)
-        r.add_header("Content-Type", "application/json")
-        if self.csrf:
-            r.add_header("X-CSRF-Token", self.csrf)
-        resp = self.opener.open(r, timeout=15)
-        h = resp.headers.get("x-csrf-token")
-        if h:
-            self.csrf = h
-        raw = resp.read().decode()
-        return json.loads(raw) if raw else {}
+        for attempt in range(MAX_TRIES):
+            r = urllib.request.Request(url, data=data, method=method)
+            r.add_header("Content-Type", "application/json")
+            if self.csrf:
+                r.add_header("X-CSRF-Token", self.csrf)
+            try:
+                resp = self.opener.open(r, timeout=15)
+            except urllib.error.HTTPError as e:
+                if e.code in RETRY_CODES and attempt < MAX_TRIES - 1:
+                    ra = e.headers.get("Retry-After")
+                    ra = int(ra) if ra and ra.isdigit() else 0
+                    time.sleep(_retry_wait(attempt, ra, (os.getpid() % 1000) / 1000.0 * 1.5))
+                    continue
+                raise
+            h = resp.headers.get("x-csrf-token")
+            if h:
+                self.csrf = h
+            raw = resp.read().decode()
+            return json.loads(raw) if raw else {}
 
     def login(self):
         self._req("POST", f"{self.host}/api/auth/login", {"username": self.user, "password": self.pw})
@@ -113,7 +132,6 @@ class UnifiClient:
 def _cmd_check():
     q = json.load(sys.stdin)
     ip, self_host = q["ip"], q.get("self", "")
-    import time
     cli = UnifiClient(); cli.login()
     conflict, owner, reason = evaluate_conflict(cli.users(), ip, self_host, int(time.time()))
     json.dump({"conflict": "true" if conflict else "false", "owner": owner, "reason": reason}, sys.stdout)
