@@ -4,6 +4,53 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-12 PM — USB reconcile; 433 hunt; ism433 4-band; staged 4-way/bias-tee plan
+
+Evening session on `feat/meteor-back-to-goes` (+ sdr-fleet main).
+
+- **rf-inventory ↔ physical USB reconcile (rev 11 live + `7221dd0`).** Passive
+  sysfs/`lsusb -t` sweep of all 4 SDR hosts vs the registry. Fixed: the **ex-GOES
+  PoE hub now lives on radio.srvr bus3** ("Attic SDR hub #2": dx-R2 p1, AIS001 p3,
+  RTL8153/PoE p4, uplink edge added); goes.srvr is **hub-less with the buses
+  swapped in the drawing** (Meteor 74111838 = bus1, GOES 47360874 = bus3, both
+  direct); two NEW burned SMArTee XTRs discovered and registered — **ISM001**
+  (attic hub p2) + **DAVIS1** (beelink bus1) → devices.json seats `rtl-ism` /
+  `rtl-davis` (present:false, inert); adsb serials updated to the 2026-07-12 burn
+  (ADSB1090/ADSB978); dx-r2/airspy-r2 `usb_controller` corrected. `.92`'s
+  devices.json checkout refreshed → drift = exactly the two intentional
+  unprovisioned chips. `terraform validate` on thebeast: PASS (tree rsync'd).
+- **433.92 hunt — the chatty LaCrosse went off-air.** Timeline: DAVIS1 (E4000,
+  indoor) 2h+ = 0 events; NWR001 (R820T, 5-min borrow; `indoor-sdr-watch.timer`
+  paused first, `/wx.mp3` dark ~5½ min, self-healed) = 0; ISM001 (E4000, attic,
+  the whip that logged **LaCrosse-TX141Bv3 id 10, 912 events @ −12 dB** on the
+  AIS001 mule that afternoon) = 0 at `-g 42` AND auto-gain; finally **AIS001
+  (R828D) itself = 0 in 3 min** → the sensor stopped transmitting; E4000
+  provisionally cleared. Standing discriminator: LaCrosse reappearing in the
+  ism433 log proves the E4000 at 433. (Auto-gain detour was moot — E4000 auto
+  gain lands uselessly low in rtl_433, `-g 42` is deliberate.) AIS borrow order
+  that works: stop .83 `ais-watch.timer` → `ais.service` → radio `rtltcp@`;
+  restore reverse; verify by AIS-catcher CPU (~6%), never "connected".
+- **Fleet roles returned to namesakes (sdr-fleet `f263cca`)**: ISM001@attic =
+  ism433, DAVIS1@sdr-indoor = davis (**rtldavis decoding the ISS indoors**,
+  packets every 2.56 s), NWR001 untouched. Deployed to all 4 agents + fleetd;
+  agent 0.2.0's reconcile handled both role restarts cleanly.
+- **ism433 is now a 4-band survey (sdr-fleet `e99a596`)**: profile default
+  **433.92 / 915 / 345 / 315 MHz, 60 s hop** (`RTL433_FREQS`/`RTL433_HOP`
+  overridable per host; one freq = no hop); host env carries only `-g 42`;
+  `conf/ism433-915hop.conf` deleted (superseded).
+- **STAGED: discone 4-way + ISM001-tee-powers-LaNA (`dfc4475` + rf-inventory
+  rev 13 + fleet.yaml `19996f5`).** Seat plan p1=R2 (gains back UP ~7 dB at
+  install), p2=ISM001 on the **power-pass** port, NO DC block — the always-hot
+  XTR tee powers the LaNA through the splitter LNB-style, freeing the PoE→USB
+  splitter; p3=incoming RTL v4 as the **dedicated VDL2 seat** (direct-drive
+  dumpvdl2 kills the vdl2_feed.py resampler); p4=term/ka9q. GATE: the 4-way must
+  be SINGLE-port power-pass (all-port-pass = 4.5 V into the 75 Ω terminators +
+  the R2, over the XTR's ~180 mA budget). DC blocks ordered for any other XTR
+  seat. Once live: pin ISM001 to radio — it becomes load-bearing for the whole
+  discone bank. Noted for later: the dx-R2 is the fleet's biggest
+  strength-mismatch (HF specialist on single-station FM) — revisit when the V4
+  lands.
+
 ## 2026-07-11 — rf-inventory USB/PoE; NOAA off discone; AIS→attic; HF+ AM
 
 Big attic-RF reorg day. All LIVE + merged to `main` (PRs #20–#23).
