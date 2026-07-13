@@ -37,7 +37,7 @@ import os
 import threading
 import time
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 log = logging.getLogger("wx")
 
@@ -262,7 +262,7 @@ def map_statistics(result, span):
     for metric, statistic_id in HISTORY_STATS.items():
         value_key = "max" if metric == "rain" else "mean"
         rows = result.get(statistic_id, [])
-        series[metric] = [[int(row["start"] / 1000), row.get(value_key)] for row in rows]
+        series[metric] = [[row["start"] // 1000, row.get(value_key)] for row in rows]
     return {"span": span, "series": series}
 
 
@@ -381,6 +381,8 @@ def fetch_statistics(period, start_time, statistic_ids):
         while True:
             msg = json.loads(ws.recv())
             if msg.get("id") == 1:
+                if not msg.get("success"):
+                    raise RuntimeError(f"HA statistics command failed: {msg.get('error')}")
                 return msg["result"]
 
 
@@ -392,7 +394,7 @@ def poll_history():
     cache, so there's no store to thread through.
     """
     statistic_ids = list(HISTORY_STATS.values())
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
 
     start_24h = (now - timedelta(hours=24)).isoformat() + "Z"
     result_24h = fetch_statistics("5minute", start_24h, statistic_ids)
