@@ -1,6 +1,6 @@
 {
   "_comment": "PHYSICAL RF-layer registry \u2014 antennas, LNAs, filters, splitters, hosts, and the wires between them. Complements terraform/registry/devices.json (the Terraform provisioning contract, which is a flat per-device list and cannot express shared antennas/splitters). SDR nodes reference a device KEY in devices.json; the rf-inventory app flags drift between the two. Edited live at rf.rg2.io (Node-RED-style editor); the phone view is exported to docs/rf-inventory.html. Do NOT hand-merge into devices.json.",
-  "version": 11,
+  "version": 13,
   "updated": "2026-07-13",
   "hosts": [
     {
@@ -166,7 +166,7 @@
       "name": "Nooelec LaNA",
       "gain_db": 20,
       "powered": "5V micro-USB (PoE\u2192USB)",
-      "notes": "STAGED \u2014 the attic discone multicoupler amp. Band-stop MUST sit ahead of it."
+      "notes": "The attic discone multicoupler amp (inline since 2026-07-11, gains cut on every R2 mode). Band-stop MUST sit ahead of it. Powered today by the PoE->USB splitter; STAGED alternative: bias-tee 4.5V from the ISM001 SMArTee via the 4-way's power-pass port \u2014 once live, ISM001 becomes LOAD-BEARING for the whole discone bank (pin it, never relocate without re-powering the amp)."
     }
   ],
   "filters": [
@@ -218,7 +218,7 @@
       "loss_db": 7,
       "impedance": "75\u03a9",
       "connector": "F",
-      "notes": "STAGED \u2014 discone multicoupler after the LaNA. Port 1 = Airspy R2; ports 2\u20134 = 75\u03a9 F term (dormant \u2192 ka9q future). Needs 2\u00d7 SMA\u2194F adapters."
+      "notes": "STAGED \u2014 discone multicoupler after the LaNA. VERIFY BEFORE INSTALL: must be SINGLE-PORT power-pass (all-port-pass puts 4.5V into the 75R terminators + the R2 and blows the XTR's ~180mA tee budget; no-pass kills the bias-tee power plan). Seat plan: p1 = Airspy R2 (P25/ATC keep the R2's dynamic range); p2 = ISM001 XTR on the POWER-PASS port, NO DC block \u2014 its always-hot tee powers the LaNA through the splitter (LNB-style, frees the PoE->USB splitter); p3 = incoming RTL v4 as the dedicated VDL2/ACARS datalink seat (un-timeshares the discone); p4 = 75R F term reserved for ka9q. DC blocks ON ORDER for any other XTR seat that ever lands here. Needs 2x SMA<->F adapters."
     }
   ],
   "usb_hubs": [
@@ -272,7 +272,7 @@
       "type": "splitter",
       "standard": "802.3af \u2192 5V USB",
       "draw_w": 0.5,
-      "notes": "STAGED \u2014 splits PoE to 5V micro-USB for the discone LaNA (registry: LaNA '5V micro-USB (PoE\u2192USB)')."
+      "notes": "Powers the discone LaNA today (PoE -> 5V micro-USB). FREED for reuse if the staged ISM001 bias-tee-through-splitter power plan lands (see spl-4way / lna-lana notes)."
     }
   ],
   "nodes": [
@@ -605,6 +605,22 @@
       "ref_id": "ant-aiswhip",
       "x": 1468,
       "y": 1350
+    },
+    {
+      "id": "n-st2-4way",
+      "kind": "splitter",
+      "ref_id": "spl-4way",
+      "x": 1180,
+      "y": 560,
+      "staged": true
+    },
+    {
+      "id": "n-st2-ism",
+      "kind": "sdr",
+      "ref_id": "rtl-ism",
+      "x": 1400,
+      "y": 620,
+      "staged": true
     }
   ],
   "edges": [
@@ -965,6 +981,56 @@
       "to_port": "bus3",
       "link": "usb",
       "notes": "Genesys hub #2 uplink \u2192 Pi bus3 (shared by dx-R2 + AIS V4)"
+    },
+    {
+      "id": "st2-e1",
+      "from_node": "n-lna-1",
+      "from_port": "out",
+      "to_node": "n-st2-4way",
+      "to_port": "in",
+      "connector": "SMA<->F",
+      "staged": true,
+      "notes": "LaNA -> 4-way common (when the splitter goes in)"
+    },
+    {
+      "id": "st2-e2",
+      "from_node": "n-st2-4way",
+      "from_port": "port1",
+      "to_node": "n-sdr-airspyr2",
+      "to_port": "in",
+      "connector": "F<->SMA",
+      "staged": true,
+      "notes": "replaces the direct LaNA->R2 run; R2 gains go back UP ~7 dB"
+    },
+    {
+      "id": "st2-e3",
+      "from_node": "n-st2-4way",
+      "from_port": "port2",
+      "to_node": "n-st2-ism",
+      "to_port": "in",
+      "connector": "F<->SMA",
+      "staged": true,
+      "notes": "ISM survey seat \u2014 POWER-PASS port, NO DC block (the XTR tee rides this coax to the LaNA)"
+    },
+    {
+      "id": "st2-pe1",
+      "from_node": "n-st2-ism",
+      "from_port": "usb",
+      "to_node": "n-hub-radio",
+      "to_port": "p2",
+      "link": "usb",
+      "staged": true,
+      "notes": "ISM001 stays on attic hub p1..p4 seat p2 \u2014 only the antenna feed changes"
+    },
+    {
+      "id": "st2-pe2",
+      "from_node": "n-st2-ism",
+      "from_port": "out",
+      "to_node": "n-lna-1",
+      "to_port": "power",
+      "link": "power",
+      "staged": true,
+      "notes": "STAGED: SMArTee always-hot 4.5V tee -> LaNA via the splitter power-pass port (LNB-style). Verify single-port power-pass FIRST. Frees the PoE->USB splitter."
     }
   ]
 }
