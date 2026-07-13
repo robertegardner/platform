@@ -90,7 +90,7 @@ resource "proxmox_virtual_environment_container" "radio_compute" {
     ignore_changes = [tags, initialization[0].user_account, operating_system[0].template_file_id]
 
     precondition {
-      condition     = var.skip_ip_check || data.external.ip_check[0].result.conflict == "false"
+      condition     = var.skip_ip_check ? true : data.external.ip_check[0].result.conflict == "false"
       error_message = "IP ${var.ip} already assigned in UniFi to ${try(data.external.ip_check[0].result.owner, "?")} — pick a free address or set skip_ip_check=true."
     }
   }
