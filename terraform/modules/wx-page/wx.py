@@ -396,11 +396,11 @@ def poll_history():
     statistic_ids = list(HISTORY_STATS.values())
     now = datetime.now(timezone.utc)
 
-    start_24h = (now - timedelta(hours=24)).isoformat() + "Z"
+    start_24h = (now - timedelta(hours=24)).isoformat()
     result_24h = fetch_statistics("5minute", start_24h, statistic_ids)
     HISTORY["24h"] = map_statistics(result_24h, "24h")
 
-    start_7d = (now - timedelta(days=7)).isoformat() + "Z"
+    start_7d = (now - timedelta(days=7)).isoformat()
     result_7d = fetch_statistics("hour", start_7d, statistic_ids)
     HISTORY["7d"] = map_statistics(result_7d, "7d")
 
