@@ -240,7 +240,7 @@
       "usb_controller": "p24"
     },
     "rtl-ism": {
-      "_comment": "Nooelec SMArTee XTR v5ee (RTL2838/E4000, EEPROM serial burned to ISM001) — attic 433/915 MHz ISM receiver seat. PHYSICALLY INSTALLED (confirmed via sysfs 2026-07-13): attic SDR hub port 2 on radio.srvr bus1 (alongside HF+ p1 / Airspy-R2 p3), fed by the attic 433/915 whip behind an FM band-stop (see rf_inventory.json). UNPROVISIONED — present:false keeps every provisioner off it; no source unit or consumer exists yet (candidate: rtl_433 ISM telemetry). Flip present:true + assign a port/role when it goes live. NOTE: an XTR's bias tee is ALWAYS ON — keep that in mind if a powered LNA ever joins this chain.",
+      "_comment": "Nooelec SMArTee XTR v5ee (RTL2838/E4000, EEPROM serial burned to ISM001) — attic 433/915 MHz ISM receiver seat. PHYSICALLY INSTALLED (confirmed via sysfs 2026-07-13): attic SDR hub port 2 on radio.srvr bus1 (alongside HF+ p1 / Airspy-R2 p3), fed by the attic 433/915 whip behind an FM band-stop (see rf_inventory.json). UNPROVISIONED — present:false keeps every provisioner off it; no source unit or consumer exists yet (candidate: rtl_433 ISM telemetry). Flip present:true + assign a port/role when it goes live. NOTE: an XTR's bias tee is ALWAYS ON — and the STAGED attic 4-way plan exploits that: ISM001 moves to the splitter's power-pass port (NO DC block on this dongle) and its tee POWERS the discone LaNA through the splitter, LNB-style (rf_inventory.json staged edges; verify the 4-way is SINGLE-port power-pass first). Once that lands ISM001 is load-bearing for the whole discone bank — never relocate it without re-powering the LaNA.",
       "present": false,
       "host": "radio.srvr",
       "soapy_args": "driver=rtlsdr",
