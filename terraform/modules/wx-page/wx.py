@@ -140,7 +140,7 @@ def map_ha_states(states):
         if field is None:
             continue
         state = entry.get("state")
-        if state in _HA_UNAVAILABLE_STATES:
+        if state is None or state in _HA_UNAVAILABLE_STATES:
             continue
         if field == "battery_low":
             out[field] = state == "on"
