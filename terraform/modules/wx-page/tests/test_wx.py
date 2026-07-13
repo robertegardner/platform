@@ -234,6 +234,65 @@ def test_downsample_states_no_samples_returns_empty_list():
     assert wx.downsample_states(None, 1760000000, 1760000300, 300) == []
 
 
+def test_downsample_states_end_epoch_is_exclusive():
+    start = 1760011200  # 2025-10-09T12:00:00+00:00
+    states = [
+        {"state": "1.0", "last_changed": "2025-10-09T12:04:59+00:00"},  # last second in window
+        {"state": "9.0", "last_changed": "2025-10-09T12:05:00+00:00"},  # ts == end_epoch -> excluded
+    ]
+    out = wx.downsample_states(states, start, start + 300, 300)
+    assert out == [[start, 1.0]]
+
+
+def test_downsample_states_unavailable_bucket_is_a_null_break_row():
+    # An explicit unavailable/unknown state is a break marker: its bucket
+    # emits [bucket_start, None] (deduped per bucket) so a real sensor
+    # outage renders as a path break — matching LTS-gap semantics — instead
+    # of a smooth line bridging the readings on either side.
+    start = 1760011200  # 2025-10-09T12:00:00+00:00
+    states = [
+        {"state": "29.90", "last_changed": "2025-10-09T12:00:00+00:00"},
+        {"state": "unavailable", "last_changed": "2025-10-09T12:05:10+00:00"},
+        {"state": "unknown", "last_changed": "2025-10-09T12:06:00+00:00"},  # same bucket: deduped
+        {"state": "29.80", "last_changed": "2025-10-09T12:10:00+00:00"},
+    ]
+    out = wx.downsample_states(states, start, start + 900, 300)
+    assert out == [[start, 29.90], [start + 300, None], [start + 600, 29.80]]
+
+
+def test_downsample_states_numeric_sample_wins_over_break_marker_in_same_bucket():
+    start = 1760011200  # 2025-10-09T12:00:00+00:00
+    states = [
+        {"state": "unavailable", "last_changed": "2025-10-09T12:00:10+00:00"},
+        {"state": "30.00", "last_changed": "2025-10-09T12:01:00+00:00"},
+        {"state": "31.00", "last_changed": "2025-10-09T12:02:00+00:00"},
+    ]
+    out = wx.downsample_states(states, start, start + 300, 300)
+    assert out == [[start, 30.50]]  # mean of the numeric samples; no null row
+
+
+def test_fallback_series_rain_is_rebased_like_the_lts_path():
+    # End-to-end at the transform level: raw cumulative-total rain states ->
+    # downsampled -> rebased so the window starts at 0, sharing
+    # _normalize_rain_sum with the LTS path (the fallback must never store
+    # raw epoch-since totals). An outage bucket stays null through the rebase.
+    start = 1760011200  # 2025-10-09T12:00:00+00:00
+    states = [
+        {"state": "12.5", "last_changed": "2025-10-09T12:00:00+00:00"},
+        {"state": "unavailable", "last_changed": "2025-10-09T12:05:10+00:00"},
+        {"state": "13.0", "last_changed": "2025-10-09T12:10:00+00:00"},
+    ]
+    out = wx._fallback_series("rain", states, start, start + 900, 300)
+    assert out == [[start, 0.0], [start + 300, None], [start + 600, 0.5]]
+
+
+def test_fallback_series_non_rain_is_plain_downsample():
+    start = 1760011200  # 2025-10-09T12:00:00+00:00
+    states = [{"state": "29.90", "last_changed": "2025-10-09T12:00:00+00:00"}]
+    out = wx._fallback_series("pressure", states, start, start + 300, 300)
+    assert out == [[start, 29.90]]  # not rebased to 0
+
+
 def test_map_alert_active_passthrough():
     body = {"active": {"event": "Severe Thunderstorm Warning", "expires": 2000, "text": "..."}}
     assert wx.map_alert(body, now=1000) == {

@@ -1023,12 +1023,19 @@ export function svgLine(series, opts = {}) {
   return svg;
 }
 
+// The CSS strip centers each label on its left% (translateX(-50%)), so a
+// label at 0%/100% would bleed half its own width (~15px for an HH:MM
+// label) past the strip's edges — clamp the ends inward instead.
+const X_LABEL_MIN_PCT = 4;
+const X_LABEL_MAX_PCT = 96;
+
 // 3-4 sparse tick labels (first, ~1/3, ~2/3, last), deduped by index for
-// short series. `left` is a percentage (0-100) along the chart's shared time
+// short series. `left` is a percentage along the chart's shared time
 // `domain` — the plot's viewBox is exactly 100 units wide, so the same
-// xFor() math the plotted paths use doubles as the label's CSS left% with no
-// extra scaling. `span` picks the label format: HH:MM for the 24h view,
-// weekday abbreviation for the 7d view.
+// xFor() math the plotted paths use doubles as the label's CSS left% with
+// no extra scaling — clamped to [X_LABEL_MIN_PCT, X_LABEL_MAX_PCT] (see
+// above). `span` picks the label format: HH:MM for the 24h view, weekday
+// abbreviation for the 7d view.
 function sparseXLabels(series, span, domain) {
   const pts = series || [];
   if (!pts.length || !domain) return [];
@@ -1038,7 +1045,8 @@ function sparseXLabels(series, span, domain) {
     .map((i) => {
       const p = pts[i];
       if (!p || !Number.isFinite(p[0])) return null;
-      return { left: xFor(p[0], domain, CHART_VB_W), text: fmtAxisTime(p[0], span) };
+      const left = Math.min(X_LABEL_MAX_PCT, Math.max(X_LABEL_MIN_PCT, xFor(p[0], domain, CHART_VB_W)));
+      return { left, text: fmtAxisTime(p[0], span) };
     })
     .filter(Boolean);
 }

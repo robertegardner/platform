@@ -377,30 +377,66 @@ def downsample_states(states, start_epoch, end_epoch, bucket_s):
     `states`: `[{"state": "...", "last_changed"|"last_updated": iso}, ...]`
     — HA's `minimal_response` history omits `entity_id`/`attributes` on all
     but the first entry and stamps the timestamp under whichever of
-    `last_changed`/`last_updated` last changed, so both keys are checked.
-    A non-numeric state (`unknown`, `unavailable`, free text) is skipped,
-    as is any entry with no parseable timestamp or one outside
-    `[start_epoch, end_epoch)`. Buckets are `bucket_s`-wide starting at
-    `start_epoch`; a bucket with no samples is omitted entirely — never a
-    None placeholder row — mirroring how a metric with no LTS rows at all
-    maps to an empty series rather than a run of nulls.
+    `last_changed`/`last_updated` last changed, so both keys are checked
+    (`last_changed` preferred when both are present — for the sensor states
+    this fallback handles they're equal, since any attribute-only update
+    that would split them is excluded by `no_attributes`).
+
+    An explicit `unknown`/`unavailable` state is a break marker — the
+    sensor said "I have no reading", not "nothing happened" — so its bucket
+    emits a `[bucket_start, None]` row (deduped per bucket), which the
+    front end renders as a path break, matching LTS-gap semantics; without
+    this, a real weewx outage would be bridged as a smooth line between the
+    readings on either side. A numeric sample in the same bucket wins over
+    a break marker (the bucket did have a reading). Any other non-numeric
+    state (free text) is skipped, as is any entry with no parseable
+    timestamp or one outside `[start_epoch, end_epoch)` (end exclusive).
+    Buckets are `bucket_s`-wide starting at `start_epoch`; a bucket with no
+    samples and no break marker is omitted entirely — never a None
+    placeholder row — mirroring how a metric with no LTS rows at all maps
+    to an empty series rather than a run of nulls.
     """
     buckets = {}
+    breaks = set()
     for entry in states or []:
-        try:
-            value = float(entry.get("state"))
-        except (TypeError, ValueError):
-            continue
         ts = _iso_to_unix(entry.get("last_changed") or entry.get("last_updated"))
         if ts is None or ts < start_epoch or ts >= end_epoch:
             continue
         idx = int((ts - start_epoch) // bucket_s)
+        state = entry.get("state")
+        if state in _HA_UNAVAILABLE_STATES:
+            breaks.add(idx)
+            continue
+        try:
+            value = float(state)
+        except (TypeError, ValueError):
+            continue
         buckets.setdefault(idx, []).append(value)
 
-    return [
-        [start_epoch + idx * bucket_s, sum(buckets[idx]) / len(buckets[idx])]
-        for idx in sorted(buckets)
-    ]
+    out = []
+    for idx in sorted(buckets.keys() | breaks):
+        vals = buckets.get(idx)
+        # A bucket with both a break marker and numeric samples keeps the
+        # mean — it did have a reading; the outage bled into a neighboring
+        # bucket at worst.
+        value = sum(vals) / len(vals) if vals else None
+        out.append([start_epoch + idx * bucket_s, value])
+    return out
+
+
+def _fallback_series(metric, states, start_epoch, end_epoch, bucket_s):
+    """One metric's complete recorder-history fallback transform: raw
+    `/api/history/period` states -> downsampled per-bucket series, with the
+    same rain rebase the LTS path applies (`_normalize_rain_sum`) — rain's
+    raw states are the sensor's cumulative total, exactly like its LTS
+    `sum`, so storing them un-rebased would chart the epoch-since
+    accumulation instead of the window's. Pure — the shared code path both
+    `_fill_empty_series_from_history` and the tests go through.
+    """
+    series = downsample_states(states, start_epoch, end_epoch, bucket_s)
+    if metric == "rain":
+        return _normalize_rain_sum(series)
+    return series
 
 
 def map_alert(body, now):
@@ -741,8 +777,9 @@ def _fill_empty_series_from_history(mapped, span, start_dt, end_dt):
     """Any metric whose LTS series came back empty (an entity with no
     long-term statistics at all — no `state_class` — never appears in a
     `recorder/statistics_during_period` result) falls back to raw recorder
-    history via `/api/history/period`, downsampled to the span's bucket.
-    Mutates `mapped["series"]` in place. Best-effort per metric: a fallback
+    history via `/api/history/period`, downsampled to the span's bucket
+    (and, for rain, rebased — see `_fallback_series`). Mutates
+    `mapped["series"]` in place. Best-effort per metric: a fallback
     failure (network, bad response shape) is logged and leaves that metric's
     series empty rather than raising out of poll_history — the LTS-backed
     metrics already mapped must not be lost because one fallback failed.
@@ -757,7 +794,7 @@ def _fill_empty_series_from_history(mapped, span, start_dt, end_dt):
             path = _history_fallback_path(entity_id, start_dt.isoformat(), end_dt.isoformat())
             body = _ha_get(path)
             states = body[0] if body else []
-            mapped["series"][metric] = downsample_states(states, start_epoch, end_epoch, bucket_s)
+            mapped["series"][metric] = _fallback_series(metric, states, start_epoch, end_epoch, bucket_s)
         except Exception:  # noqa: BLE001 — a fallback failure leaves the empty series, never raises out
             log.exception("wx: history fallback failed for %s (%s span)", entity_id, span)
 

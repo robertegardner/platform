@@ -513,12 +513,21 @@ async function main() {
     assert(m !== null, `each x label is positioned with style="left: N%", got "${el.style.left}"`);
     return Number(m[1]);
   });
+  // Ends are clamped to 4/96: the strip centers each label via
+  // translateX(-50%), so an unclamped 0%/100% label would bleed half its
+  // own width (~15px for HH:MM) past the strip's edges.
   assert(
-    lefts.every((l) => l >= 0 && l <= 100),
-    `every x label's left% is within 0-100, got ${lefts.join(",")}`
+    lefts.every((l) => l >= 4 && l <= 96),
+    `every x label's left% is clamped within 4-96, got ${lefts.join(",")}`
   );
-  assert(lefts[0] === 0, `the first x label sits at the start of the domain (left 0%), got ${lefts[0]}`);
-  assert(Math.abs(lefts[lefts.length - 1] - 100) < 0.5, `the last x label sits at the end of the domain (left ~100%), got ${lefts[lefts.length - 1]}`);
+  assert(lefts[0] === 4, `the first x label clamps to the strip's left edge (4%), got ${lefts[0]}`);
+  assert(lefts[lefts.length - 1] === 96, `the last x label clamps to the strip's right edge (96%), got ${lefts[lefts.length - 1]}`);
+  // Interior labels are untouched by the clamp: the uniform 5-point domain's
+  // ~1/3 (idx 1) and ~2/3 (idx 3) picks keep their true time positions.
+  assert(
+    Math.abs(lefts[1] - 25) < 0.5 && Math.abs(lefts[2] - 75) < 0.5,
+    `interior x labels keep their true time positions (~25%, ~75%), got ${lefts[1]}, ${lefts[2]}`
+  );
 
   // 12c. Overlay x positions come from timestamps against the shared time
   // domain, not array index: a 3-point overlay covering only the last half
