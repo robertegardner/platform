@@ -118,3 +118,52 @@ def test_map_statistics():
     assert series["rain"] == [[1760000000, 0.5]]  # rain uses "max", not "mean"
     assert series["dew"] == []
     assert set(series.keys()) == set(wx.HISTORY_STATS.keys())
+
+
+def test_map_alert_active_passthrough():
+    body = {"active": {"event": "Severe Thunderstorm Warning", "expires": 2000, "text": "..."}}
+    assert wx.map_alert(body, now=1000) == {
+        "event": "Severe Thunderstorm Warning",
+        "expires": 2000,
+        "text": "...",
+    }
+
+
+def test_map_alert_missing_optional_keys_become_none():
+    body = {"active": {}}
+    assert wx.map_alert(body, now=1000) == {"event": None, "expires": None, "text": None}
+
+
+def test_map_alert_expired_is_none():
+    body = {"active": {"event": "Flood Watch", "expires": 500}}
+    assert wx.map_alert(body, now=1000) is None
+
+
+def test_map_alert_absent_is_none():
+    assert wx.map_alert({"active": None}, now=1000) is None
+    assert wx.map_alert({}, now=1000) is None
+
+
+def test_map_goes_meta_url_key_variants():
+    assert wx.map_goes_meta({"age_sec": 45, "url": "http://x/latest.jpg"}) == {
+        "age_sec": 45,
+        "url": "http://x/latest.jpg",
+    }
+    assert wx.map_goes_meta({"age_sec": 12, "path": "/goes/latest.jpg"}) == {
+        "age_sec": 12,
+        "url": "/goes/latest.jpg",
+    }
+    assert wx.map_goes_meta({"age_sec": 3, "latest": "latest.jpg"}) == {
+        "age_sec": 3,
+        "url": "latest.jpg",
+    }
+    # first present key wins when more than one is set
+    assert wx.map_goes_meta({"age_sec": 1, "url": "a.jpg", "path": "b.jpg"})["url"] == "a.jpg"
+
+
+def test_map_goes_meta_missing_fields_are_none():
+    assert wx.map_goes_meta({}) == {"age_sec": None, "url": None}
+    assert wx.map_goes_meta({"age_sec": "not-a-number", "url": "a.jpg"}) == {
+        "age_sec": None,
+        "url": "a.jpg",
+    }

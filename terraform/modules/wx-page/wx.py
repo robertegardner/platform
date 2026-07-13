@@ -6,30 +6,36 @@ Design: docs/superpowers/specs/2026-07-13-wx-page-design.md
 
 This module is being built incrementally (see that spec's task plan). This
 revision provides the state cache, the MQTT `sdr/davis/#` field mapping, the
-HA REST states poller, forecast mapping, and 24h/7d history from HA
-long-term statistics: a thread-safe `StateStore` that timestamps every field
-on update and reports `{"v": ..., "age": ...}` per field on snapshot (values
-older than `STALE_S` read back as `None` with the age preserved); `map_mqtt`,
-which turns one MQTT (topic, payload) pair into a `{field: value}` dict,
-dropping anything unknown or malformed; `map_ha_states`, which does the same
-for a `/api/states` response against the `HA_ENTITIES` table; `map_forecasts`,
-which turns the pair of `weather.get_forecasts?return_response` JSON bodies
-(hourly + daily) into `{"hourly": [...12], "daily": [...7]}`; and
-`map_statistics`, which turns one `recorder/statistics_during_period`
-websocket response into `{"span": ..., "series": {metric: [[unix_s,
-value|None], ...]}}` per `HISTORY_STATS`, converting HA's millisecond `start`
-to unix seconds and reading `max` (not `mean`) for the cumulative `rain`
-metric. `poll_ha_states`/`poll_forecasts`/`poll_history` + the generic
-`loop(name, interval, fn)` runner (log + sleep + continue, never die — the
-comics.py scraper_loop pattern) are the poller scaffolding later tasks'
-pollers (alerts, GOES) reuse; none of it is unit-tested, only the pure
-mapping functions are. Alerts, GOES/radar relaying, the HTTP API/SSE server,
-and the e-ink renderer arrive in later tasks.
+HA REST states poller, forecast mapping, 24h/7d history from HA long-term
+statistics, and the alert/GOES metadata pollers: a thread-safe `StateStore`
+that timestamps every field on update and reports `{"v": ..., "age": ...}`
+per field on snapshot (values older than `STALE_S` read back as `None` with
+the age preserved); `map_mqtt`, which turns one MQTT (topic, payload) pair
+into a `{field: value}` dict, dropping anything unknown or malformed;
+`map_ha_states`, which does the same for a `/api/states` response against
+the `HA_ENTITIES` table; `map_forecasts`, which turns the pair of
+`weather.get_forecasts?return_response` JSON bodies (hourly + daily) into
+`{"hourly": [...12], "daily": [...7]}`; `map_statistics`, which turns one
+`recorder/statistics_during_period` websocket response into `{"span": ...,
+"series": {metric: [[unix_s, value|None], ...]}}` per `HISTORY_STATS`,
+converting HA's millisecond `start` to unix seconds and reading `max` (not
+`mean`) for the cumulative `rain` metric; `map_alert`, which reduces one
+`/api/alert` body to the active alert's `event`/`expires`/`text` (missing
+keys -> None) or None when there is no active alert or it has already
+expired against an injectable `now`; and `map_goes_meta`, which reduces one
+`/api/goes/latest` body to `{"age_sec": int|None, "url": str|None}`, taking
+the url from whichever of `url`/`path`/`latest` is present first.
+`poll_ha_states`/`poll_forecasts`/`poll_history`/`poll_alert`/`poll_goes` +
+the generic `loop(name, interval, fn)` runner (log + sleep + continue, never
+die — the comics.py scraper_loop pattern) are the poller scaffolding; none
+of it is unit-tested, only the pure mapping functions are. The HTTP API/SSE
+server and the e-ink renderer arrive in later tasks.
 
 Env: WX_PORT (8096), MQTT_HOST/MQTT_PORT/MQTT_USER/MQTT_PASSWORD (sdr/davis/#
 publisher, 192.168.6.39), HA_URL/HA_TOKEN (helpers + forecasts + history,
-polled every 15 s / 15 min / 5 min respectively), WX_ALERT_URL
-(192.168.6.84:8090), WX_GOES_URL (192.168.6.85:8095).
+polled every 15 s / 15 min / 5 min respectively), ALERT_API
+(192.168.6.84:8090, polled every 60 s), GOES_API (192.168.6.85:8095, polled
+every 5 min).
 """
 import json
 import logging
@@ -49,6 +55,11 @@ STALE_S = 300
 # map_ha_states itself takes no network dependency, so it stays unit-testable.
 HA_URL = os.environ.get("HA_URL", "http://homeassistant.iot:8123")
 HA_TOKEN = os.environ.get("HA_TOKEN", "")
+
+# Alert/GOES upstream services (see module docstring). Both take plain,
+# unauthenticated GETs — no token like HA_TOKEN needed.
+ALERT_API = os.environ.get("ALERT_API", "http://192.168.6.84:8090")
+GOES_API = os.environ.get("GOES_API", "http://192.168.6.85:8095")
 
 def _int(payload):
     """int() by way of float(): rtl_433/MQTT bridges often send whole
@@ -130,7 +141,8 @@ HISTORY = {"24h": None, "7d": None}
 # extend it in place. "forecast" holds the whole map_forecasts() dict as a
 # single field value (Step 5 below), not one scalar per data point.
 KNOWN_FIELDS = (
-    tuple(_MQTT_FIELDS) + _HEALTH_FIELDS + tuple(HA_ENTITIES.values()) + ("forecast",)
+    tuple(_MQTT_FIELDS) + _HEALTH_FIELDS + tuple(HA_ENTITIES.values())
+    + ("forecast", "alert", "goes")
 )
 
 _TOPIC_PREFIX = "sdr/davis/"
@@ -264,6 +276,57 @@ def map_statistics(result, span):
         rows = result.get(statistic_id, [])
         series[metric] = [[row["start"] // 1000, row.get(value_key)] for row in rows]
     return {"span": span, "series": series}
+
+
+def map_alert(body, now):
+    """Map one `{ALERT_API}/api/alert` body to the active alert's
+    `{"event": ..., "expires": ..., "text": ...}` (each key missing from the
+    upstream alert object maps to None), or None when there is no active
+    alert (`body["active"]` missing/null) or it has already expired
+    (`expires < now`, checked only when `expires` is present). `now` is an
+    explicit param — like StateStore — so the expiry check stays injectable
+    for tests rather than reading the wall clock.
+    """
+    active = body.get("active")
+    if active is None:
+        return None
+    expires = active.get("expires")
+    if expires is not None and expires < now:
+        return None
+    return {
+        "event": active.get("event"),
+        "expires": expires,
+        "text": active.get("text"),
+    }
+
+
+# /api/goes/latest image-url key candidates, in priority order — accept
+# whichever the upstream actually sends, first present wins.
+_GOES_URL_KEYS = ("url", "path", "latest")
+
+
+def map_goes_meta(body):
+    """Map one `{GOES_API}/api/goes/latest` body to
+    `{"age_sec": int|None, "url": str|None}`. The url is read from whichever
+    of `_GOES_URL_KEYS` is present first (string value required); `age_sec`
+    casts to int, or None if missing/uncastable. The front-end loads the
+    actual image itself via the nginx `/goes/` proxy — this is metadata
+    only.
+    """
+    url = None
+    for key in _GOES_URL_KEYS:
+        value = body.get(key)
+        if isinstance(value, str):
+            url = value
+            break
+
+    age_sec = body.get("age_sec")
+    try:
+        age_sec = None if age_sec is None else int(age_sec)
+    except (TypeError, ValueError):
+        age_sec = None
+
+    return {"age_sec": age_sec, "url": url}
 
 
 class StateStore:
@@ -403,6 +466,28 @@ def poll_history():
     start_7d = (now - timedelta(days=7)).isoformat()
     result_7d = fetch_statistics("hour", start_7d, statistic_ids)
     HISTORY["7d"] = map_statistics(result_7d, "7d")
+
+
+def _get_json(url):
+    """Plain GET url with timeout 10, no auth header (unlike _ha_get — the
+    alert/GOES services are unauthenticated). Returns parsed JSON."""
+    with urllib.request.urlopen(url, timeout=10) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def poll_alert(store):
+    """One /api/alert poll: fetch, map, and push the "alert" field (None
+    when there is no active/unexpired alert)."""
+    now = time.time()
+    body = _get_json(ALERT_API + "/api/alert")
+    store.update("alert", map_alert(body, now), now)
+
+
+def poll_goes(store):
+    """One /api/goes/latest poll: fetch, map, and push the "goes" field."""
+    now = time.time()
+    body = _get_json(GOES_API + "/api/goes/latest")
+    store.update("goes", map_goes_meta(body), now)
 
 
 def loop(name, interval, fn):
