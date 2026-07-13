@@ -360,8 +360,75 @@ Persistent=true
 WantedBy=timers.target
 EOF
 
+# --- 5c) ORBCOMM STX decoder (2026-07-13) ------------------------------------
+# When a good OG2 pass is near TCA and the Meteor chain is free, record via the
+# rtl_tcp CLIENT (gated like the survey — no unit-stopping), sweep-decode the
+# ORBCOMM channel plan with `satdump orbcomm_stx` (file mode = clean exit), and
+# publish frame stats to MQTT + /var/lib/wxsat/http/orbcomm.json (:8078, the
+# rack tuner's ORBCOMM panel). Runs as ${radio_user} so satdump + the seeded
+# OG2 TLEs share ~/.config/satdump; systemd injects the fleet MQTT creds from
+# the root-600 /etc/sdr-fleet/mqtt.env EnvironmentFile (read as root, dropped to
+# the user). orbcomm_predict.py seeds the OG2 TLEs + writes ~/orbcomm_passes.json.
+python3 -c 'import pyorbital, requests' >/dev/null 2>&1 || \
+  apt-get install -y python3-pyorbital python3-requests >/dev/null 2>&1 || \
+  echo "    WARN: pyorbital/requests missing — orbcomm predictor may fail"
+
+cat > /opt/wxsat-pi/orbcomm_predict.py <<'PYEOF'
+${orbcomm_predict_py}
+PYEOF
+cat > /opt/wxsat-pi/wxsat_orbcomm.py <<'PYEOF'
+${wxsat_orbcomm_py}
+PYEOF
+chmod +x /opt/wxsat-pi/orbcomm_predict.py /opt/wxsat-pi/wxsat_orbcomm.py
+
+# Panel feed served by :8078; the service (as ${radio_user}) writes it.
+[ -f /var/lib/wxsat/http/orbcomm.json ] || \
+  echo '{"ts":0,"last_pass":null,"recent":[],"next_passes":[]}' > /var/lib/wxsat/http/orbcomm.json
+chown ${radio_user}:${radio_user} /var/lib/wxsat/http/orbcomm.json 2>/dev/null || true
+
+if [ -f /etc/wxsat/orbcomm.env ]; then
+  echo "    /etc/wxsat/orbcomm.env exists - keeping it"
+else
+  cat > /etc/wxsat/orbcomm.env <<'EOF'
+# wxsat ORBCOMM decoder (goes.srvr). Loaded AFTER wxsat.env.
+ORBCOMM_MIN_ELEV=40
+ORBCOMM_RECORD_S=120
+ORBCOMM_DECODE_S=100
+ORBCOMM_COOLDOWN_S=1800
+ORBCOMM_TCA_WINDOW_S=270
+ORBCOMM_GUARD_S=300
+ORBCOMM_PREDICT=/opt/wxsat-pi/orbcomm_predict.py
+ORBCOMM_MQTT_PREFIX=sdr/wxsat/orbcomm
+# ORBCOMM_CHANNELS=137.200,137.2625,137.3375,137.540,137.6875,137.7125,137.750
+EOF
+  echo "    wrote /etc/wxsat/orbcomm.env"
+fi
+
+cat > /etc/systemd/system/wxsat-orbcomm.service <<'EOF'
+[Unit]
+Description=wxsat ORBCOMM STX downtime decoder (OG2 passes -> sweep-decode -> MQTT/orbcomm.json)
+Documentation=https://github.com/robertegardner/platform
+After=wxsat-rtltcp.service wxsat-scheduler.service
+Wants=wxsat-rtltcp.service
+
+[Service]
+Type=simple
+User=${radio_user}
+EnvironmentFile=/etc/wxsat/wxsat.env
+EnvironmentFile=-/etc/wxsat/orbcomm.env
+EnvironmentFile=-/etc/sdr-fleet/mqtt.env
+ExecStart=/usr/bin/python3 /opt/wxsat-pi/wxsat_orbcomm.py
+Restart=always
+RestartSec=20
+Nice=5
+CPUWeight=30
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 systemctl daemon-reload
-systemctl enable wxsat-scheduler.service wxsat-http.service wxsat-downtime.service wxsat-prune.timer >/dev/null 2>&1 || true
-systemctl restart wxsat-scheduler.service wxsat-http.service wxsat-downtime.service || true
+systemctl enable wxsat-scheduler.service wxsat-http.service wxsat-downtime.service wxsat-orbcomm.service wxsat-prune.timer >/dev/null 2>&1 || true
+systemctl restart wxsat-scheduler.service wxsat-http.service wxsat-downtime.service wxsat-orbcomm.service || true
 systemctl restart wxsat-prune.timer || true
-echo "==> pi-wxsat local-capture: scheduler=$(systemctl is-active wxsat-scheduler.service) http=$(systemctl is-active wxsat-http.service) downtime=$(systemctl is-active wxsat-downtime.service)"
+echo "==> pi-wxsat local-capture: scheduler=$(systemctl is-active wxsat-scheduler.service) http=$(systemctl is-active wxsat-http.service) downtime=$(systemctl is-active wxsat-downtime.service) orbcomm=$(systemctl is-active wxsat-orbcomm.service)"

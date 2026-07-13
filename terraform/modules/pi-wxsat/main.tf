@@ -10,10 +10,11 @@ locals {
   dev = one(values(var.devices))
 
   provision_script = templatefile("${path.module}/provision-wxsat.sh.tpl", {
-    serial    = try(local.dev.serial, "wxsat0001")
-    bind_addr = var.rtltcp_bind
-    port      = try(local.dev.port, 1234)
-    gain      = var.rtltcp_gain
+    serial     = try(local.dev.serial, "wxsat0001")
+    bind_addr  = var.rtltcp_bind
+    port       = try(local.dev.port, 1234)
+    gain       = var.rtltcp_gain
+    radio_user = var.ssh_user
     # Pi-local capture stack (2026-07-02): shared modules come from
     # radio-compute so there is ONE source of truth for predict/record/live.
     wxsat_predict_py   = file("${path.module}/../radio-compute/wxsat_predict.py")
@@ -22,6 +23,8 @@ locals {
     wxsat_scheduler_py = file("${path.module}/wxsat_scheduler_pi.py")
     wxsat_capture_sh   = file("${path.module}/wxsat_capture_pi.sh")
     wxsat_downtime_py  = file("${path.module}/wxsat_downtime.py")
+    orbcomm_predict_py = file("${path.module}/orbcomm_predict.py")
+    wxsat_orbcomm_py   = file("${path.module}/wxsat_orbcomm.py")
   })
 }
 
