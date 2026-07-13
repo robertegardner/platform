@@ -1184,9 +1184,13 @@ def main():
     # never need paho installed (mirrors fetch_statistics's websockets import).
     import paho.mqtt.client as mqtt
 
-    def _on_connect(client, userdata, flags, reason_code, properties):
-        if reason_code.is_failure:
-            log.error("MQTT connect to %s:%d failed: %s", MQTT_HOST, MQTT_PORT, reason_code)
+    def _on_connect(client, userdata, flags, rc, properties=None):
+        # Signature-agnostic across paho 1.x (client, userdata, flags, rc: int)
+        # and 2.x (..., reason_code, properties). The apt-packaged paho on the
+        # deployed LXC is 1.x and has no CallbackAPIVersion / reason_code object.
+        failed = rc.is_failure if hasattr(rc, "is_failure") else rc != 0
+        if failed:
+            log.error("MQTT connect to %s:%d failed: %s", MQTT_HOST, MQTT_PORT, rc)
             return
         client.subscribe("sdr/davis/#")
 
@@ -1199,7 +1203,10 @@ def main():
             store.update(field, value, now)
         bus.publish(fields, now)
 
-    mqtt_client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
+    try:
+        mqtt_client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
+    except AttributeError:  # apt paho 1.x (Ubuntu LXC) has no CallbackAPIVersion
+        mqtt_client = mqtt.Client()
     if MQTT_USER:
         mqtt_client.username_pw_set(MQTT_USER, MQTT_PASSWORD)
     mqtt_client.on_connect = _on_connect
