@@ -745,6 +745,14 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(200, _history_payload(span))
 
     def _api_live(self):
+        if self.command == "HEAD":
+            # Answer the probe without attaching an SSE client (which would
+            # leak a bus subscription) or streaming a body.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
         q = self.bus.attach()
         try:
             self.send_response(200)
@@ -756,8 +764,11 @@ class Handler(BaseHTTPRequestHandler):
                 fields = q.get()
                 self.wfile.write(("data: %s\n\n" % json.dumps(fields)).encode("utf-8"))
                 self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # client went away — just stop, nothing to clean up but the queue
+        except OSError:
+            # client went away (BrokenPipeError/ConnectionResetError and any
+            # other socket-level failure are all OSError) — just stop,
+            # nothing to clean up but the queue
+            pass
         finally:
             self.bus.detach(q)
 
@@ -795,6 +806,9 @@ def main():
     import paho.mqtt.client as mqtt
 
     def _on_connect(client, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            log.error("MQTT connect to %s:%d failed: %s", MQTT_HOST, MQTT_PORT, reason_code)
+            return
         client.subscribe("sdr/davis/#")
 
     def _on_message(client, userdata, msg):
@@ -811,7 +825,10 @@ def main():
         mqtt_client.username_pw_set(MQTT_USER, MQTT_PASSWORD)
     mqtt_client.on_connect = _on_connect
     mqtt_client.on_message = _on_message
-    mqtt_client.connect(MQTT_HOST, MQTT_PORT, 60)
+    # connect_async, not connect: a broker outage at startup must not kill
+    # the process before the HTTP server comes up — paho's loop_start()
+    # thread performs the connect and keeps retrying on its own.
+    mqtt_client.connect_async(MQTT_HOST, MQTT_PORT, 60)
     mqtt_client.loop_start()
 
     srv = ThreadingHTTPServer(("127.0.0.1", WX_PORT), Handler)
