@@ -80,7 +80,7 @@ systemctl enable wx-page.service >/dev/null 2>&1 || true
 systemctl restart wx-page.service || echo "    WARN: wx-page did not start"
 
 # --- 5) nginx proxy cache (declared in the http{} context via conf.d) --------
-install -d -m 0700 /var/cache/nginx/wx
+install -d -m 0750 -o root -g www-data /var/cache/nginx/wx
 cat > /etc/nginx/conf.d/wx-cache.conf <<'EOF'
 # wx-page managed — short-TTL cache for the proxied LibreWXR/GOES upstreams.
 proxy_cache_path /var/cache/nginx/wx levels=1:2 keys_zone=wx_cache:10m max_size=512m inactive=10m;
@@ -152,5 +152,4 @@ if nginx -t >/dev/null 2>&1; then echo "    nginx config OK"; else echo "    WAR
 systemctl enable nginx >/dev/null 2>&1 || true
 systemctl reload nginx || systemctl restart nginx || echo "    WARN: nginx reload/restart failed"
 
-echo "==> wx-page provision done ($(systemctl is-active nginx)); wx-page.service:"
-systemctl --no-pager status wx-page | head -3
+echo "==> wx-page provision done. wx-page: $(systemctl is-active wx-page) / nginx: $(systemctl is-active nginx)"
