@@ -107,6 +107,7 @@ module "distribution" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+  skip_ip_check        = var.skip_ip_check
 
   icecast_hostname        = var.icecast_hostname
   icecast_source_password = var.icecast_source_password
@@ -133,6 +134,7 @@ module "scanner_compute" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+  skip_ip_check        = var.skip_ip_check
 
   devices                 = local.scanner_devices
   icecast_host            = var.distribution_ip
@@ -154,6 +156,7 @@ module "radio_compute" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+  skip_ip_check        = var.skip_ip_check
 
   devices                 = local.radio_devices
   wxsat_devices           = local.wxsat_devices
@@ -179,6 +182,7 @@ module "goes_archive" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+  skip_ip_check        = var.skip_ip_check
 
   goes_host     = var.goes_host
   goes_ssh_user = var.goes_ssh_user
@@ -205,6 +209,7 @@ module "adsb_feeder" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+  skip_ip_check        = var.skip_ip_check
 
   p24_host = var.adsb_host
 }
@@ -236,6 +241,7 @@ module "weather_compute" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+  skip_ip_check        = var.skip_ip_check
 }
 
 # Tier 3 (extra) — dashboard LXC: the unified platform landing page (home.rg2.io).
@@ -256,6 +262,7 @@ module "dashboard" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+  skip_ip_check        = var.skip_ip_check
 
   # Backend bases track the existing *_ip vars so a renumber stays consistent.
   radio_base   = "http://${var.radio_compute_ip}:8080"
@@ -282,6 +289,7 @@ module "wx_radar" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+  skip_ip_check        = var.skip_ip_check
 
   librewxr_upstream = var.librewxr_upstream
 }
@@ -305,6 +313,7 @@ module "comics_display" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+  skip_ip_check        = var.skip_ip_check
 }
 
 # Tier 3 (extra) — rf-inventory LXC: the living RF-chain registry (rf.rg2.io).
@@ -327,6 +336,7 @@ module "rf_inventory" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+  skip_ip_check        = var.skip_ip_check
 
   repo_url = var.rf_inventory_repo_url
 }
@@ -351,6 +361,7 @@ module "indoor_acquisition" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+  skip_ip_check        = var.skip_ip_check
   devices              = local.indoor_devices
 }
 
@@ -387,6 +398,7 @@ module "fleetd" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+  skip_ip_check        = var.skip_ip_check
 }
 
 # Tier 3 (extra) — wx-page: unified weather page (wx.rg2.io). No depends_on
@@ -405,6 +417,7 @@ module "wx_page" {
   bridge               = var.pve_bridge
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
+  skip_ip_check        = var.skip_ip_check
 
   librewxr_upstream = var.librewxr_upstream
   goes_upstream     = "${var.goes_archive_ip}:8095"

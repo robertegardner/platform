@@ -126,3 +126,8 @@ variable "comics_base" {
   type        = string
   default     = "http://192.168.6.89:8080"
 }
+
+variable "skip_ip_check" {
+  type    = bool
+  default = false
+}

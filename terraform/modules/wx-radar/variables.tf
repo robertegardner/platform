@@ -74,3 +74,8 @@ variable "goes_upstream" {
   type        = string
   default     = "192.168.6.85:8095"
 }
+
+variable "skip_ip_check" {
+  type    = bool
+  default = false
+}

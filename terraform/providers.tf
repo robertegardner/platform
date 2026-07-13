@@ -8,6 +8,9 @@ terraform {
       source  = "bpg/proxmox"
       version = "~> 0.66"
     }
+    external = {
+      source = "hashicorp/external"
+    }
   }
 }
 

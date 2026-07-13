@@ -30,3 +30,6 @@ Thumbs.db
 # Python bytecode cache
 __pycache__/
 *.pyc
+
+# SDD scratch (ledger, task briefs/reports — may contain secrets)
+.superpowers/

@@ -104,3 +104,8 @@ variable "public_base" {
   type        = string
   default     = "https://goes.rg2.io"
 }
+
+variable "skip_ip_check" {
+  type    = bool
+  default = false
+}

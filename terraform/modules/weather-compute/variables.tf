@@ -94,3 +94,8 @@ variable "radar_embed_url" {
   type        = string
   default     = "/leaflet/?embed"
 }
+
+variable "skip_ip_check" {
+  type    = bool
+  default = false
+}

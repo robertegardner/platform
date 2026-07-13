@@ -69,3 +69,8 @@ variable "devices" {
   description = "Device registry entries served by this container (host == sdr-indoor)"
   type        = any
 }
+
+variable "skip_ip_check" {
+  type    = bool
+  default = false
+}

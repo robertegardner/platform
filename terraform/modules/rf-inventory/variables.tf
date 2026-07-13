@@ -83,3 +83,8 @@ variable "git_branch" {
   type        = string
   default     = "rf-inventory"
 }
+
+variable "skip_ip_check" {
+  type    = bool
+  default = false
+}
