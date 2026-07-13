@@ -285,3 +285,19 @@ variable "wx_page_ip" {
   # allocated on the Server VLAN. .6.96 is the next free slot after the .82–.93 block.
   default     = "192.168.6.96"
 }
+
+# --- UniFi IPAM guardrail (terraform/scripts/unifi_ipam.py) --------------------
+variable "unifi_user" {
+  type      = string
+  sensitive = true
+}
+
+variable "unifi_pass" {
+  type      = string
+  sensitive = true
+}
+
+variable "skip_ip_check" {
+  type    = bool
+  default = false
+}
