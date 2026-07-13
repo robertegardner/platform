@@ -281,5 +281,7 @@ variable "fleetd_ip" {
 variable "wx_page_ip" {
   description = "Static IP of the wx-page LXC (vmid_base+12) — unified weather page, wx.rg2.io"
   type        = string
-  default     = "192.168.6.95"
+  # NB: .6.95 is authentik-vm (homelab-monitor repo), .6.94 is rtx-ai — both already
+  # allocated on the Server VLAN. .6.96 is the next free slot after the .82–.93 block.
+  default     = "192.168.6.96"
 }
