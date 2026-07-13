@@ -26,6 +26,12 @@ import threading
 # discovery `expire_after` convention used elsewhere in this stack.
 STALE_S = 300
 
+def _int(payload):
+    """int() by way of float(): rtl_433/MQTT bridges often send whole
+    counters as "1.0"-style strings, which plain int() rejects."""
+    return int(float(payload))
+
+
 # MQTT topic suffix (sdr/davis/<suffix>) -> caster for that field's payload.
 # The field name in state always matches the topic suffix here.
 _MQTT_FIELDS = {
@@ -33,13 +39,13 @@ _MQTT_FIELDS = {
     "humidity": float,
     "wind_speed_mph": float,
     "wind_gust_mph": float,
-    "wind_dir_deg": int,
+    "wind_dir_deg": _int,
     "rain_rate_in_hr": float,
-    "rain_tips": int,
+    "rain_tips": _int,
     "uv_index": float,
     "solar_wm2": float,
-    "battery_ok": int,
-    "last_packet_epoch": int,
+    "battery_ok": _int,
+    "last_packet_epoch": _int,
 }
 
 # sdr/davis/health payload is a JSON object; only these keys are pulled out.
