@@ -17,7 +17,7 @@
 import {
   loadManifest, buildTimeline, radarTemplate, coverageTemplate,
   goesIndexUrl, parseGoesIndex, frameAtOrBefore, Timeline,
-  latestPastIndex, newestPastTime,
+  latestPastIndex, newestPastTime, nearestIndex,
 } from "./radar.js";
 
 const PARAMS = new URLSearchParams(location.search);
@@ -646,6 +646,7 @@ const STATION = [37.3, -89.52];
 const RADAR_ZOOM = 8;
 const PAST_FRAME_COUNT = 6;
 const FRAME_CADENCE_MS = 500;
+const MAP_REFRESH_MS = 60000; // manifest + GOES index re-pull cadence
 const RADAR_OPACITY = 0.85;
 const GOES_OPACITY = 0.75;
 const COVERAGE_OPACITY = 0.35;
@@ -678,14 +679,27 @@ export function nearestGoesFrame(frames, radarTime) {
 
 // HH:MM local for an observed frame; "+N min" for a nowcast frame, relative to
 // the newest observed (past) frame's time — the nowcast tail has no clock
-// time of its own, only an offset from "now".
+// time of its own, only an offset from "now". A nowcast frame with no observed
+// reference (a nowcast-only manifest) reads "+? min", never a fake clock time.
 export function radarFrameLabel(frame, latestPastTime) {
   if (!frame) return "—";
-  if (frame.kind === "nowcast" && Number.isFinite(latestPastTime)) {
+  if (frame.kind === "nowcast") {
+    if (!Number.isFinite(latestPastTime)) return "+? min";
     const mins = Math.round((frame.time - latestPastTime) / 60);
     return `+${mins} min`;
   }
   return new Date(frame.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+// Where the scrubber lands after a manifest refresh: the frame nearest the
+// user's previous spot (indices shift as old frames age out — match by time,
+// not index), falling back to the newest observed frame on a fresh start.
+export function scrubIndexAfterRefresh(frames, wasTime) {
+  if (wasTime !== null && wasTime !== undefined) {
+    const i = nearestIndex(frames, wasTime);
+    if (i >= 0) return i;
+  }
+  return latestPastIndex(frames);
 }
 
 let map = null;
@@ -718,6 +732,13 @@ function buildMap() {
   const m = L.map(canvas, {
     center: STATION,
     zoom: RADAR_ZOOM,
+    // Zoom is deliberately locked to a 3-step band: every radar frame keeps a
+    // preloaded tile layer alive (the anti-flash pattern above), so each zoom
+    // level change refetches tiles for ~10-12 layers at once. Bounding zoom to
+    // RADAR_ZOOM±1 caps that amplification while keeping a little
+    // pinch/scroll interactivity.
+    minZoom: RADAR_ZOOM - 1,
+    maxZoom: RADAR_ZOOM + 1,
     zoomControl: false,
     attributionControl: false,
   });
@@ -835,21 +856,51 @@ function rebuildGoesSelect() {
   sel.value = goesLayerId;
 }
 
+// Initial load and the 60 s refresh share this: pull the manifest, rebuild the
+// timeline when it actually changed, dispose the replaced tile layers (so
+// refreshes never accumulate layers), and land the scrubber on the frame
+// nearest the user's previous spot. A running animation keeps running — the
+// play interval reads mapTimeline afresh each tick.
 async function loadRadarFrames() {
   const manifest = await loadManifest();
-  const timeline = buildTimeline(manifest);
-  const frames = selectRadarFrames(timeline);
-  if (!frames.length) throw new Error("radar manifest has no frames");
+  const frames = selectRadarFrames(buildTimeline(manifest));
+  if (!frames.length) {
+    if (!mapTimeline) throw new Error("radar manifest has no frames");
+    return; // keep the old frames rather than blanking a working map
+  }
+  const old = mapTimeline ? mapTimeline.frames : [];
+  const changed = !old.length
+    || frames.length !== old.length
+    || frames[frames.length - 1].time !== old[old.length - 1].time
+    || newestPastTime(frames) !== newestPastTime(old);
+  if (!changed) return;
+  const wasTime = mapTimeline && mapTimeline.current ? mapTimeline.current.time : null;
+  radarLayersByTime.forEach((layer) => {
+    if (map.hasLayer(layer)) map.removeLayer(layer);
+  });
+  radarLayersByTime.clear();
   mapTimeline = new Timeline(frames);
   const scrub = $("map-scrub");
   if (scrub) scrub.max = String(frames.length - 1);
-  mapTimeline.setIndex(latestPastIndex(frames));
+  mapTimeline.setIndex(scrubIndexAfterRefresh(frames, wasTime));
   renderMapFrame();
 }
 
 async function loadGoesIndex() {
-  const json = await (await fetch(goesIndexUrl({ base: "/goes" }), { cache: "no-store" })).json();
-  goesIndex = parseGoesIndex(json);
+  const res = await fetch(goesIndexUrl({ base: "/goes" }), { cache: "no-store" });
+  if (!res.ok) throw new Error(`goes index ${res.status}`);
+  goesIndex = parseGoesIndex(await res.json());
+  // Drop overlays for frames that aged out of the new index so periodic
+  // refreshes don't accumulate dead image layers on the map.
+  const valid = new Set();
+  goesIndex.layers.forEach((l) => l.frames.forEach((f) => valid.add(`${l.id}:${f.t}`)));
+  goesOverlaysByKey.forEach((ov, key) => {
+    if (!valid.has(key)) {
+      if (map.hasLayer(ov)) map.removeLayer(ov);
+      goesOverlaysByKey.delete(key);
+    }
+  });
+  if (goesLayerId && !goesIndex.layers.some((l) => l.id === goesLayerId)) goesLayerId = "";
   rebuildGoesSelect();
   if (goesLayerId && mapTimeline && mapTimeline.current) updateGoesForTime(mapTimeline.current.time);
 }
@@ -896,6 +947,24 @@ async function initMapPanel() {
     console.error("wx: GOES index failed", err);
     if (!mapTimeline) setMapNote("Sources offline locally.");
   }
+
+  // 60 s refresh, mirroring the reference radar client: new frames slide in
+  // as old ones age out, the scrub/play position is preserved by time (not
+  // index), and a failed pull just keeps what's already on screen. Also how
+  // the panel recovers if the very first load failed.
+  setInterval(async () => {
+    try {
+      await loadRadarFrames();
+      if (mapTimeline) setMapNote(null);
+    } catch (err) {
+      /* keep the old frames */
+    }
+    try {
+      await loadGoesIndex();
+    } catch (err) {
+      /* keep the previous index */
+    }
+  }, MAP_REFRESH_MS);
 }
 
 // ---- boot -------------------------------------------------------------------

@@ -232,6 +232,43 @@ async function main() {
   const pastLabel = mapApp.radarFrameLabel({ time: 1700000000, kind: "past" }, 1700000000);
   assert(/^\d{1,2}:\d{2}/.test(pastLabel), `radarFrameLabel renders a past frame as an HH:MM clock string, got "${pastLabel}"`);
   assert(mapApp.radarFrameLabel(null, 1700000000) === "—", "radarFrameLabel on a missing frame renders an em dash, no throw");
+  assert(
+    mapApp.radarFrameLabel({ time: 1700000600, kind: "nowcast" }, null) === "+? min",
+    "radarFrameLabel on a nowcast frame with no observed reference reads +? min, not a fake clock time"
+  );
+
+  // 7e. scrubIndexAfterRefresh: the user's spot survives a manifest refresh
+  // by time, not index — a refresh where one old frame ages out and one new
+  // frame arrives shifts every index down by one.
+  const oldFrames = [
+    { time: 200, kind: "past" },
+    { time: 300, kind: "past" },
+    { time: 400, kind: "past" },
+    { time: 500, kind: "nowcast" },
+  ];
+  const newFrames = [
+    { time: 300, kind: "past" },
+    { time: 400, kind: "past" },
+    { time: 500, kind: "past" }, // the old nowcast frame became observed
+    { time: 600, kind: "nowcast" },
+  ];
+  const wasTime = oldFrames[2].time; // user was scrubbed to t=400 (index 2)
+  assert(
+    mapApp.scrubIndexAfterRefresh(newFrames, wasTime) === 1,
+    "scrubIndexAfterRefresh lands on the same frame time after indices shift down"
+  );
+  assert(
+    mapApp.scrubIndexAfterRefresh(newFrames, 200) === 0,
+    "scrubIndexAfterRefresh clamps to the oldest frame when the user's frame aged out"
+  );
+  assert(
+    mapApp.scrubIndexAfterRefresh(newFrames, 449) === 1,
+    "scrubIndexAfterRefresh picks by nearest time (449 is nearer 400 than 500)"
+  );
+  assert(
+    mapApp.scrubIndexAfterRefresh(newFrames, null) === 2,
+    "scrubIndexAfterRefresh with no previous position falls back to the newest observed frame"
+  );
 
   console.log(`${assertions} assertions, ${failures} failures`);
   if (failures > 0) process.exit(1);
