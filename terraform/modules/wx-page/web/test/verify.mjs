@@ -442,6 +442,58 @@ async function main() {
     "renderCharts(null) still renders 4 empty-frame cards, no throw"
   );
 
+  // ---- 12. Review fixes: label gutter + time-domain x positioning (T13) --
+
+  // 12a. Every text element sits inside the viewBox: nested SVGs default to
+  // overflow:hidden, so a label placed below the viewBox height renders
+  // clipped in a real browser (invisible to this shim — hence pinned here).
+  const labeledChart = fcApp.svgLine(
+    [[0, 10], [3600, 12], [7200, 11]],
+    { xLabels: [{ x: 0, text: "00:00" }, { x: 50, text: "01:00" }, { x: 100, text: "02:00" }] }
+  );
+  const vb = labeledChart.getAttribute("viewBox").split(" ").map(Number);
+  const vbH = vb[3];
+  const textEls = labeledChart.children.filter((c) => c.tagName === "text");
+  assert(textEls.length === 5, `labeled chart has 3 x labels + y min/max texts, got ${textEls.length}`);
+  const clipped = textEls.filter((t) => Number(t.getAttribute("y")) > vbH);
+  assert(
+    clipped.length === 0,
+    `every text element's y is inside the viewBox (<= ${vbH}), ${clipped.length} would be clipped`
+  );
+  assert(vbH > 36, `viewBox reserves a label gutter below the 36-unit plot area, got height ${vbH}`);
+  // Plotted paths still map into the 36-unit plot area, never the gutter.
+  const gutterLine = labeledChart.children.find((c) => c.getAttribute("class") === "chart-line__stroke");
+  const pathYs = [...gutterLine.getAttribute("d").matchAll(/[ML][\d.]+ ([\d.]+)/g)].map((m) => Number(m[1]));
+  assert(
+    pathYs.length > 0 && pathYs.every((y) => y <= 36),
+    `plotted path stays inside the 0..36 plot area, got max y ${Math.max(...pathYs)}`
+  );
+
+  // 12b. Overlay x positions come from timestamps against the shared time
+  // domain, not array index: a 3-point overlay covering only the last half
+  // of a 5-point hourly primary must start at x~50, not stretch from 0.
+  const primary5 = [[0, 10], [3600, 11], [7200, 12], [10800, 13], [14400, 14]];
+  const overlay3 = [[7200, 5], [10800, 6], [14400, 7]];
+  const alignedChart = fcApp.svgLine(primary5, { overlay: { series: overlay3 } });
+  const overlayPath = alignedChart.children.find((c) => c.getAttribute("class") === "chart-line__overlay");
+  const overlayFirstX = Number(overlayPath.getAttribute("d").match(/^M([\d.]+)/)[1]);
+  assert(
+    Math.abs(overlayFirstX - 50) < 0.5,
+    `a half-domain overlay's first point plots at x~50 (time-aligned), not 0 (index-stretched); got ${overlayFirstX}`
+  );
+  const overlayLastX = Number(overlayPath.getAttribute("d").match(/L([\d.]+) [\d.]+$/)[1]);
+  assert(Math.abs(overlayLastX - 100) < 0.5, `the overlay's last point still reaches x~100, got ${overlayLastX}`);
+  // The primary positions by time too: uniform hourly timestamps put its
+  // second of five points at exactly 1/4 width...
+  const primaryPath = alignedChart.children.find((c) => c.getAttribute("class") === "chart-line__stroke");
+  const primarySecondX = Number(primaryPath.getAttribute("d").match(/ L([\d.]+) /)[1]);
+  assert(Math.abs(primarySecondX - 25) < 0.5, `uniform primary's 2nd of 5 points plots at x~25, got ${primarySecondX}`);
+  // ...and non-uniform timestamps position by time, not index.
+  const skewed = fcApp.svgLine([[0, 1], [1000, 2], [10000, 3]], {});
+  const skewedPath = skewed.children.find((c) => c.getAttribute("class") === "chart-line__stroke");
+  const skewedSecondX = Number(skewedPath.getAttribute("d").match(/ L([\d.]+) /)[1]);
+  assert(Math.abs(skewedSecondX - 10) < 0.5, `non-uniform timestamps position by time (1000/10000 -> x~10), got ${skewedSecondX}`);
+
   console.log(`${assertions} assertions, ${failures} failures`);
   if (failures > 0) process.exit(1);
 }

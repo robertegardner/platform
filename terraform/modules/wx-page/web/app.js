@@ -688,14 +688,18 @@ function chip(label, value, isAlert, entry, hideLabel = false) {
 
 // ---- history charts -----------------------------------------------------
 //
-// svgLine() hand-rolls a small multiples chart: viewBox 100x36 so CSS (not
-// JS) sizes the rendered box, preserveAspectRatio="none" so that box can be
-// any aspect ratio without letterboxing, and every coordinate computed
-// straight from the data — no charting library.
+// svgLine() hand-rolls a small multiples chart: viewBox 100x42 — a 100x36
+// plot area plus a 6-unit label gutter below it (nested SVGs default to
+// overflow:hidden, so x-axis labels must live INSIDE the viewBox or a real
+// browser clips them) — so CSS (not JS) sizes the rendered box,
+// preserveAspectRatio="none" so that box can be any aspect ratio without
+// letterboxing, and every coordinate computed straight from the data — no
+// charting library.
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const CHART_VB_W = 100;
-const CHART_VB_H = 36;
+const CHART_VB_H = 36; // plot-area height: paths/autorange map into y 0..36
+const CHART_GUTTER = 6; // x-axis label strip below the plot: y 36..42
 const CHART_PAD_FRAC = 0.08; // 8% headroom top/bottom so the line never hugs an edge
 
 // [min, max] over a series' non-null values, expanded by CHART_PAD_FRAC on
@@ -725,30 +729,57 @@ function dataMinMax(series) {
   return { min: Math.min(...vals), max: Math.max(...vals) };
 }
 
-// series -> an SVG path `d` string over [0,width]x[0,height] scaled to
-// `range`. A null/missing value breaks the path rather than interpolating
-// across it: each contiguous run of finite values gets its own "M ... L ..."
-// segment, so a gap in the data reads as a gap on the chart.
-export function pathFor(series, range, opts = {}) {
+// Shared x (time) domain across one or more series: min..max over every
+// finite timestamp. This — not array index — is what x positions map
+// against: the API does not guarantee the primary and overlay series have
+// equal lengths, and index-positioning would stretch a shorter overlay to
+// the full width, misaligning it in time. Returns null when no series has a
+// finite timestamp.
+export function timeDomain(...seriesList) {
+  let min = Infinity;
+  let max = -Infinity;
+  seriesList.forEach((s) => {
+    (s || []).forEach((p) => {
+      if (p && Number.isFinite(p[0])) {
+        if (p[0] < min) min = p[0];
+        if (p[0] > max) max = p[0];
+      }
+    });
+  });
+  if (min === Infinity) return null;
+  return { min, max };
+}
+
+// [t, v] -> x in [0, w] against `domain`. A degenerate domain (single
+// timestamp) centers the point rather than dividing by zero.
+function xFor(t, domain, w) {
+  const span = domain.max - domain.min;
+  if (span <= 0) return w / 2;
+  return ((t - domain.min) / span) * w;
+}
+
+// series -> an SVG path `d` string over [0,width]x[0,height]: x scaled to
+// the time `domain`, y scaled to `range`. A null/missing value — or a point
+// with no usable timestamp — breaks the path rather than interpolating
+// across it: each contiguous run of plottable values gets its own
+// "M ... L ..." segment, so a gap in the data reads as a gap on the chart.
+export function pathFor(series, range, domain, opts = {}) {
   const pts = series || [];
-  const n = pts.length;
-  if (!n || !range) return "";
+  if (!pts.length || !range || !domain) return "";
   const w = opts.width ?? CHART_VB_W;
   const h = opts.height ?? CHART_VB_H;
   const { min, max } = range;
   const span = max - min || 1;
-  // Each contiguous run of finite values gets its own "M ... L ..." segment;
-  // a null/missing value closes the current run so the path breaks there
-  // instead of drawing a line across the gap.
   let d = "";
   let open = false;
-  pts.forEach((p, i) => {
+  pts.forEach((p) => {
+    const t = p ? p[0] : null;
     const v = p ? p[1] : null;
-    if (v === null || v === undefined || !Number.isFinite(v)) {
+    if (!Number.isFinite(t) || v === null || v === undefined || !Number.isFinite(v)) {
       open = false;
       return;
     }
-    const x = (i / (n - 1 || 1)) * w;
+    const x = xFor(t, domain, w);
     const y = h - ((v - min) / span) * h;
     d += open ? ` L${x.toFixed(2)} ${y.toFixed(2)}` : `${d ? " " : ""}M${x.toFixed(2)} ${y.toFixed(2)}`;
     open = true;
@@ -757,28 +788,26 @@ export function pathFor(series, range, opts = {}) {
 }
 
 // Area fill for the `area: true` option: closes each contiguous run of
-// finite values down to the baseline (chart bottom, y = height) rather than
-// bridging gaps, matching pathFor()'s gap behavior.
-export function areaPathFor(series, range, opts = {}) {
+// plottable values down to the baseline (plot bottom, y = height) rather
+// than bridging gaps, matching pathFor()'s gap behavior.
+export function areaPathFor(series, range, domain, opts = {}) {
   const pts = series || [];
-  const n = pts.length;
-  if (!n || !range) return "";
+  if (!pts.length || !range || !domain) return "";
   const w = opts.width ?? CHART_VB_W;
   const h = opts.height ?? CHART_VB_H;
   const { min, max } = range;
   const span = max - min || 1;
   const segments = [];
   let cur = [];
-  pts.forEach((p, i) => {
+  pts.forEach((p) => {
+    const t = p ? p[0] : null;
     const v = p ? p[1] : null;
-    if (v === null || v === undefined || !Number.isFinite(v)) {
+    if (!Number.isFinite(t) || v === null || v === undefined || !Number.isFinite(v)) {
       if (cur.length) segments.push(cur);
       cur = [];
       return;
     }
-    const x = (i / (n - 1 || 1)) * w;
-    const y = h - ((v - min) / span) * h;
-    cur.push([x, y]);
+    cur.push([xFor(t, domain, w), h - ((v - min) / span) * h]);
   });
   if (cur.length) segments.push(cur);
   return segments
@@ -812,7 +841,11 @@ export function svgLine(series, opts = {}) {
   } = opts;
 
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  // viewBox = plot area + label gutter; paths only ever map into 0..height,
+  // labels only ever sit in height..height+gutter. Nested SVG content
+  // outside the viewBox is clipped in real browsers, so nothing may be
+  // placed past height + CHART_GUTTER.
+  svg.setAttribute("viewBox", `0 0 ${width} ${height + CHART_GUTTER}`);
   svg.setAttribute("preserveAspectRatio", "none");
   svg.setAttribute("class", className);
 
@@ -830,9 +863,13 @@ export function svgLine(series, opts = {}) {
   }
 
   const range = autorange(combined);
+  // One time domain across primary + overlay so both plot on the same time
+  // axis regardless of series length. Fall back to an index-like synthetic
+  // domain only if no point carries a timestamp at all.
+  const domain = timeDomain(series, overlay && overlay.series) || { min: 0, max: 1 };
 
   if (overlay && overlay.series) {
-    const overlayD = pathFor(overlay.series, range, { width, height });
+    const overlayD = pathFor(overlay.series, range, domain, { width, height });
     if (overlayD) {
       const overlayPath = document.createElementNS(SVG_NS, "path");
       overlayPath.setAttribute("d", overlayD);
@@ -843,7 +880,7 @@ export function svgLine(series, opts = {}) {
   }
 
   if (area) {
-    const areaD = areaPathFor(series, range, { width, height });
+    const areaD = areaPathFor(series, range, domain, { width, height });
     if (areaD) {
       const areaPath = document.createElementNS(SVG_NS, "path");
       areaPath.setAttribute("d", areaD);
@@ -853,7 +890,7 @@ export function svgLine(series, opts = {}) {
     }
   }
 
-  const lineD = pathFor(series, range, { width, height });
+  const lineD = pathFor(series, range, domain, { width, height });
   if (lineD) {
     const line = document.createElementNS(SVG_NS, "path");
     line.setAttribute("d", lineD);
@@ -862,10 +899,12 @@ export function svgLine(series, opts = {}) {
     svg.appendChild(line);
   }
 
+  // x labels sit in the gutter (height..height+CHART_GUTTER), inside the
+  // viewBox — never below it, where a real browser would clip them.
   xLabels.forEach(({ x, text }) => {
     const t = document.createElementNS(SVG_NS, "text");
     t.setAttribute("x", String(x));
-    t.setAttribute("y", String(height + 3.5));
+    t.setAttribute("y", String(height + CHART_GUTTER - 1.5));
     t.setAttribute("class", "chart-axis chart-axis--x");
     t.textContent = text;
     svg.appendChild(t);
@@ -892,18 +931,21 @@ export function svgLine(series, opts = {}) {
 }
 
 // 3-4 sparse tick labels (first, ~1/3, ~2/3, last), deduped by index for
-// short series. `span` picks the label format: HH:MM for the 24h view,
-// weekday abbreviation for the 7d view.
-function sparseXLabels(series, width, span) {
+// short series. x positions come from each picked point's own timestamp
+// against the chart's shared time `domain` — the same mapping the plotted
+// paths use — so a label always sits under the sample it names. `span`
+// picks the label format: HH:MM for the 24h view, weekday abbreviation for
+// the 7d view.
+function sparseXLabels(series, width, span, domain) {
   const pts = series || [];
-  if (!pts.length) return [];
+  if (!pts.length || !domain) return [];
   const last = pts.length - 1;
   const idxs = [...new Set([0, Math.round(last / 3), Math.round((2 * last) / 3), last])];
   return idxs
     .map((i) => {
       const p = pts[i];
       if (!p || !Number.isFinite(p[0])) return null;
-      return { x: (i / (last || 1)) * width, text: fmtAxisTime(p[0], span) };
+      return { x: xFor(p[0], domain, width), text: fmtAxisTime(p[0], span) };
     })
     .filter(Boolean);
 }
@@ -938,12 +980,15 @@ function buildChartCard(spec, series, span) {
   const primary = series[spec.key] || [];
   const overlaySeries = spec.overlayKey ? series[spec.overlayKey] || [] : null;
   const forLabels = primary.length ? primary : overlaySeries || [];
+  // Same combined domain svgLine() derives internally, so label x positions
+  // and plotted-point x positions can never disagree.
+  const domain = timeDomain(primary, overlaySeries);
 
   const svg = svgLine(primary, {
     color: spec.color,
     overlay: overlaySeries && overlaySeries.length ? { series: overlaySeries, color: "var(--text-faint)" } : null,
     area: spec.area,
-    xLabels: sparseXLabels(forLabels, CHART_VB_W, span),
+    xLabels: sparseXLabels(forLabels, CHART_VB_W, span, domain),
   });
   card.appendChild(svg);
   return card;

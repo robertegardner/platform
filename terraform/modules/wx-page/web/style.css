@@ -725,9 +725,12 @@ body {
 }
 
 .chart-line {
+  /* viewBox is 100x42: a 36-unit plot area + 6-unit x-label gutter. 80px
+   * tall keeps the plot itself at roughly the same visual height as a
+   * gutterless 68px box (68 * 42/36 ≈ 79). */
   display: block;
   width: 100%;
-  height: 68px;
+  height: 80px;
 }
 
 .chart-line__stroke {
