@@ -1491,7 +1491,7 @@ function addScope(m) {
       interactive: false,
       color: "transparent",
       weight: 0,
-      fillColor: "rgba(238, 242, 250, 0.55)", // --text-lo
+      fillColor: "rgba(238, 242, 250, 0.52)", // --text-lo
       fillOpacity: 1,
     }).addTo(m);
     L.marker([lat, lng], {
@@ -1679,14 +1679,20 @@ async function loadGoesIndex() {
 
 // Preselect the `geocolor` GOES layer the first time an index carries it, so
 // the underlay is ON by default (real geography under the radar) rather than
-// Off. Runs once; leaves the selection alone if geocolor isn't present.
-// Returns true only when it actually flipped the underlay on this call.
-function autoSelectGoes() {
+// Off. The latch only sets once geocolor is actually FOUND — a cold-start or
+// transient index with no geocolor layer keeps retrying on each 60 s refresh
+// instead of permanently disabling the default for the session. (A user's own
+// selection — including Off — latches too, via the <select> onchange, so a
+// later retry can never override the user.) Returns true only when it
+// actually flipped the underlay on this call. Exported for the verify
+// harness; `index` defaults to the module's live goesIndex.
+export function autoSelectGoes(index = goesIndex) {
   if (goesAutoSelectDone || goesLayerId) return false;
-  goesAutoSelectDone = true;
-  const geo = goesIndex.layers.find((l) => l.id === "geocolor")
-    || goesIndex.layers.find((l) => /geocolor/i.test(l.id) || /geocolor/i.test(l.label || ""));
+  const layers = (index && index.layers) || [];
+  const geo = layers.find((l) => l.id === "geocolor")
+    || layers.find((l) => /geocolor/i.test(l.id) || /geocolor/i.test(l.label || ""));
   if (!geo) return false;
+  goesAutoSelectDone = true;
   goesLayerId = geo.id;
   return true;
 }
@@ -1730,6 +1736,9 @@ async function initMapPanel() {
   if (goesSel) {
     goesSel.onchange = (e) => {
       goesLayerId = e.target.value;
+      // Any manual choice — including Off — ends the auto-select window, so
+      // a later refresh that first finds geocolor can't override the user.
+      goesAutoSelectDone = true;
       clearGoesOverlays();
       if (goesLayerId && mapTimeline && mapTimeline.current) updateGoesForTime(mapTimeline.current.time);
     };

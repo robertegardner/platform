@@ -669,6 +669,32 @@ async function main() {
     "every reference city is within ~150 mi of the station (inside the outer ring's frame)"
   );
 
+  // ---- 18. GOES auto-select latch (feedback R1 review) --------------------
+  // The "run once" latch must only set once geocolor is actually found: a
+  // cold-start index with no geocolor keeps retrying on later refreshes
+  // instead of permanently disabling the default for the session. Fresh
+  // module instance so the latch state starts clean.
+  const autoApp = await import(new URL("../app.js?verify-goes-auto", import.meta.url));
+  assert(
+    autoApp.autoSelectGoes({ bounds: null, layers: [] }) === false,
+    "autoSelectGoes on an empty-layers index returns false (nothing to select)"
+  );
+  const geocolorIndex = {
+    bounds: [[30, -100], [45, -80]],
+    layers: [
+      { id: "band13", label: "Band 13", frames: [] },
+      { id: "geocolor", label: "GeoColor", frames: [] },
+    ],
+  };
+  assert(
+    autoApp.autoSelectGoes(geocolorIndex) === true,
+    "a subsequent call with geocolor present still auto-selects (empty index did not latch)"
+  );
+  assert(
+    autoApp.autoSelectGoes(geocolorIndex) === false,
+    "auto-select runs once: a further call with geocolor present is a no-op"
+  );
+
   console.log(`${assertions} assertions, ${failures} failures`);
   if (failures > 0) process.exit(1);
 }
