@@ -35,6 +35,36 @@ def test_map_ha_states():
     assert m == {"dewpoint": 67.9, "pressure_trend": "steady", "battery_low": False}
 
 
+def test_map_ha_states_sun_sun_attributes():
+    states = [
+        {
+            "entity_id": "sun.sun",
+            "state": "above_horizon",
+            "attributes": {
+                "next_rising": "2026-07-14T11:05:00+00:00",
+                "next_setting": "2026-07-14T01:30:00+00:00",
+            },
+        },
+    ]
+    m = wx.map_ha_states(states)
+    assert m == {"sun_rise": 1784027100, "sun_set": 1783992600}
+    assert "sun_rise" in wx.KNOWN_FIELDS and "sun_set" in wx.KNOWN_FIELDS
+
+
+def test_map_ha_states_sun_sun_missing_or_bad_attributes_drop():
+    # no attributes dict at all -> neither field, no crash
+    assert wx.map_ha_states([{"entity_id": "sun.sun", "state": "above_horizon"}]) == {}
+    # one attribute malformed, the other missing -> both drop, no crash
+    states = [
+        {
+            "entity_id": "sun.sun",
+            "state": "above_horizon",
+            "attributes": {"next_rising": "not-a-datetime"},
+        },
+    ]
+    assert wx.map_ha_states(states) == {}
+
+
 def _hourly_entry(hour):
     return {
         "datetime": "2026-07-13T%02d:00:00+00:00" % hour,
@@ -337,3 +367,23 @@ def test_render_eink_alert_adds_red_pixels():
     )
     with_alert_colors = {rgb for _, rgb in with_alert.getcolors(maxcolors=100000)}
     assert (255, 0, 0) in with_alert_colors
+
+
+def test_eink_png_bytes_cold_start_failure_serves_fallback_and_stamps():
+    # cold cache + a failing history_meta_fn: the route must still get real
+    # PNG bytes (never None), and the 300 s throttle must stamp even on
+    # failure so a persistently broken upstream isn't re-rendered per request.
+    wx._eink_http_cache["png"] = None
+    wx._eink_http_cache["at"] = 0.0
+
+    def boom():
+        raise RuntimeError("history_meta unavailable")
+
+    png = wx._eink_png_bytes(wx.StateStore(), boom, now=1000.0)
+    assert isinstance(png, bytes)
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    assert wx._eink_http_cache["at"] == 1000.0
+
+    # within the refresh window the cached bytes come straight back, byte
+    # identical, even though the upstream would still raise
+    assert wx._eink_png_bytes(wx.StateStore(), boom, now=1100.0) == png

@@ -146,6 +146,12 @@ HA_ENTITIES = {
 # Fields whose HA state string is kept verbatim rather than cast to float.
 _HA_STRING_FIELDS = {"wind_cardinal", "pressure_trend"}
 
+# sun.sun is special-cased in map_ha_states: its useful data lives in
+# attributes (offset-aware ISO strings), not the state string. Attribute name
+# -> the field it maps to (as unix seconds).
+_SUN_ENTITY = "sun.sun"
+_SUN_ATTR_FIELDS = {"next_rising": "sun_rise", "next_setting": "sun_set"}
+
 # States HA reports for an entity with no current value — never a real
 # reading, so map_ha_states drops the field rather than caching junk.
 _HA_UNAVAILABLE_STATES = {"unknown", "unavailable"}
@@ -184,7 +190,7 @@ HISTORY = {"24h": None, "7d": None}
 # single field value (Step 5 below), not one scalar per data point.
 KNOWN_FIELDS = (
     tuple(_MQTT_FIELDS) + _HEALTH_FIELDS + tuple(HA_ENTITIES.values())
-    + ("forecast", "alert", "goes")
+    + tuple(_SUN_ATTR_FIELDS.values()) + ("forecast", "alert", "goes")
 )
 
 _TOPIC_PREFIX = "sdr/davis/"
@@ -221,15 +227,27 @@ def map_mqtt(topic, payload):
 def map_ha_states(states):
     """Map a list of HA `/api/states` entries to a {field: value} dict.
 
-    Only entities listed in HA_ENTITIES are considered; everything else is
-    ignored. "unknown"/"unavailable" states drop the field rather than
-    caching a placeholder. Numeric fields cast to float; wind_cardinal and
-    pressure_trend are kept as-is (strings); battery_low becomes a bool
-    (state == "on"). A single bad/uncastable reading drops just that field,
-    never the whole batch.
+    Only entities listed in HA_ENTITIES — plus the special-cased sun.sun —
+    are considered; everything else is ignored. "unknown"/"unavailable"
+    states drop the field rather than caching a placeholder. Numeric fields
+    cast to float; wind_cardinal and pressure_trend are kept as-is (strings);
+    battery_low becomes a bool (state == "on"). sun.sun is read from its
+    `attributes` dict, not its state: next_rising/next_setting (offset-aware
+    ISO strings) become sun_rise/sun_set as unix seconds; a missing/
+    malformed attribute drops just that field. A single bad/uncastable
+    reading drops just that field, never the whole batch.
     """
     out = {}
     for entry in states:
+        if entry.get("entity_id") == _SUN_ENTITY:
+            attrs = entry.get("attributes")
+            if not isinstance(attrs, dict):
+                continue
+            for attr, field in _SUN_ATTR_FIELDS.items():
+                ts = _iso_to_unix(attrs.get(attr))
+                if ts is not None:
+                    out[field] = ts
+            continue
         field = HA_ENTITIES.get(entry.get("entity_id"))
         if field is None:
             continue
@@ -248,17 +266,22 @@ def map_ha_states(states):
     return out
 
 
-def _forecast_unix(entry):
-    """entry["datetime"] (an ISO 8601 string) -> unix seconds, or None if the
-    key is missing/unparseable. HA always sends offset-aware ISO strings for
-    forecast entries, so plain datetime.fromisoformat is sufficient."""
-    dt_str = entry.get("datetime")
+def _iso_to_unix(dt_str):
+    """ISO 8601 string -> unix seconds, or None if missing/unparseable. HA
+    always sends offset-aware ISO strings (forecast datetimes, sun.sun's
+    next_rising/next_setting), so plain datetime.fromisoformat is
+    sufficient."""
     if dt_str is None:
         return None
     try:
         return int(datetime.fromisoformat(dt_str).timestamp())
     except (ValueError, TypeError):
         return None
+
+
+def _forecast_unix(entry):
+    """entry["datetime"] -> unix seconds via _iso_to_unix."""
+    return _iso_to_unix(entry.get("datetime"))
 
 
 def _map_hourly_entry(entry):
@@ -712,16 +735,23 @@ _EINK_W, _EINK_H = 800, 480
 _EINK_BLACK, _EINK_WHITE, _EINK_RED, _EINK_BLUE = SPECTRA6[0], SPECTRA6[1], SPECTRA6[2], SPECTRA6[4]
 
 # Re-render throttle for the /eink.png HTTP route (not render_eink itself,
-# which always renders fresh) — cached PNG bytes + the monotonic time they
-# were made, module-level like HISTORY since Handler instances are per-request.
+# which always renders fresh) — cached PNG bytes + the time they were last
+# (re)stamped, module-level like HISTORY since Handler instances are
+# per-request. ThreadingHTTPServer serves each request on its own thread, so
+# both caches get a lock (consistency with StateStore/SSEBus). Two separate
+# locks, not one: _eink_png_bytes (which holds the http lock's critical
+# sections) calls render_eink (which takes the render lock) — one shared
+# non-reentrant lock would be a latent deadlock.
 _EINK_REFRESH_S = 300
 _eink_http_cache = {"png": None, "at": 0.0}
+_eink_http_lock = threading.Lock()
 
 # render_eink's own failure fallback: the last successfully rendered frame,
 # distinct from the HTTP byte cache above. Kept as a PIL Image, not bytes, so
 # render_eink's return type never changes shape between the happy path and
 # the fallback path.
 _eink_last_good_image = None
+_eink_render_lock = threading.Lock()
 
 
 def _eink_find_font(size):
@@ -760,6 +790,18 @@ def _eink_fmt_str(value):
     word, cardinal direction) — anything not a non-empty string becomes the
     same "—" placeholder."""
     return value if isinstance(value, str) and value else "—"
+
+
+def _eink_hhmm(unix_s):
+    """unix seconds -> local "HH:MM", or "—" when missing/unformattable —
+    used for the sunrise/sunset times (live sun_rise/sun_set fields from
+    sun.sun) and anywhere else a clock time is drawn."""
+    if unix_s is None:
+        return "—"
+    try:
+        return time.strftime("%H:%M", time.localtime(unix_s))
+    except (TypeError, ValueError, OSError, OverflowError):
+        return "—"
 
 
 def _eink_draw_trend_arrow(draw, x, y, trend, color):
@@ -816,8 +858,10 @@ def _eink_draw_sparkline(draw, series, x, y, w, h, color):
 
 def _eink_quantize(img):
     """Hard-quantize `img` (already RGB) to SPECTRA6 via an explicit
-    palette, then convert back to RGB — Image.quantize's own dithering would
-    otherwise scatter in-between shades that don't exist on a 6-ink panel."""
+    palette, then convert back to RGB. Dithering is explicitly disabled
+    (Dither.NONE = deterministic nearest-color per pixel) — Pillow's default
+    Floyd-Steinberg would scatter error-diffused off-intent pixels, and the
+    e-ink panel's own pipeline is the right place for any dithering."""
     from PIL import Image
 
     pal_img = Image.new("P", (1, 1))
@@ -826,7 +870,7 @@ def _eink_quantize(img):
         flat.extend((r, g, b))
     flat.extend([0, 0, 0] * (256 - len(SPECTRA6)))
     pal_img.putpalette(flat)
-    return img.quantize(palette=pal_img).convert("RGB")
+    return img.quantize(palette=pal_img, dither=Image.Dither.NONE).convert("RGB")
 
 
 def _eink_body(now_payload, history):
@@ -919,24 +963,13 @@ def _eink_body(now_payload, history):
     draw.line([(0, strip_y), (_EINK_W, strip_y)], fill=_EINK_BLACK, width=2)
     _eink_draw_sparkline(draw, temp_series, 20, strip_y + 10, 380, 50, _EINK_BLACK)
 
-    # sunrise/sunset: the design spec calls for these from "the daily
-    # forecast entry", but map_forecasts's daily entries only ever carry
-    # t/hi/lo/cond/precip_pct (see _map_daily_entry) — there is no
-    # sunrise/sunset key anywhere upstream today. Reading it defensively via
-    # .get() means this renders "—" now and lights up for free the day a
-    # forecast source adds those fields, without another code change here.
-    sunrise, sunset = _eink_fmt_str(daily0.get("sunrise")), _eink_fmt_str(daily0.get("sunset"))
-    sun_str = "sun " + sunrise + " / " + sunset
-    draw.text((430, strip_y + 10), sun_str, font=font_small, fill=_EINK_BLACK)
+    # sunrise/sunset: live sun_rise/sun_set fields (unix seconds, from
+    # sun.sun's next_rising/next_setting attributes via map_ha_states),
+    # formatted as local HH:MM — the forecast entries never carried these.
+    sun_str = "sun " + _eink_hhmm(live_v("sun_rise")) + " / " + _eink_hhmm(live_v("sun_set"))
+    draw.text((415, strip_y + 10), sun_str, font=font_small, fill=_EINK_BLACK)
 
-    generated_at = now_payload.get("generated_at")
-    try:
-        stamp = None
-        if generated_at is not None:
-            stamp = datetime.fromtimestamp(generated_at).strftime("%H:%M")
-    except (TypeError, ValueError, OSError, OverflowError):
-        stamp = None
-    stamp_text = "updated " + (stamp or "—")
+    stamp_text = "updated " + _eink_hhmm(now_payload.get("generated_at"))
     stamp_w = draw.textlength(stamp_text, font=font_small)
     draw.text((_EINK_W - 20 - stamp_w, strip_y + 10), stamp_text, font=font_small, fill=_EINK_BLACK)
 
@@ -951,9 +984,9 @@ def render_eink(now_payload, history):
 
     Never raises: composing the frame is wrapped, and any exception falls
     back to the last successfully rendered frame (module global
-    `_eink_last_good_image`) — or, on the very first-ever failure, before
-    anything has rendered successfully, a blank frame reading "wx-page
-    starting".
+    `_eink_last_good_image`, guarded by `_eink_render_lock`) — or, on the
+    very first-ever failure, before anything has rendered successfully, a
+    blank frame reading "wx-page starting".
     """
     global _eink_last_good_image
 
@@ -961,40 +994,56 @@ def render_eink(now_payload, history):
 
     try:
         img = _eink_quantize(_eink_body(now_payload, history))
-        _eink_last_good_image = img
+        with _eink_render_lock:
+            _eink_last_good_image = img
         return img
     except Exception:
         log.exception("render_eink failed; serving last-good frame")
-        if _eink_last_good_image is not None:
-            return _eink_last_good_image
+        with _eink_render_lock:
+            last_good = _eink_last_good_image
+        if last_good is not None:
+            return last_good
         img = Image.new("RGB", (_EINK_W, _EINK_H), _EINK_WHITE)
         draw = ImageDraw.Draw(img)
         draw.text((260, 220), "wx-page starting", font=_eink_find_font(32), fill=_EINK_BLACK)
         return _eink_quantize(img)
 
 
+def _eink_encode_png(img):
+    """PIL Image -> PNG bytes."""
+    import io
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def _eink_png_bytes(store, history_meta_fn, now):
     """PNG bytes for /eink.png, re-rendered at most every _EINK_REFRESH_S
-    seconds (cached alongside the timestamp of that render). Falls back to
-    the last cached bytes if building/encoding this round fails for any
-    reason outside render_eink itself (e.g. store/history_meta blowing up) —
-    render_eink's own failures are already invisible to this layer since it
-    never raises.
+    seconds. Never returns None: if building the payload/encoding fails
+    (render_eink itself never raises) the last cached bytes are served —
+    or, with nothing cached yet (cold start straight into a failure),
+    `render_eink({}, None)`'s guaranteed frame is encoded and cached so
+    the route always has real PNG bytes. The throttle timestamp is stamped
+    on failure too: a persistently broken upstream serves its cached bytes
+    for _EINK_REFRESH_S rather than re-attempting the render per request.
     """
-    if _eink_http_cache["png"] is not None and now - _eink_http_cache["at"] < _EINK_REFRESH_S:
-        return _eink_http_cache["png"]
+    with _eink_http_lock:
+        cached, at = _eink_http_cache["png"], _eink_http_cache["at"]
+    if cached is not None and now - at < _EINK_REFRESH_S:
+        return cached
     try:
         payload = build_now(store, history_meta_fn(), now)
-        img = render_eink(payload, HISTORY.get("24h"))
-        import io
-
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        _eink_http_cache["png"] = buf.getvalue()
-        _eink_http_cache["at"] = now
+        png = _eink_encode_png(render_eink(payload, HISTORY.get("24h")))
     except Exception:
-        log.exception("eink PNG encode failed; serving last-good bytes")
-    return _eink_http_cache["png"]
+        log.exception("eink PNG build failed; serving last-good bytes")
+        # render_eink({}, None) never raises (worst case the "wx-page
+        # starting" frame), so a cold-start failure still yields bytes.
+        png = cached if cached is not None else _eink_encode_png(render_eink({}, None))
+    with _eink_http_lock:
+        _eink_http_cache["png"] = png
+        _eink_http_cache["at"] = now
+    return png
 
 
 def _history_payload(span):
