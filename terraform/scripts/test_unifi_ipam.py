@@ -5,6 +5,9 @@ mod = importlib.util.module_from_spec(_s); _s.loader.exec_module(mod)
 evaluate_conflict = mod.evaluate_conflict
 network_id_for_ip = mod.network_id_for_ip
 build_reservation = mod.build_reservation
+_retry_wait = mod._retry_wait
+_session_fresh = mod._session_fresh
+_session_path = mod._session_path
 
 NOW = 1_800_000_000
 DAY = 86400
@@ -88,6 +91,57 @@ class TestHelpers(unittest.TestCase):
     def test_build_reservation_missing(self):
         with self.assertRaises(KeyError):
             build_reservation([], "no:such:mac", "192.168.6.96", "srv", "wx-page")
+
+
+class TestRetryWait(unittest.TestCase):
+    def test_exponential_backoff(self):
+        self.assertEqual(_retry_wait(0, 0, 0), 1)
+        self.assertEqual(_retry_wait(1, 0, 0), 2)
+        self.assertEqual(_retry_wait(2, 0, 0), 4)
+
+    def test_backoff_capped_at_8(self):
+        self.assertEqual(_retry_wait(5, 0, 0), 8)
+        self.assertEqual(_retry_wait(10, 0, 0), 8)
+
+    def test_retry_after_honored(self):
+        self.assertEqual(_retry_wait(0, 30, 0), 30)  # server's Retry-After wins over backoff
+
+    def test_jitter_added(self):
+        self.assertEqual(_retry_wait(1, 0, 0.5), 2.5)
+
+
+class TestSessionCache(unittest.TestCase):
+    def test_session_fresh(self):
+        self.assertTrue(_session_fresh(1000, 1000))          # same instant
+        self.assertTrue(_session_fresh(1000, 1000 + 299))    # within 5m TTL
+        self.assertFalse(_session_fresh(1000, 1000 + 301))   # expired
+        self.assertFalse(_session_fresh(1000, 999))          # clock skew / future stamp
+
+    def test_session_path_deterministic_and_per_user(self):
+        a = _session_path("https://10.0.0.1", "u1")
+        self.assertEqual(a, _session_path("https://10.0.0.1", "u1"))
+        self.assertNotEqual(a, _session_path("https://10.0.0.1", "u2"))
+        self.assertNotEqual(a, _session_path("https://10.0.0.2", "u1"))
+
+    def test_save_load_roundtrip(self):
+        os.environ.update({"UNIFI_USER": "tuser", "UNIFI_PASS": "tpass", "UNIFI_HOST": "https://10.9.9.9"})
+        c1 = mod.UnifiClient()
+        c1._set_token_cookie("aaa.bbb.ccc")
+        c1.csrf = "csrf-123"
+        c1._save_session()
+        try:
+            c2 = mod.UnifiClient()
+            self.assertTrue(c2._load_session())
+            self.assertEqual(c2.csrf, "csrf-123")
+            self.assertEqual(c2._token_from_jar(), "aaa.bbb.ccc")
+        finally:
+            c1._forget_session()
+
+    def test_load_missing_returns_false(self):
+        os.environ.update({"UNIFI_USER": "nope", "UNIFI_PASS": "x", "UNIFI_HOST": "https://10.9.9.8"})
+        c = mod.UnifiClient()
+        c._forget_session()  # ensure absent
+        self.assertFalse(c._load_session())
 
 if __name__ == "__main__":
     unittest.main()
