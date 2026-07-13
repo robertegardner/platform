@@ -621,32 +621,39 @@ def fetch_statistics(period, start_time, statistic_ids):
     the pure map_statistics/map_* functions and the test suite never require
     the package to be installed (mirrors the davis bridges' optional-import
     convention).
+
+    Uses the asyncio `websockets.connect` API for apt websockets 10.x
+    compatibility — the newer blocking client module needs websockets >=12.
     """
-    import websockets.sync.client
+    import asyncio
+    import websockets
 
-    with websockets.sync.client.connect(HA_WS_URL) as ws:
-        msg = json.loads(ws.recv())
-        if msg.get("type") != "auth_required":
-            raise RuntimeError("unexpected HA websocket greeting: %r" % msg)
+    async def _fetch():
+        async with websockets.connect(HA_WS_URL, max_size=None) as ws:
+            msg = json.loads(await ws.recv())
+            if msg.get("type") != "auth_required":
+                raise RuntimeError("unexpected HA websocket greeting: %r" % msg)
 
-        ws.send(json.dumps({"type": "auth", "access_token": HA_TOKEN}))
-        msg = json.loads(ws.recv())
-        if msg.get("type") != "auth_ok":
-            raise RuntimeError("HA websocket auth failed: %r" % msg)
+            await ws.send(json.dumps({"type": "auth", "access_token": HA_TOKEN}))
+            msg = json.loads(await ws.recv())
+            if msg.get("type") != "auth_ok":
+                raise RuntimeError("HA websocket auth failed: %r" % msg)
 
-        ws.send(json.dumps({
-            "id": 1,
-            "type": "recorder/statistics_during_period",
-            "start_time": start_time,
-            "period": period,
-            "statistic_ids": statistic_ids,
-        }))
-        while True:
-            msg = json.loads(ws.recv())
-            if msg.get("id") == 1:
-                if not msg.get("success"):
-                    raise RuntimeError(f"HA statistics command failed: {msg.get('error')}")
-                return msg["result"]
+            await ws.send(json.dumps({
+                "id": 1,
+                "type": "recorder/statistics_during_period",
+                "start_time": start_time,
+                "period": period,
+                "statistic_ids": statistic_ids,
+            }))
+            while True:
+                msg = json.loads(await ws.recv())
+                if msg.get("id") == 1:
+                    if not msg.get("success"):
+                        raise RuntimeError(f"HA statistics command failed: {msg.get('error')}")
+                    return msg["result"]
+
+    return asyncio.run(_fetch())
 
 
 def poll_history():
