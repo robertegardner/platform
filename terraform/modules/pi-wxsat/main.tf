@@ -21,6 +21,7 @@ locals {
     wxsat_live_py      = file("${path.module}/../radio-compute/wxsat_live.py")
     wxsat_scheduler_py = file("${path.module}/wxsat_scheduler_pi.py")
     wxsat_capture_sh   = file("${path.module}/wxsat_capture_pi.sh")
+    wxsat_downtime_py  = file("${path.module}/wxsat_downtime.py")
   })
 }
 

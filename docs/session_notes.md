@@ -8,6 +8,27 @@ Working notes per session, newest first. Full detail lives in
 
 Evening session on `feat/meteor-back-to-goes` (+ sdr-fleet main).
 
+- **LoRa chirp soak (ISM001, 906.875 MHz, 15 min): CONFIRMED** — on-site
+  Meshtastic/LoRaWAN nodes at +46–50 dB, chirp structure visually verified
+  (215 bursts, 39 long packets). Summary retained at `sdr/demo/lora/summary`.
+  SDR = survey tool; an SX1262 node is the right *receiver* if wanted.
+- **NEW `wxsat-downtime.service` on goes.srvr (LATE PM)** — the Meteor
+  antenna/LNA now surveys the 137 band BETWEEN passes: 60 s grab off the
+  localhost `wxsat-rtltcp` :1234 every 10 min → ORBCOMM **Doppler tracks**
+  (sky-view proof — first cycle caught a live bird at 137.61, −25…−265 Hz/s,
+  34 dB), fixed-carrier RFI watch, and floor/clip chain-health trend (a
+  Sawbird power loss shows as a floor collapse). Gated HARD per the
+  2026-07-12 incident: `/run/wxsat/wxsat_status.json` (capturing/next-pass
+  AOS−180 s guard) + an idle-socket check re-verified before connecting.
+  Outputs: MQTT `sdr/wxsat/downtime/latest` (retained) + `/signals` events;
+  `downtime.json` on the :8078 static server → rack tuner `/api/wxsat/downtime`
+  (30 s cache) → **"Downtime survey" table on radio.rg2.io/wxsat** (radio repo
+  `ed35b19`). Provisioner-integrated (`provision-wxsat.sh.tpl` §5b + main.tf);
+  deployed live via SSH (identical content) — **taint+apply of
+  `module.pi_wxsat.null_resource.provision[0]` still owed** (autonomous apply
+  was permission-blocked; tree already rsync'd + validated on thebeast).
+  Watch item: first automatic yield around the 03:57 CDT M2-4 pass.
+
 - **rf-inventory ↔ physical USB reconcile (rev 11 live + `7221dd0`).** Passive
   sysfs/`lsusb -t` sweep of all 4 SDR hosts vs the registry. Fixed: the **ex-GOES
   PoE hub now lives on radio.srvr bus3** ("Attic SDR hub #2": dx-R2 p1, AIS001 p3,

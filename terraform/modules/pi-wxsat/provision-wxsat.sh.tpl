@@ -282,6 +282,63 @@ Nice=10
 WantedBy=multi-user.target
 EOF
 
+# --- 5b) Downtime survey (2026-07-13) ----------------------------------------
+# Between passes the daemon borrows the localhost rtl_tcp for 137-band surveys
+# (ORBCOMM Doppler tracks = sky-view proof, RFI carriers, Sawbird floor trend),
+# publishes to MQTT (fleet creds) + /var/lib/wxsat/http/downtime.json (:8078,
+# read by the rack tuner's wxsat page). Gated HARD on the scheduler status +
+# an idle rtl_tcp socket — it must never touch a pass (2026-07-12 incident).
+python3 -c 'import paho.mqtt.client' >/dev/null 2>&1 || \
+  apt-get install -y python3-paho-mqtt >/dev/null 2>&1 || \
+  echo "    WARN: paho-mqtt install failed — downtime survey publishes file-only"
+
+install -d -m 0755 /var/lib/wxsat/downtime
+cat > /opt/wxsat-pi/wxsat_downtime.py <<'PYEOF'
+${wxsat_downtime_py}
+PYEOF
+chmod +x /opt/wxsat-pi/wxsat_downtime.py
+
+if [ -f /etc/wxsat/downtime.env ]; then
+  echo "    /etc/wxsat/downtime.env exists - keeping it"
+else
+  cat > /etc/wxsat/downtime.env <<'EOF'
+# wxsat downtime survey (goes.srvr). Loaded AFTER wxsat.env (which supplies
+# WXSAT_RTLTCP_PORT / WXSAT_GAIN_TENTHS / WXSAT_PPM / WXSAT_STATUS_PATH).
+# 137.5 MHz center @ 1.024 MS/s spans 136.99-138.01: full ORBCOMM STX band
+# (137.2-137.8) + the Meteor 137.9 edge.
+DOWNTIME_CENTER_HZ=137500000
+DOWNTIME_SAMPLERATE=1024000
+DOWNTIME_GRAB_S=60
+DOWNTIME_INTERVAL_S=600
+# Must exceed grab+margin: the daemon is OFF the dongle this long before AOS.
+DOWNTIME_AOS_GUARD_S=180
+DOWNTIME_SNR_DB=12
+DOWNTIME_MQTT_PREFIX=sdr/wxsat/downtime
+EOF
+  echo "    wrote /etc/wxsat/downtime.env"
+fi
+
+cat > /etc/systemd/system/wxsat-downtime.service <<'EOF'
+[Unit]
+Description=wxsat downtime survey (ORBCOMM/RFI/chain-health between Meteor passes)
+Documentation=https://github.com/robertegardner/platform
+After=wxsat-rtltcp.service wxsat-scheduler.service
+Wants=wxsat-rtltcp.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/wxsat/wxsat.env
+EnvironmentFile=/etc/wxsat/downtime.env
+ExecStart=/usr/bin/python3 /opt/wxsat-pi/wxsat_downtime.py
+Restart=always
+RestartSec=30
+Nice=15
+CPUWeight=20
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 cat > /etc/systemd/system/wxsat-prune.service <<'EOF'
 [Unit]
 Description=wxsat capture prune (72h — the rack pulls within minutes when the link is up)
@@ -304,7 +361,7 @@ WantedBy=timers.target
 EOF
 
 systemctl daemon-reload
-systemctl enable wxsat-scheduler.service wxsat-http.service wxsat-prune.timer >/dev/null 2>&1 || true
-systemctl restart wxsat-scheduler.service wxsat-http.service || true
+systemctl enable wxsat-scheduler.service wxsat-http.service wxsat-downtime.service wxsat-prune.timer >/dev/null 2>&1 || true
+systemctl restart wxsat-scheduler.service wxsat-http.service wxsat-downtime.service || true
 systemctl restart wxsat-prune.timer || true
-echo "==> pi-wxsat local-capture: scheduler=$(systemctl is-active wxsat-scheduler.service) http=$(systemctl is-active wxsat-http.service)"
+echo "==> pi-wxsat local-capture: scheduler=$(systemctl is-active wxsat-scheduler.service) http=$(systemctl is-active wxsat-http.service) downtime=$(systemctl is-active wxsat-downtime.service)"
