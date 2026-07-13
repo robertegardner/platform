@@ -1,5 +1,6 @@
-# wx-radar — rack LXC serving the LibreWXR web clients + reverse-proxying the
-# LibreWXR API. Container pattern copied from modules/weather-compute.
+# wx-page — rack LXC serving the unified weather page (wx.rg2.io): wx.py
+# aggregator + static front-end behind nginx, which also same-origin-proxies
+# the LibreWXR and GOES APIs. Container pattern copied from modules/wx-radar.
 
 variable "vmid" {
   description = "Container vmid"

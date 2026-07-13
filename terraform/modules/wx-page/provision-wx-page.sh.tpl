@@ -16,7 +16,7 @@ echo "==> wx-page on $(hostname) (librewxr=${librewxr_upstream} goes=${goes_upst
 # --- 1) packages -------------------------------------------------------------
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null 2>&1 || echo "    WARN: apt update failed"
-apt-get install -y nginx rsync python3-pillow python3-paho-mqtt python3-websockets >/dev/null 2>&1 || echo "    WARN: apt install failed"
+apt-get install -y nginx rsync python3-pillow python3-paho-mqtt python3-websockets fonts-dejavu-core >/dev/null 2>&1 || echo "    WARN: apt install failed"
 
 # --- 2) deploy wx.py + the static web root ------------------------------------
 install -d -m 0755 /opt/wx-page
@@ -30,7 +30,7 @@ fi
 
 install -d -m 0755 /var/www/wx
 if [ -d /tmp/web ]; then
-  rsync -a --delete /tmp/web/ /var/www/wx/
+  rsync -a --delete --exclude 'test/' /tmp/web/ /var/www/wx/
   rm -rf /tmp/web
   echo "    deployed web root -> /var/www/wx"
 else
@@ -102,12 +102,16 @@ server {
     location / { try_files \$uri \$uri/ =404; }
 
     # --- wx.py aggregator (same-origin) ---------------------------------------
+    # SSE gets its own location, above /api/: idle MQTT would otherwise sever
+    # the stream at nginx's default 60s proxy_read_timeout.
+    location = /api/live { proxy_pass http://127.0.0.1:8096; proxy_buffering off; proxy_read_timeout 24h; }
     location /api/ {
         proxy_pass http://127.0.0.1:8096;
         proxy_set_header Host \$host;
         # REQUIRED for SSE: buffering would hold the live event stream hostage.
         proxy_buffering off;
     }
+    location = /healthz { proxy_pass http://127.0.0.1:8096; }
     location = /eink.png {
         proxy_pass http://127.0.0.1:8096;
         proxy_set_header Host \$host;

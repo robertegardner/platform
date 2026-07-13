@@ -770,7 +770,11 @@ def _eink_find_font(size):
             return ImageFont.truetype(matches[0], size)
         except OSError:
             pass
-    return ImageFont.load_default()
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        # Older Pillow: load_default() takes no arguments.
+        return ImageFont.load_default()
 
 
 def _eink_fmt(value, suffix="", fmt="%.0f"):
@@ -1146,6 +1150,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s"
+    )
     # Reviewer finding carried over from Task 3: fail fast and clearly rather
     # than let every poller quietly 401 forever with an empty token.
     if not HA_TOKEN:

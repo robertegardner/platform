@@ -782,7 +782,9 @@ function renderStation(payload) {
   const lastPkt = get("last_packet_epoch");
   let ageSec = null;
   if (lastPkt.v !== null && lastPkt.v !== undefined && Number.isFinite(payload.generated_at)) {
-    ageSec = payload.generated_at - lastPkt.v;
+    // SSE can push last_packet_epoch fresher than the cached generated_at;
+    // clamp so the chip never reads a negative age.
+    ageSec = Math.max(0, payload.generated_at - lastPkt.v);
   }
   chips.push(chip("Last packet", ageSec === null ? "—" : fmtAge(ageSec), ageSec !== null && ageSec > 300, lastPkt));
 
