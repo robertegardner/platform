@@ -157,7 +157,8 @@ body {
     "alert    alert    alert"
     "hero     hero     wind"
     "tiles    tiles    tiles"
-    "map      goes     forecast"
+    "map      map      map"
+    "goes     forecast forecast"
     "charts   charts   charts"
     "footer   footer   footer";
 }
@@ -197,8 +198,8 @@ body {
       "alert     alert"
       "hero      wind"
       "tiles     tiles"
-      "map       goes"
-      "forecast  forecast"
+      "map       map"
+      "goes      forecast"
       "charts    charts"
       "footer    footer";
   }
@@ -916,9 +917,19 @@ body {
   overflow: hidden;
 }
 
+/* Landscape scope: the map panel owns its own full-width grid row, so its
+ * canvas can run wide and short — a regional radar strip, not a square inset.
+ * Canvas height sets the panel height (head + controls + padding ride on top);
+ * z7 in app.js frames the range rings and reference cities to this shape. */
+@media (min-width: 641px) {
+  .map-canvas {
+    min-height: 340px;
+  }
+}
+
 @media (min-width: 1101px) {
-  .map-panel {
-    min-height: 380px;
+  .map-canvas {
+    min-height: 400px;
   }
 }
 
@@ -954,10 +965,55 @@ body {
 
 .map-canvas {
   flex: 1;
-  min-height: 220px;
+  min-height: 300px;
   border-radius: calc(var(--glass-radius) - 8px);
   overflow: hidden;
   background: var(--sky);
+}
+
+/* ---- Scope furniture: range-ring + city labels, station reticle ----------
+ * All rendered by Leaflet divIcon/circleMarker on the "scope" pane (over the
+ * radar). Text carries a hard shadow so faint labels stay legible over bright
+ * precip returns; every color is a page token. Non-interactive by construction
+ * (set in app.js), so no pointer/hover state is needed here. */
+.scope-ring-label,
+.scope-city-label {
+  width: max-content;
+  font-family: var(--font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  text-shadow: 0 0 4px var(--sky), 0 1px 3px var(--sky), 0 0 8px var(--sky);
+}
+
+/* Ring labels sit at each ring's north edge; nudge the text up off the stroke
+ * and center it on the meridian. */
+.scope-ring-label {
+  transform: translate(-50%, -1.1em);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+/* City labels ride just right of their dot. */
+.scope-city-label {
+  transform: translate(6px, -0.55em);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--text-lo);
+}
+
+/* Station reticle: the accent dot glows like the rest of the live accent.
+ * Leaflet writes color/fillColor as SVG stroke/fill attributes, which can't
+ * read a CSS var — so the live --accent is applied here (CSS wins over the
+ * presentation attribute) and the shape tracks the temperature tint. */
+.scope-station {
+  stroke: var(--accent);
+  fill: var(--accent);
+  filter: drop-shadow(0 0 5px var(--accent-glow)) drop-shadow(0 0 2px var(--accent));
 }
 
 /* Leaflet's own chrome, restyled with this page's glass tokens instead of its

@@ -200,6 +200,13 @@ def test_map_alert_non_numeric_expires_keeps_alert():
 
 
 def test_map_goes_meta_url_key_variants():
+    # the gallery serves the link under image_url as an absolute https url
+    assert wx.map_goes_meta(
+        {"age_sec": 30, "image_url": "https://goes.rg2.io/latest.jpg"}
+    ) == {
+        "age_sec": 30,
+        "url": "https://goes.rg2.io/latest.jpg",
+    }
     assert wx.map_goes_meta({"age_sec": 45, "url": "http://x/latest.jpg"}) == {
         "age_sec": 45,
         "url": "http://x/latest.jpg",
@@ -212,6 +219,13 @@ def test_map_goes_meta_url_key_variants():
         "age_sec": 3,
         "url": "latest.jpg",
     }
+    # image_url has the highest priority: it wins over every other key
+    assert (
+        wx.map_goes_meta(
+            {"age_sec": 1, "image_url": "https://goes.rg2.io/x.jpg", "url": "a.jpg", "path": "b.jpg"}
+        )["url"]
+        == "https://goes.rg2.io/x.jpg"
+    )
     # first present key wins when more than one is set
     assert wx.map_goes_meta({"age_sec": 1, "url": "a.jpg", "path": "b.jpg"})["url"] == "a.jpg"
 
@@ -219,6 +233,8 @@ def test_map_goes_meta_url_key_variants():
 def test_map_goes_meta_non_string_url_falls_through():
     # a present-but-non-string value at a higher-priority key falls through
     assert wx.map_goes_meta({"url": None, "path": "b.jpg"})["url"] == "b.jpg"
+    # image_url present-but-null falls through to url
+    assert wx.map_goes_meta({"image_url": None, "url": "a.jpg"})["url"] == "a.jpg"
 
 
 def test_map_goes_meta_missing_fields_are_none():

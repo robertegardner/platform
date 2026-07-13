@@ -617,6 +617,58 @@ async function main() {
     "a locked fhss_locked renders a plain (non-alert) FHSS chip"
   );
 
+  // ---- 17. Map scope reference data: range rings + city labels (feedback R1) --
+  // The rings are the panel's scale reference and the cities its geography;
+  // both are static data, so sanity-check them here without Leaflet.
+  const STATION_LL = [37.3, -89.52];
+
+  assert(mapApp.RANGE_RINGS.length === 3, `three range rings, got ${mapApp.RANGE_RINGS.length}`);
+  const ringMeters = mapApp.RANGE_RINGS.map((r) => r.meters);
+  assert(
+    ringMeters[0] === 80467 && ringMeters[1] === 160934 && ringMeters[2] === 241402,
+    `ring radii are 50/100/150 mi in meters, got ${ringMeters.join(",")}`
+  );
+  assert(
+    ringMeters[0] < ringMeters[1] && ringMeters[1] < ringMeters[2],
+    "range-ring radii ascend"
+  );
+  assert(
+    mapApp.RANGE_RINGS.every((r) => typeof r.label === "string" && /\bmi\b/.test(r.label)),
+    "every ring carries a '… mi' label"
+  );
+
+  // ringLabelPoint: due north of the station (greater lat, identical lng), by
+  // the ring radius converted to degrees of latitude.
+  const p50 = mapApp.ringLabelPoint(STATION_LL, 80467);
+  assert(p50[1] === STATION_LL[1], "ring label sits on the station's meridian (same lng)");
+  assert(p50[0] > STATION_LL[0], "ring label sits north of the station (greater lat)");
+  assert(Math.abs(p50[0] - (STATION_LL[0] + 80467 / 111320)) < 1e-9, "ring label offset is radius/111320 degrees");
+
+  assert(mapApp.CITY_LABELS.length >= 7, `at least seven reference cities, got ${mapApp.CITY_LABELS.length}`);
+  assert(
+    mapApp.CITY_LABELS.every((c) => c.lat >= 24 && c.lat <= 50),
+    "every city latitude is within CONUS (24–50N)"
+  );
+  assert(
+    mapApp.CITY_LABELS.every((c) => c.lng >= -125 && c.lng <= -66),
+    "every city longitude is within CONUS (125–66W)"
+  );
+  assert(
+    mapApp.CITY_LABELS.every((c) => typeof c.name === "string" && c.name.trim().length > 0),
+    "every city has a non-empty name"
+  );
+  assert(
+    !mapApp.CITY_LABELS.some((c) => /cape\s*girardeau/i.test(c.name)),
+    "the station (Cape Girardeau) is not relabeled as a reference city"
+  );
+  // Every reference city is within the outermost ring's reach of the station
+  // (a loose great-circle-ish bound), so labels land inside the framed scope.
+  const degMi = (a, b) => Math.hypot((a[0] - b[0]) * 69, (a[1] - b[1]) * 69 * Math.cos((a[0] * Math.PI) / 180));
+  assert(
+    mapApp.CITY_LABELS.every((c) => degMi([c.lat, c.lng], STATION_LL) <= 170),
+    "every reference city is within ~150 mi of the station (inside the outer ring's frame)"
+  );
+
   console.log(`${assertions} assertions, ${failures} failures`);
   if (failures > 0) process.exit(1);
 }

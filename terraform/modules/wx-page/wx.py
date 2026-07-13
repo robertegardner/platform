@@ -367,14 +367,17 @@ def map_alert(body, now):
 
 
 # /api/goes/latest image-url key candidates, in priority order — accept
-# whichever the upstream actually sends, first present wins.
-_GOES_URL_KEYS = ("url", "path", "latest")
+# whichever the upstream actually sends, first present wins. The gallery's
+# `/api/goes/latest` puts the link under `image_url` (an absolute
+# `https://goes.rg2.io/...`), so that key is checked first.
+_GOES_URL_KEYS = ("image_url", "url", "path", "latest")
 
 
 def map_goes_meta(body):
     """Map one `{GOES_API}/api/goes/latest` body to
     `{"age_sec": int|None, "url": str|None}`. The url is read from the
-    first key in `_GOES_URL_KEYS` holding a string value — a key that is
+    first key in `_GOES_URL_KEYS` (`image_url` first, matching the gallery)
+    holding a string value — a key that is
     present but non-string (e.g. null) falls through to the next candidate;
     `age_sec` casts to int, or None if missing/uncastable. The front-end
     loads the

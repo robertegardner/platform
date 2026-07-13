@@ -1271,13 +1271,50 @@ export function startLive() {
 // owns the DOM/Leaflet wiring and the small pieces of pure logic below.
 
 const STATION = [37.3, -89.52];
-const RADAR_ZOOM = 8;
+// Landscape scope view. z7 (~0.97 km/px at this latitude) frames the full
+// three-ring / eight-city reference region in the wide panel; z8 would crop
+// the 100/150-mi rings and most cities out of the short vertical dimension —
+// defeating the scale reference. Zoom is locked to RADAR_ZOOM±1 (see buildMap).
+const RADAR_ZOOM = 7;
 const PAST_FRAME_COUNT = 6;
 const FRAME_CADENCE_MS = 500;
 const MAP_REFRESH_MS = 60000; // manifest + GOES index re-pull cadence
 const RADAR_OPACITY = 0.85;
 const GOES_OPACITY = 0.75;
 const COVERAGE_OPACITY = 0.35;
+
+// Vendored US state outlines (89 KB, served from web/geo/). A faint
+// non-interactive base layer so the radar/GOES has real geography under it.
+const GEOJSON_URL = "geo/us_states.geojson";
+
+// Concentric range rings centered on the station — the panel's scale
+// reference. Radii in meters (50/100/150 statute miles) with the label the
+// tiny divIcon carries at each ring's north edge.
+export const RANGE_RINGS = [
+  { meters: 80467, label: "50 mi" },
+  { meters: 160934, label: "100 mi" },
+  { meters: 241402, label: "150 mi" },
+];
+
+// Reference towns around the station, faint dot + label. Cape Girardeau is
+// the station itself (STATION above) so it is deliberately not relabeled.
+export const CITY_LABELS = [
+  { lat: 38.627, lng: -90.199, name: "St. Louis" },
+  { lat: 35.149, lng: -90.049, name: "Memphis" },
+  { lat: 37.083, lng: -88.6, name: "Paducah" },
+  { lat: 37.971, lng: -87.571, name: "Evansville" },
+  { lat: 37.727, lng: -89.217, name: "Carbondale" },
+  { lat: 36.757, lng: -90.393, name: "Poplar Bluff" },
+  { lat: 35.842, lng: -90.704, name: "Jonesboro" },
+];
+
+// A ring's label anchor: due north of the station by `meters`. One degree of
+// latitude is ~111,320 m everywhere, so a north offset is a plain scalar — no
+// projection needed for a label a few tenths of a degree away. Exported so the
+// coordinate math is unit-testable without Leaflet.
+export function ringLabelPoint(station, meters) {
+  return [station[0] + meters / 111320, station[1]];
+}
 
 // Last N observed frames + every nowcast frame, in time order (buildTimeline()
 // already returns past+nowcast merged and sorted, so past/nowcast frames are
@@ -1338,6 +1375,10 @@ let radarLayersByTime = null; // frame.time -> L.TileLayer
 let goesOverlaysByKey = null; // "layerId:frameTime" -> L.ImageOverlay
 let goesIndex = { bounds: null, layers: [] };
 let goesLayerId = "";
+// The GOES underlay defaults ON (geocolor) once, on the first index that
+// carries it — but only once, so a user who switches it Off isn't overridden
+// by the next 60 s refresh.
+let goesAutoSelectDone = false;
 
 function setMapNote(msg) {
   const note = $("map-note");
@@ -1371,14 +1412,111 @@ function buildMap() {
     attributionControl: false,
   });
   if (!coarsePointer) L.control.zoom({ position: "topright" }).addTo(m);
+  // Pane stack, bottom to top: coverage mask, state outlines (geography),
+  // GOES underlay, radar, then the scope overlay (rings + station + labels)
+  // on top so the scale reference and place names stay legible over radar.
   m.createPane("cov");
   m.getPane("cov").style.zIndex = 330;
+  m.createPane("geo");
+  m.getPane("geo").style.zIndex = 340; // geography: under goes(345)/radar(350)
   m.createPane("goes");
   m.getPane("goes").style.zIndex = 345; // under radar
   m.createPane("radar");
   m.getPane("radar").style.zIndex = 350;
+  m.createPane("scope");
+  m.getPane("scope").style.zIndex = 360; // rings + station + labels, over radar
   L.tileLayer(coverageTemplate(), { pane: "cov", opacity: COVERAGE_OPACITY }).addTo(m);
+  addScope(m);
+  addGeography(m);
   return m;
+}
+
+// Faint US state outlines under the radar/GOES, from the vendored geojson.
+// Best-effort and non-interactive: a failed fetch just leaves the scope
+// rings/labels to carry the geography, never throws into initMapPanel().
+async function addGeography(m) {
+  try {
+    const res = await fetch(GEOJSON_URL, { cache: "force-cache" });
+    if (!res.ok) throw new Error(`geojson ${res.status}`);
+    const geo = await res.json();
+    L.geoJSON(geo, {
+      pane: "geo",
+      interactive: false,
+      style: {
+        color: "rgba(150, 175, 225, 0.22)", // --glass-border, a touch stronger
+        weight: 0.8,
+        fill: false,
+        opacity: 1,
+      },
+    }).addTo(m);
+  } catch (err) {
+    console.error("wx: state outlines failed", err);
+  }
+}
+
+// The scope furniture: concentric range rings (the scale reference), a glowing
+// station reticle at center, and faint city labels — all non-interactive, all
+// on the "scope" pane above the radar. Pure Leaflet vector/divIcon markers, so
+// they cost nothing per animation tick (unlike the per-frame tile layers).
+function addScope(m) {
+  // Range rings + a tiny "50 mi"-style label at each ring's north edge.
+  RANGE_RINGS.forEach(({ meters, label }) => {
+    L.circle(STATION, {
+      pane: "scope",
+      radius: meters,
+      interactive: false,
+      color: "rgba(150, 175, 225, 0.28)", // --glass-border, dashed
+      weight: 1,
+      dashArray: "3 5",
+      fill: false,
+      opacity: 1,
+    }).addTo(m);
+    L.marker(ringLabelPoint(STATION, meters), {
+      pane: "scope",
+      interactive: false,
+      keyboard: false,
+      icon: L.divIcon({
+        className: "scope-ring-label",
+        html: label,
+        iconSize: null,
+      }),
+    }).addTo(m);
+  });
+
+  // City reference dots + labels.
+  CITY_LABELS.forEach(({ lat, lng, name }) => {
+    L.circleMarker([lat, lng], {
+      pane: "scope",
+      radius: 2.5,
+      interactive: false,
+      color: "transparent",
+      weight: 0,
+      fillColor: "rgba(238, 242, 250, 0.55)", // --text-lo
+      fillOpacity: 1,
+    }).addTo(m);
+    L.marker([lat, lng], {
+      pane: "scope",
+      interactive: false,
+      keyboard: false,
+      icon: L.divIcon({
+        className: "scope-city-label",
+        html: name,
+        iconSize: null,
+      }),
+    }).addTo(m);
+  });
+
+  // Station reticle: an accent dot with a soft glow (CSS) at STATION.
+  L.circleMarker(STATION, {
+    pane: "scope",
+    radius: 4,
+    interactive: false,
+    className: "scope-station",
+    color: "var(--accent)",
+    weight: 1.5,
+    fillColor: "var(--accent)",
+    fillOpacity: 0.9,
+  }).addTo(m);
 }
 
 function radarLayerFor(frame) {
@@ -1529,8 +1667,46 @@ async function loadGoesIndex() {
     }
   });
   if (goesLayerId && !goesIndex.layers.some((l) => l.id === goesLayerId)) goesLayerId = "";
+  const autoSelected = autoSelectGoes();
   rebuildGoesSelect();
-  if (goesLayerId && mapTimeline && mapTimeline.current) updateGoesForTime(mapTimeline.current.time);
+  if (goesLayerId && mapTimeline && mapTimeline.current) {
+    updateGoesForTime(mapTimeline.current.time);
+    // Only the automatic default is second-guessed on a load failure — a
+    // user's own selection is left as chosen even if a frame 404s.
+    if (autoSelected) guardGoesFrame(goesLayerId);
+  }
+}
+
+// Preselect the `geocolor` GOES layer the first time an index carries it, so
+// the underlay is ON by default (real geography under the radar) rather than
+// Off. Runs once; leaves the selection alone if geocolor isn't present.
+// Returns true only when it actually flipped the underlay on this call.
+function autoSelectGoes() {
+  if (goesAutoSelectDone || goesLayerId) return false;
+  goesAutoSelectDone = true;
+  const geo = goesIndex.layers.find((l) => l.id === "geocolor")
+    || goesIndex.layers.find((l) => /geocolor/i.test(l.id) || /geocolor/i.test(l.label || ""));
+  if (!geo) return false;
+  goesLayerId = geo.id;
+  return true;
+}
+
+// If the auto-selected underlay's visible frame fails to load, degrade
+// silently to Off (drop the layer, reset the <select>) rather than leaving a
+// broken image over the radar.
+function guardGoesFrame(layerId) {
+  const spec = goesIndex.layers.find((l) => l.id === layerId);
+  if (!spec || !mapTimeline || !mapTimeline.current) return;
+  const best = nearestGoesFrame(spec.frames, mapTimeline.current.time);
+  if (!best) return;
+  const overlay = goesOverlaysByKey.get(`${layerId}:${best.t}`);
+  if (!overlay || typeof overlay.once !== "function") return;
+  overlay.once("error", () => {
+    if (goesLayerId !== layerId) return; // user has since changed it
+    goesLayerId = "";
+    clearGoesOverlays();
+    rebuildGoesSelect();
+  });
 }
 
 async function initMapPanel() {
