@@ -9,6 +9,16 @@
 // Contract: payloads match wx.py's build_now()/map_statistics() output exactly
 // (see mock/*.json). ?mock=1 swaps the API for the local fixtures so the page
 // runs off `python3 -m http.server` with no backend.
+//
+// The map panel (radar animation + GOES underlay) has no mock fixture: in
+// ?mock=1 (no backend at all) its fetches simply fail and the panel shows a
+// quiet offline note instead of throwing — see initMapPanel().
+
+import {
+  loadManifest, buildTimeline, radarTemplate, coverageTemplate,
+  goesIndexUrl, parseGoesIndex, frameAtOrBefore, Timeline,
+  latestPastIndex, newestPastTime,
+} from "./radar.js";
 
 const PARAMS = new URLSearchParams(location.search);
 const MOCK = PARAMS.get("mock") === "1";
@@ -622,6 +632,272 @@ export function startLive() {
   connectLive();
 }
 
+// ---- map panel: radar animation + local GOES underlay -----------------------
+//
+// STATION is the map's fixed center (no basemap tiles offline — the coverage
+// tile layer + the GOES underlay carry the geography, over the --sky token).
+// Radar/GOES tile+overlay layers are all created once per frame with opacity
+// 0 and only ever have their opacity toggled per animation tick (the LibreWXR
+// clients' preload pattern — avoids the tile flash a create/destroy cycle
+// causes). radar.js (imported above) owns the data model; this module only
+// owns the DOM/Leaflet wiring and the small pieces of pure logic below.
+
+const STATION = [37.3, -89.52];
+const RADAR_ZOOM = 8;
+const PAST_FRAME_COUNT = 6;
+const FRAME_CADENCE_MS = 500;
+const RADAR_OPACITY = 0.85;
+const GOES_OPACITY = 0.75;
+const COVERAGE_OPACITY = 0.35;
+
+// Last N observed frames + every nowcast frame, in time order (buildTimeline()
+// already returns past+nowcast merged and sorted, so past/nowcast frames are
+// pulled out and recombined rather than re-sorted).
+export function selectRadarFrames(timeline, pastCount = PAST_FRAME_COUNT) {
+  const frames = timeline || [];
+  const past = frames.filter((f) => f.kind === "past");
+  const nowcast = frames.filter((f) => f.kind === "nowcast");
+  return [...past.slice(-pastCount), ...nowcast];
+}
+
+// The GOES index's frame urls arrive as bare `/api/goes/...` paths (same as
+// the goes-archive host serves them); our nginx only proxies them same-origin
+// under `/goes/`, so the client has to add that prefix itself.
+export function prefixGoesUrl(url) {
+  if (!url) return url;
+  return url.startsWith("/goes") ? url : `/goes${url}`;
+}
+
+// The GOES frame that should render under the current radar frame: newest
+// frame at-or-before the radar time (radar.js's frameAtOrBefore) — thin
+// re-export so this module's own logic (and its tests) has one name for "the
+// nearest GOES frame for this radar time" without duplicating the algorithm.
+export function nearestGoesFrame(frames, radarTime) {
+  return frameAtOrBefore(frames, radarTime);
+}
+
+// HH:MM local for an observed frame; "+N min" for a nowcast frame, relative to
+// the newest observed (past) frame's time — the nowcast tail has no clock
+// time of its own, only an offset from "now".
+export function radarFrameLabel(frame, latestPastTime) {
+  if (!frame) return "—";
+  if (frame.kind === "nowcast" && Number.isFinite(latestPastTime)) {
+    const mins = Math.round((frame.time - latestPastTime) / 60);
+    return `+${mins} min`;
+  }
+  return new Date(frame.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+let map = null;
+let mapTimeline = null; // Timeline over selectRadarFrames() output
+let mapPlaying = false;
+let mapTimer = null;
+let radarLayersByTime = null; // frame.time -> L.TileLayer
+let goesOverlaysByKey = null; // "layerId:frameTime" -> L.ImageOverlay
+let goesIndex = { bounds: null, layers: [] };
+let goesLayerId = "";
+
+function setMapNote(msg) {
+  const note = $("map-note");
+  if (!note) return;
+  if (msg) {
+    note.textContent = msg;
+    note.classList.remove("hidden");
+  } else {
+    note.textContent = "";
+    note.classList.add("hidden");
+  }
+}
+
+function buildMap() {
+  if (typeof L === "undefined") return null;
+  const canvas = $("map-canvas");
+  if (!canvas) return null;
+  const coarsePointer = typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(pointer: coarse)").matches;
+  const m = L.map(canvas, {
+    center: STATION,
+    zoom: RADAR_ZOOM,
+    zoomControl: false,
+    attributionControl: false,
+  });
+  if (!coarsePointer) L.control.zoom({ position: "topright" }).addTo(m);
+  m.createPane("cov");
+  m.getPane("cov").style.zIndex = 330;
+  m.createPane("goes");
+  m.getPane("goes").style.zIndex = 345; // under radar
+  m.createPane("radar");
+  m.getPane("radar").style.zIndex = 350;
+  L.tileLayer(coverageTemplate(), { pane: "cov", opacity: COVERAGE_OPACITY }).addTo(m);
+  return m;
+}
+
+function radarLayerFor(frame) {
+  if (radarLayersByTime.has(frame.time)) return radarLayersByTime.get(frame.time);
+  const layer = L.tileLayer(radarTemplate(frame.time, { size: 256 }), {
+    pane: "radar",
+    opacity: 0,
+    tileSize: 256,
+  });
+  layer.addTo(map);
+  radarLayersByTime.set(frame.time, layer);
+  return layer;
+}
+
+function goesOverlayFor(frame) {
+  const key = `${goesLayerId}:${frame.t}`;
+  if (goesOverlaysByKey.has(key)) return goesOverlaysByKey.get(key);
+  const overlay = L.imageOverlay(prefixGoesUrl(frame.url), goesIndex.bounds, {
+    pane: "goes",
+    opacity: 0,
+    interactive: false,
+  });
+  overlay.addTo(map);
+  goesOverlaysByKey.set(key, overlay);
+  return overlay;
+}
+
+function clearGoesOverlays() {
+  goesOverlaysByKey.forEach((ov) => {
+    if (map.hasLayer(ov)) map.removeLayer(ov);
+  });
+  goesOverlaysByKey.clear();
+}
+
+function updateGoesForTime(radarTime) {
+  const spec = goesIndex.layers.find((l) => l.id === goesLayerId);
+  if (!spec || !goesIndex.bounds) return;
+  const best = nearestGoesFrame(spec.frames, radarTime);
+  spec.frames.forEach((f) => {
+    const overlay = goesOverlayFor(f);
+    overlay.setOpacity(best && f.t === best.t ? GOES_OPACITY : 0);
+  });
+}
+
+function renderMapFrame() {
+  if (!mapTimeline) return;
+  const cur = mapTimeline.current;
+  if (!cur) return;
+  mapTimeline.frames.forEach((f) => {
+    radarLayerFor(f).setOpacity(f.time === cur.time ? RADAR_OPACITY : 0);
+  });
+  const scrub = $("map-scrub");
+  if (scrub) scrub.value = String(mapTimeline.i);
+  setText("map-time", radarFrameLabel(cur, newestPastTime(mapTimeline.frames)));
+  if (goesLayerId) updateGoesForTime(cur.time);
+}
+
+function stepFrame(i) {
+  if (!mapTimeline) return;
+  mapTimeline.setIndex(i);
+  renderMapFrame();
+}
+
+function pauseMap() {
+  mapPlaying = false;
+  clearInterval(mapTimer);
+  mapTimer = null;
+  const btn = $("map-play");
+  if (btn) {
+    btn.textContent = "▶"; // ▶
+    btn.setAttribute("aria-label", "Play radar animation");
+  }
+}
+
+function playMap() {
+  if (!mapTimeline || !mapTimeline.frames.length) return;
+  mapPlaying = true;
+  const btn = $("map-play");
+  if (btn) {
+    btn.textContent = "❚❚"; // ❚❚
+    btn.setAttribute("aria-label", "Pause radar animation");
+  }
+  clearInterval(mapTimer);
+  mapTimer = setInterval(() => {
+    stepFrame((mapTimeline.i + 1) % mapTimeline.frames.length);
+  }, FRAME_CADENCE_MS);
+}
+
+function rebuildGoesSelect() {
+  const sel = $("map-goes");
+  if (!sel) return;
+  sel.textContent = "";
+  const off = document.createElement("option");
+  off.value = "";
+  off.textContent = "GOES: Off";
+  sel.appendChild(off);
+  goesIndex.layers.forEach((l) => {
+    const opt = document.createElement("option");
+    opt.value = l.id;
+    opt.textContent = l.label;
+    sel.appendChild(opt);
+  });
+  sel.value = goesLayerId;
+}
+
+async function loadRadarFrames() {
+  const manifest = await loadManifest();
+  const timeline = buildTimeline(manifest);
+  const frames = selectRadarFrames(timeline);
+  if (!frames.length) throw new Error("radar manifest has no frames");
+  mapTimeline = new Timeline(frames);
+  const scrub = $("map-scrub");
+  if (scrub) scrub.max = String(frames.length - 1);
+  mapTimeline.setIndex(latestPastIndex(frames));
+  renderMapFrame();
+}
+
+async function loadGoesIndex() {
+  const json = await (await fetch(goesIndexUrl({ base: "/goes" }), { cache: "no-store" })).json();
+  goesIndex = parseGoesIndex(json);
+  rebuildGoesSelect();
+  if (goesLayerId && mapTimeline && mapTimeline.current) updateGoesForTime(mapTimeline.current.time);
+}
+
+async function initMapPanel() {
+  map = buildMap();
+  if (!map) return;
+  radarLayersByTime = new Map();
+  goesOverlaysByKey = new Map();
+
+  const playBtn = $("map-play");
+  if (playBtn) playBtn.onclick = () => (mapPlaying ? pauseMap() : playMap());
+
+  const scrub = $("map-scrub");
+  if (scrub) {
+    scrub.oninput = (e) => {
+      pauseMap();
+      stepFrame(+e.target.value);
+    };
+  }
+
+  const goesSel = $("map-goes");
+  if (goesSel) {
+    goesSel.onchange = (e) => {
+      goesLayerId = e.target.value;
+      clearGoesOverlays();
+      if (goesLayerId && mapTimeline && mapTimeline.current) updateGoesForTime(mapTimeline.current.time);
+    };
+  }
+
+  try {
+    await loadRadarFrames();
+    setMapNote(null);
+  } catch (err) {
+    console.error("wx: radar manifest failed", err);
+    setMapNote("Sources offline locally.");
+  }
+
+  // GOES is a best-effort underlay: its own failure doesn't block the radar
+  // animation and only surfaces the shared note if radar has nothing either.
+  try {
+    await loadGoesIndex();
+  } catch (err) {
+    console.error("wx: GOES index failed", err);
+    if (!mapTimeline) setMapNote("Sources offline locally.");
+  }
+}
+
 // ---- boot -------------------------------------------------------------------
 
 async function tick() {
@@ -640,5 +916,6 @@ if (typeof document !== "undefined") {
     tick();
     setInterval(tick, REFRESH_MS);
     startLive();
+    initMapPanel();
   });
 }

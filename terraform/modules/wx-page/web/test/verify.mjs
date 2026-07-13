@@ -171,6 +171,68 @@ async function main() {
     "mock jitter tick still opens no EventSource"
   );
 
+  // ---- 7. Map panel pure logic (T12): frame assembly, /goes prefixing, -----
+  // nearest-GOES-frame selection, timestamp labels — no DOM/Leaflet involved.
+  const mapApp = await import(new URL("../app.js?verify-map", import.meta.url));
+
+  // 7a. selectRadarFrames: last N past + every nowcast, order preserved.
+  const fixtureTimeline = [
+    { time: 100, kind: "past" },
+    { time: 200, kind: "past" },
+    { time: 300, kind: "past" },
+    { time: 400, kind: "past" },
+    { time: 500, kind: "past" },
+    { time: 600, kind: "past" },
+    { time: 700, kind: "past" }, // 7 past frames; pastCount defaults to 6
+    { time: 800, kind: "nowcast" },
+    { time: 900, kind: "nowcast" },
+  ];
+  const selected = mapApp.selectRadarFrames(fixtureTimeline);
+  assert(selected.length === 8, `selectRadarFrames drops the oldest past frame beyond 6, got ${selected.length}`);
+  assert(selected[0].time === 200, `selectRadarFrames keeps the last 6 past frames, oldest kept is ${selected[0].time}`);
+  assert(selected[5].time === 700, "selectRadarFrames' 6th frame is the newest past frame");
+  assert(
+    selected[6].kind === "nowcast" && selected[7].kind === "nowcast",
+    "selectRadarFrames appends every nowcast frame after the past frames"
+  );
+  const short = mapApp.selectRadarFrames([{ time: 1, kind: "past" }], 6);
+  assert(short.length === 1, "selectRadarFrames with fewer than N past frames keeps them all, no throw");
+  const empty = mapApp.selectRadarFrames([]);
+  assert(Array.isArray(empty) && empty.length === 0, "selectRadarFrames on an empty timeline returns an empty array");
+
+  // 7b. prefixGoesUrl: bare /api/goes/... paths get /goes prepended exactly once.
+  assert(
+    mapApp.prefixGoesUrl("/api/goes/wxlayer/warp/geocolor?t=1700000000") ===
+      "/goes/api/goes/wxlayer/warp/geocolor?t=1700000000",
+    "prefixGoesUrl prepends /goes to a bare goes-archive path"
+  );
+  assert(
+    mapApp.prefixGoesUrl("/goes/api/goes/wxlayer/warp/x") === "/goes/api/goes/wxlayer/warp/x",
+    "prefixGoesUrl does not double-prefix an already-prefixed url"
+  );
+  assert(mapApp.prefixGoesUrl("") === "", "prefixGoesUrl passes through falsy input unchanged");
+
+  // 7c. nearestGoesFrame: newest GOES frame at-or-before the radar time.
+  const goesFrames = [{ t: 100 }, { t: 400 }, { t: 900 }];
+  assert(mapApp.nearestGoesFrame(goesFrames, 500).t === 400, "nearestGoesFrame picks the newest frame at-or-before the given time");
+  assert(mapApp.nearestGoesFrame(goesFrames, 50).t === 100, "nearestGoesFrame falls back to the oldest frame when time precedes them all");
+  assert(mapApp.nearestGoesFrame(goesFrames, 5000).t === 900, "nearestGoesFrame holds the newest frame when time runs past the end");
+  assert(mapApp.nearestGoesFrame([], 100) === null, "nearestGoesFrame on an empty frame list returns null, no throw");
+
+  // 7d. radarFrameLabel: nowcast frames render as a "+N min" offset from the
+  // newest observed frame; past frames render as a local HH:MM clock string.
+  assert(
+    mapApp.radarFrameLabel({ time: 1700003600, kind: "nowcast" }, 1700000000) === "+60 min",
+    "radarFrameLabel renders a nowcast frame as +N min from the latest past frame"
+  );
+  assert(
+    mapApp.radarFrameLabel({ time: 1700000600, kind: "nowcast" }, 1700000000) === "+10 min",
+    "radarFrameLabel renders a 10-minute-ahead nowcast frame as +10 min"
+  );
+  const pastLabel = mapApp.radarFrameLabel({ time: 1700000000, kind: "past" }, 1700000000);
+  assert(/^\d{1,2}:\d{2}/.test(pastLabel), `radarFrameLabel renders a past frame as an HH:MM clock string, got "${pastLabel}"`);
+  assert(mapApp.radarFrameLabel(null, 1700000000) === "—", "radarFrameLabel on a missing frame renders an em dash, no throw");
+
   console.log(`${assertions} assertions, ${failures} failures`);
   if (failures > 0) process.exit(1);
 }

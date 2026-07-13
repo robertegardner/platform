@@ -519,6 +519,175 @@ body {
   color: var(--text-faint);
 }
 
+/* ---- Map panel: radar animation + GOES underlay --------------------------- */
+
+.map-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-height: 200px;
+  padding: var(--pad) var(--pad) calc(var(--pad) * 0.7);
+  overflow: hidden;
+}
+
+@media (min-width: 1101px) {
+  .map-panel {
+    min-height: 380px;
+  }
+}
+
+.map-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.map-select {
+  appearance: none;
+  background: var(--glass-fill);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  color: var(--text-hi);
+  font: inherit;
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+  padding: 0.3rem 1.6rem 0.3rem 0.7rem;
+  max-width: 60%;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-lo) 50%),
+    linear-gradient(135deg, var(--text-lo) 50%, transparent 50%);
+  background-position: calc(100% - 0.9rem) 55%, calc(100% - 0.6rem) 55%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+.map-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.map-canvas {
+  flex: 1;
+  min-height: 220px;
+  border-radius: calc(var(--glass-radius) - 8px);
+  overflow: hidden;
+  background: var(--sky);
+}
+
+/* Leaflet's own chrome, restyled with this page's glass tokens instead of its
+ * default white panels — every color below is a token, nothing hard-coded. */
+.leaflet-container {
+  background: var(--sky);
+  font-family: var(--font);
+  color: var(--text-hi);
+}
+
+.leaflet-bar,
+.leaflet-control-zoom {
+  border: 1px solid var(--glass-border) !important;
+  border-radius: 12px !important;
+  overflow: hidden;
+  box-shadow: var(--shadow) !important;
+}
+
+.leaflet-bar a,
+.leaflet-bar a:hover {
+  background: var(--glass-fill);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  color: var(--text-hi);
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.leaflet-bar a:last-child {
+  border-bottom: none;
+}
+
+.leaflet-bar a.leaflet-disabled {
+  color: var(--text-faint);
+  background: var(--glass-fill);
+}
+
+.leaflet-touch .leaflet-bar a {
+  width: 32px;
+  height: 32px;
+  line-height: 30px;
+}
+
+.map-panel__controls {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.map-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.2rem;
+  height: 2.2rem;
+  border-radius: 50%;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-fill);
+  color: var(--text-hi);
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.map-btn:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--glass-border));
+}
+
+.map-scrub {
+  flex: 1;
+  min-width: 0;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--glass-border);
+  outline: none;
+}
+
+.map-scrub::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent-glow);
+  cursor: pointer;
+}
+
+.map-scrub::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent-glow);
+  cursor: pointer;
+}
+
+.map-time {
+  flex: none;
+  min-width: 4.4em;
+  text-align: right;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-lo);
+}
+
+.map-note {
+  font-size: 0.78rem;
+  letter-spacing: 0.02em;
+  color: var(--text-faint);
+}
+
+.map-note.hidden {
+  display: none;
+}
+
 /* ---- Footer / station chips ---------------------------------------------- */
 
 .footer {

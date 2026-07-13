@@ -4,7 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>wx · rg2.io</title>
+    <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
     <link rel="stylesheet" href="style.css" />
+    <script src="vendor/leaflet/leaflet.js"></script>
     <script type="module" src="app.js"></script>
   </head>
   <body>
@@ -110,11 +112,25 @@
         </article>
       </section>
 
-      <!-- Deferred zones: styled shells filled by later builds. -->
-      <section id="map" class="panel shell" aria-label="Radar">
-        <span class="label">Radar</span>
-        <span class="shell__hint">coming online</span>
+      <!-- Radar animation + local GOES underlay. -->
+      <section id="map" class="panel map-panel" aria-label="Radar">
+        <div class="map-panel__head">
+          <span class="label">Radar</span>
+          <select id="map-goes" class="map-select" aria-label="GOES satellite underlay">
+            <option value="">GOES: Off</option>
+          </select>
+        </div>
+        <div id="map-canvas" class="map-canvas"></div>
+        <div class="map-panel__controls">
+          <button id="map-play" type="button" class="map-btn" aria-label="Play radar animation">&#9654;</button>
+          <input id="map-scrub" class="map-scrub" type="range" min="0" max="0" value="0" step="1"
+                 aria-label="Radar timeline" />
+          <span id="map-time" class="map-time">&mdash;</span>
+        </div>
+        <div id="map-note" class="map-note hidden"></div>
       </section>
+
+      <!-- Deferred zone: styled shell filled by a later build. -->
       <section id="goes" class="panel shell" aria-label="GOES satellite">
         <span class="label">GOES</span>
         <span class="shell__hint">coming online</span>
