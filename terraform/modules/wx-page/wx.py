@@ -282,16 +282,17 @@ def map_alert(body, now):
     """Map one `{ALERT_API}/api/alert` body to the active alert's
     `{"event": ..., "expires": ..., "text": ...}` (each key missing from the
     upstream alert object maps to None), or None when there is no active
-    alert (`body["active"]` missing/null) or it has already expired
-    (`expires < now`, checked only when `expires` is present). `now` is an
-    explicit param — like StateStore — so the expiry check stays injectable
-    for tests rather than reading the wall clock.
+    alert (`body["active"]` missing/null/not a dict) or it has already
+    expired (`expires < now`, strict, checked only when `expires` is
+    numeric — a malformed expires is treated as non-expiring, keeping the
+    alert). `now` is an explicit param — like StateStore — so the expiry
+    check stays injectable for tests rather than reading the wall clock.
     """
     active = body.get("active")
-    if active is None:
+    if not isinstance(active, dict):
         return None
     expires = active.get("expires")
-    if expires is not None and expires < now:
+    if isinstance(expires, (int, float)) and expires < now:
         return None
     return {
         "event": active.get("event"),
@@ -307,9 +308,11 @@ _GOES_URL_KEYS = ("url", "path", "latest")
 
 def map_goes_meta(body):
     """Map one `{GOES_API}/api/goes/latest` body to
-    `{"age_sec": int|None, "url": str|None}`. The url is read from whichever
-    of `_GOES_URL_KEYS` is present first (string value required); `age_sec`
-    casts to int, or None if missing/uncastable. The front-end loads the
+    `{"age_sec": int|None, "url": str|None}`. The url is read from the
+    first key in `_GOES_URL_KEYS` holding a string value — a key that is
+    present but non-string (e.g. null) falls through to the next candidate;
+    `age_sec` casts to int, or None if missing/uncastable. The front-end
+    loads the
     actual image itself via the nginx `/goes/` proxy — this is metadata
     only.
     """

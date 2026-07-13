@@ -144,6 +144,31 @@ def test_map_alert_absent_is_none():
     assert wx.map_alert({}, now=1000) is None
 
 
+def test_map_alert_expires_equal_to_now_is_still_active():
+    # spec is strict `expires < now`: an alert expiring exactly now is kept
+    body = {"active": {"event": "Heat Advisory", "expires": 1000}}
+    assert wx.map_alert(body, now=1000) == {
+        "event": "Heat Advisory",
+        "expires": 1000,
+        "text": None,
+    }
+
+
+def test_map_alert_non_dict_active_is_none():
+    assert wx.map_alert({"active": "oops"}, now=1000) is None
+    assert wx.map_alert({"active": [1, 2]}, now=1000) is None
+
+
+def test_map_alert_non_numeric_expires_keeps_alert():
+    # malformed expires (e.g. ISO string) is treated as non-expiring, not a crash
+    body = {"active": {"event": "Flood Watch", "expires": "2026-07-13T00:00:00Z"}}
+    assert wx.map_alert(body, now=1000) == {
+        "event": "Flood Watch",
+        "expires": "2026-07-13T00:00:00Z",
+        "text": None,
+    }
+
+
 def test_map_goes_meta_url_key_variants():
     assert wx.map_goes_meta({"age_sec": 45, "url": "http://x/latest.jpg"}) == {
         "age_sec": 45,
@@ -159,6 +184,11 @@ def test_map_goes_meta_url_key_variants():
     }
     # first present key wins when more than one is set
     assert wx.map_goes_meta({"age_sec": 1, "url": "a.jpg", "path": "b.jpg"})["url"] == "a.jpg"
+
+
+def test_map_goes_meta_non_string_url_falls_through():
+    # a present-but-non-string value at a higher-priority key falls through
+    assert wx.map_goes_meta({"url": None, "path": "b.jpg"})["url"] == "b.jpg"
 
 
 def test_map_goes_meta_missing_fields_are_none():
