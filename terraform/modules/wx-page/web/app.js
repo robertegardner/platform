@@ -17,6 +17,31 @@ const REFRESH_MS = 15000;
 const NOW_URL = MOCK ? "mock/now.json" : "/api/now";
 const historyUrl = (span) => (MOCK ? `mock/history-${span}.json` : `/api/history?span=${span}`);
 
+// ---- live state ---------------------------------------------------------
+//
+// The last full payload rendered by renderNow(). SSE ticks (or, in mock mode,
+// the jitter interval) merge raw field deltas into this object's `live` map
+// and re-render only the DOM the changed field owns; the 15 s poll replaces
+// this wholesale via a fresh renderNow() call.
+let lastPayload = null;
+
+// Cumulative wind-needle rotation in degrees. Not mod-360: we track a running
+// total so each new reading adds the shortest-path delta rather than jumping
+// to the raw compass angle, which is what makes 359 -> 1 spin +2deg instead
+// of snapping back -358deg the long way around.
+let needleCumulativeDeg = null;
+
+const LIVE_URL = "/api/live";
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_CAP_MS = 30000;
+const QUICK_FAIL_THRESHOLD = 3;
+
+let liveSource = null; // current EventSource (SSE mode only)
+let reconnectTimer = null;
+let reconnectBackoffMs = RECONNECT_BASE_MS;
+let consecutiveErrors = 0;
+let mockLiveTimer = null;
+
 // ---- formatting -------------------------------------------------------------
 
 // Null-safe number/string formatter — the one rule for every missing field.
@@ -137,6 +162,39 @@ function setText(id, text) {
   if (el) el.textContent = text;
 }
 
+// Read a raw value / {v,age} entry out of a payload's live map. Shared by the
+// full renderNow() pass and the targeted SSE/mock-jitter update path so both
+// agree on what "the current value of a field" means.
+function liveValue(payload, field) {
+  const live = (payload && payload.live) || {};
+  return live[field] ? live[field].v : null;
+}
+
+function liveEntry(payload, field) {
+  const live = (payload && payload.live) || {};
+  return live[field] || null;
+}
+
+function currentCond(payload) {
+  const forecast = (payload && payload.forecast) || {};
+  const hourly0 = (forecast.hourly && forecast.hourly[0]) || {};
+  const daily0 = (forecast.daily && forecast.daily[0]) || {};
+  return hourly0.cond || daily0.cond || null;
+}
+
+// Shortest-path cumulative rotation. `prev` is a running total (can exceed
+// +/-360, that's the point); `deg` is the new raw compass angle in [0, 360).
+// Returns the next running total such that the visual step from prev is the
+// shortest of the two ways around the circle (never more than 180deg), so a
+// needle reading 350 then 10 rotates +20, not -340.
+export function nextCumulativeRotation(prev, deg) {
+  if (deg === null || deg === undefined || !Number.isFinite(deg)) return prev;
+  if (prev === null || prev === undefined) return deg;
+  const prevMod = ((prev % 360) + 360) % 360;
+  const delta = ((deg - prevMod + 540) % 360) - 180;
+  return prev + delta;
+}
+
 // Render one live field into a target element, honoring staleness: a field
 // whose value has gone null but still carries an age reads as an em dash,
 // greyed, with an age badge — the reading is old, not gone.
@@ -171,80 +229,220 @@ function trendArrowSvg(trend) {
 // ---- render -----------------------------------------------------------------
 
 export function renderNow(payload) {
-  const live = payload.live || {};
-  const lv = (f) => (live[f] ? live[f].v : null);
-  const entry = (f) => live[f] || null;
+  lastPayload = payload;
 
   const forecast = payload.forecast || {};
-  const hourly0 = (forecast.hourly && forecast.hourly[0]) || {};
   const daily0 = (forecast.daily && forecast.daily[0]) || {};
-  const cond = hourly0.cond || daily0.cond || null;
+  const cond = currentCond(payload);
 
-  const temp = lv("temperature_f");
-
-  // The live accent drives the whole palette.
-  const root = document.documentElement;
-  root.style.setProperty("--accent", accentHsl(temp, cond, 1));
-  root.style.setProperty("--accent-glow", accentHsl(temp, cond, 0.28));
-  root.style.setProperty("--accent-dim", accentHsl(temp, cond, 0.14));
-
-  // Hero.
-  setText("hero-temp", fmt(temp, 1, "°"));
+  // Hero — temp/accent and wind needle go through the same updaters the SSE
+  // live-tick path uses, so a full poll and a live tick never disagree about
+  // how a temperature or a bearing turns into pixels.
+  updateHeroTemp(payload);
   setText("hero-cond", conditionWord(cond));
-  setLive("hero-feels", entry("feels_like"), 0, "°");
+  updateHeroFeels(payload);
   setText("hero-hilo", `${fmt(daily0.hi, 0, "°")} / ${fmt(daily0.lo, 0, "°")}`);
-  setText("hero-sunrise", fmtClock(lv("sun_rise")));
-  setText("hero-sunset", fmtClock(lv("sun_set")));
+  updateSunrise(payload);
+  updateSunset(payload);
 
   // Wind.
-  setLive("wind-speed", entry("wind_speed_mph"), 1);
-  setLive("wind-gust", entry("wind_gust_mph"), 0, " mph");
-  setLive("wind-cardinal", entry("wind_cardinal"), 0);
-  const dir = lv("wind_dir_deg");
-  const needle = $("wind-needle");
-  if (needle) {
-    if (dir === null || dir === undefined) {
-      needle.style.opacity = "0.25";
-    } else {
-      needle.style.opacity = "1";
-      needle.style.transform = `rotate(${dir}deg)`;
-    }
-  }
+  updateWindSpeed(payload);
+  updateWindGust(payload);
+  updateWindCardinal(payload);
+  updateNeedle(payload);
 
   // Rain tile.
-  setLive("rain-rate", entry("rain_rate_in_hr"), 2);
-  setLive("rain-today", entry("rain_today"), 2, " in");
-  setLive("rain-total", entry("rain_total"), 2, " in");
+  updateRainRate(payload);
+  updateRainToday(payload);
+  updateRainTotal(payload);
 
   // Pressure tile.
-  setLive("pressure-value", entry("pressure"), 2);
-  const deriv = lv("pressure_deriv");
-  setText("pressure-deriv", `${fmt(deriv, 2)} in/3h`);
-  const trend = lv("pressure_trend");
-  setText("pressure-trend", trend || "—");
-  const arrowSlot = $("pressure-arrow");
-  if (arrowSlot) arrowSlot.innerHTML = trendArrowSvg(trend);
+  updatePressure(payload);
+  updatePressureDeriv(payload);
+  updatePressureTrend(payload);
 
   // Humidity tile.
-  setLive("humidity-value", entry("humidity"), 0, "%");
-  setLive("dew-value", entry("dewpoint"), 0, "°");
-  setText("dew-comfort", comfortWord(lv("dewpoint")) || "—");
+  updateHumidity(payload);
+  updateDewpoint(payload);
 
   // UV + solar tile.
-  setLive("uv-value", entry("uv_index"), 1);
-  setLive("solar-value", entry("solar_wm2"), 0, " W/m²");
-  const solar = lv("solar_wm2");
-  const ring = $("uv-ring");
-  if (ring) {
-    const frac = solar === null || solar === undefined ? 0 : Math.min(1, Math.max(0, solar / 1000));
-    ring.style.setProperty("--deg", `${(frac * 360).toFixed(1)}deg`);
-  }
+  updateUv(payload);
+  updateSolar(payload);
 
   renderAlert(payload);
   renderStation(payload);
 
   const stampEl = $("footer-stamp");
   if (stampEl) stampEl.textContent = `Updated ${fmtClock(payload.generated_at)}`;
+}
+
+// ---- targeted field updaters -------------------------------------------
+//
+// Each function updates exactly the DOM a single live field owns. Used both
+// by renderNow() (every field, every 15 s) and by the SSE/mock-jitter merge
+// path (only the field(s) that just arrived, every tick).
+
+function updateHeroTemp(payload) {
+  const temp = liveValue(payload, "temperature_f");
+  const cond = currentCond(payload);
+  setText("hero-temp", fmt(temp, 1, "°"));
+  const root = document.documentElement;
+  root.style.setProperty("--accent", accentHsl(temp, cond, 1));
+  root.style.setProperty("--accent-glow", accentHsl(temp, cond, 0.28));
+  root.style.setProperty("--accent-dim", accentHsl(temp, cond, 0.14));
+}
+
+function updateHeroFeels(payload) {
+  setLive("hero-feels", liveEntry(payload, "feels_like"), 0, "°");
+}
+
+function updateSunrise(payload) {
+  setText("hero-sunrise", fmtClock(liveValue(payload, "sun_rise")));
+}
+
+function updateSunset(payload) {
+  setText("hero-sunset", fmtClock(liveValue(payload, "sun_set")));
+}
+
+function updateWindSpeed(payload) {
+  setLive("wind-speed", liveEntry(payload, "wind_speed_mph"), 1);
+  updateGustPulse(payload);
+}
+
+function updateWindGust(payload) {
+  setLive("wind-gust", liveEntry(payload, "wind_gust_mph"), 0, " mph");
+  updateGustPulse(payload);
+}
+
+// Gust has no direction of its own, so it doesn't get a second needle — just
+// a numeric readout plus a subtle pulse when gust is meaningfully ahead of
+// sustained speed (a squall, not just gusty steady wind).
+function updateGustPulse(payload) {
+  const el = $("wind-gust");
+  if (!el) return;
+  const gust = liveValue(payload, "wind_gust_mph");
+  const speed = liveValue(payload, "wind_speed_mph");
+  const pulse = Number.isFinite(gust) && Number.isFinite(speed) && gust > speed + 8;
+  el.classList.toggle("gust-pulse", pulse);
+}
+
+function updateWindCardinal(payload) {
+  setLive("wind-cardinal", liveEntry(payload, "wind_cardinal"), 0);
+}
+
+function updateNeedle(payload) {
+  const dir = liveValue(payload, "wind_dir_deg");
+  const needle = $("wind-needle");
+  if (!needle) return;
+  if (dir === null || dir === undefined || !Number.isFinite(dir)) {
+    needle.style.opacity = "0.25";
+    return;
+  }
+  needle.style.opacity = "1";
+  needleCumulativeDeg = nextCumulativeRotation(needleCumulativeDeg, dir);
+  needle.style.transform = `rotate(${needleCumulativeDeg.toFixed(2)}deg)`;
+}
+
+function updateRainRate(payload) {
+  setLive("rain-rate", liveEntry(payload, "rain_rate_in_hr"), 2);
+}
+
+function updateRainToday(payload) {
+  setLive("rain-today", liveEntry(payload, "rain_today"), 2, " in");
+}
+
+function updateRainTotal(payload) {
+  setLive("rain-total", liveEntry(payload, "rain_total"), 2, " in");
+}
+
+function updatePressure(payload) {
+  setLive("pressure-value", liveEntry(payload, "pressure"), 2);
+}
+
+function updatePressureDeriv(payload) {
+  setText("pressure-deriv", `${fmt(liveValue(payload, "pressure_deriv"), 2)} in/3h`);
+}
+
+function updatePressureTrend(payload) {
+  const trend = liveValue(payload, "pressure_trend");
+  setText("pressure-trend", trend || "—");
+  const arrowSlot = $("pressure-arrow");
+  if (arrowSlot) arrowSlot.innerHTML = trendArrowSvg(trend);
+}
+
+function updateHumidity(payload) {
+  setLive("humidity-value", liveEntry(payload, "humidity"), 0, "%");
+}
+
+function updateDewpoint(payload) {
+  setLive("dew-value", liveEntry(payload, "dewpoint"), 0, "°");
+  setText("dew-comfort", comfortWord(liveValue(payload, "dewpoint")) || "—");
+}
+
+function updateUv(payload) {
+  setLive("uv-value", liveEntry(payload, "uv_index"), 1);
+}
+
+function updateSolar(payload) {
+  setLive("solar-value", liveEntry(payload, "solar_wm2"), 0, " W/m²");
+  const solar = liveValue(payload, "solar_wm2");
+  const ring = $("uv-ring");
+  if (ring) {
+    const frac = solar === null || solar === undefined ? 0 : Math.min(1, Math.max(0, solar / 1000));
+    ring.style.setProperty("--deg", `${(frac * 360).toFixed(1)}deg`);
+  }
+}
+
+// Station-health chips are a single small innerHTML rebuild — cheap enough
+// that any of their five fields arriving just redraws the whole chip row.
+function updateStationChips(payload) {
+  renderStation(payload);
+}
+
+// field name (as it arrives, raw, off SSE or the mock jitter) -> updater.
+// Anything not in this table is still captured in payload.live (so the next
+// full renderNow() picks it up) but has no dedicated tile to touch live.
+const LIVE_FIELD_HANDLERS = {
+  temperature_f: updateHeroTemp,
+  feels_like: updateHeroFeels,
+  sun_rise: updateSunrise,
+  sun_set: updateSunset,
+  wind_speed_mph: updateWindSpeed,
+  wind_gust_mph: updateWindGust,
+  wind_cardinal: updateWindCardinal,
+  wind_dir_deg: updateNeedle,
+  rain_rate_in_hr: updateRainRate,
+  rain_today: updateRainToday,
+  rain_total: updateRainTotal,
+  pressure: updatePressure,
+  pressure_deriv: updatePressureDeriv,
+  pressure_trend: updatePressureTrend,
+  humidity: updateHumidity,
+  dewpoint: updateDewpoint,
+  uv_index: updateUv,
+  solar_wm2: updateSolar,
+  packets_per_min: updateStationChips,
+  missed_ratio: updateStationChips,
+  fhss_locked: updateStationChips,
+  battery_low: updateStationChips,
+  last_packet_epoch: updateStationChips,
+};
+
+// Merge a dict of raw field -> value (an SSE tick's payload, or a mock jitter
+// step) into lastPayload.live as fresh {v, age: 0} entries, then re-render
+// only the DOM each touched field owns. Ignored until the first renderNow()
+// has established a base payload to merge into.
+function mergeLive(fields) {
+  if (!lastPayload) return;
+  if (!lastPayload.live) lastPayload.live = {};
+  const touched = Object.keys(fields);
+  for (const key of touched) {
+    lastPayload.live[key] = { v: fields[key], age: 0 };
+  }
+  for (const key of touched) {
+    const handler = LIVE_FIELD_HANDLERS[key];
+    if (handler) handler(lastPayload);
+  }
 }
 
 function renderAlert(payload) {
@@ -338,6 +536,92 @@ function chip(label, value, isAlert, entry, hideLabel = false) {
   return `<span class="${cls.join(" ")}">${labelHtml}<span class="chip__value">${value}</span>${badge}</span>`;
 }
 
+// ---- live wiring -------------------------------------------------------
+//
+// Real mode: a persistent EventSource against /api/live. The browser's own
+// auto-reconnect handles an isolated blip, but a run of errors without an
+// intervening successful open means the endpoint is actually down — that's
+// the "terminal failure" case we take over: close the source ourselves and
+// reconnect on a jittered exponential backoff (1 s -> 30 s cap), so we don't
+// hammer a downed server on the browser's fixed retry cadence. Backoff and
+// the failure count both reset the moment a connection actually opens.
+//
+// Mock mode: no network at all — a 2 s interval jitters a few fields through
+// the exact same mergeLive() path so the live behavior is exercised locally.
+
+function scheduleReconnect() {
+  if (reconnectTimer !== null) return;
+  const jitter = reconnectBackoffMs * (Math.random() * 0.3);
+  const delay = Math.min(reconnectBackoffMs, RECONNECT_CAP_MS) + jitter;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectLive();
+  }, delay);
+  reconnectBackoffMs = Math.min(reconnectBackoffMs * 2, RECONNECT_CAP_MS);
+}
+
+function connectLive() {
+  if (liveSource) {
+    liveSource.close();
+    liveSource = null;
+  }
+  const source = new EventSource(LIVE_URL);
+  liveSource = source;
+
+  source.onopen = () => {
+    consecutiveErrors = 0;
+    reconnectBackoffMs = RECONNECT_BASE_MS;
+  };
+
+  source.onmessage = (evt) => {
+    try {
+      mergeLive(JSON.parse(evt.data));
+    } catch (err) {
+      console.error("wx: bad /api/live payload", err);
+    }
+  };
+
+  source.onerror = () => {
+    consecutiveErrors += 1;
+    if (consecutiveErrors >= QUICK_FAIL_THRESHOLD) {
+      consecutiveErrors = 0;
+      if (liveSource === source) {
+        source.close();
+        liveSource = null;
+      }
+      scheduleReconnect();
+    }
+    // Below the threshold: an isolated blip. Let the EventSource's own
+    // auto-reconnect take its shot before we intervene.
+  };
+}
+
+function startMockLive() {
+  let temp = liveValue(lastPayload, "temperature_f");
+  if (!Number.isFinite(temp)) temp = 70;
+  let dir = liveValue(lastPayload, "wind_dir_deg");
+  if (!Number.isFinite(dir)) dir = 0;
+
+  mockLiveTimer = setInterval(() => {
+    temp += Math.random() * 0.6 - 0.3;
+    dir = (((dir + (Math.random() * 30 - 15)) % 360) + 360) % 360;
+    const speed = Math.random() * 6;
+    mergeLive({
+      temperature_f: Number(temp.toFixed(1)),
+      wind_dir_deg: Number(dir.toFixed(1)),
+      wind_speed_mph: Number(speed.toFixed(1)),
+    });
+  }, 2000);
+}
+
+export function startLive() {
+  if (MOCK) {
+    startMockLive();
+    return;
+  }
+  connectLive();
+}
+
 // ---- boot -------------------------------------------------------------------
 
 async function tick() {
@@ -355,5 +639,6 @@ if (typeof document !== "undefined") {
   window.addEventListener("DOMContentLoaded", () => {
     tick();
     setInterval(tick, REFRESH_MS);
+    startLive();
   });
 }

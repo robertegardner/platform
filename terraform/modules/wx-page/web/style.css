@@ -319,7 +319,7 @@ body {
   fill: var(--accent);
   transform-box: fill-box;
   transform-origin: center;
-  transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 1.5s cubic-bezier(0.22, 1, 0.36, 1);
   filter: drop-shadow(0 0 6px var(--accent-glow));
 }
 
@@ -343,6 +343,24 @@ body {
 .wind__meta .dot {
   margin: 0 0.4rem;
   color: var(--text-faint);
+}
+
+/* Gust has no direction of its own — no second needle. When it's running
+ * well ahead of sustained speed (a squall, not just gusty steady wind) the
+ * number pulses instead. */
+#wind-gust.gust-pulse {
+  color: var(--alert-amber);
+  animation: gust-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes gust-pulse {
+  0%,
+  100% {
+    text-shadow: none;
+  }
+  50% {
+    text-shadow: 0 0 10px var(--alert-amber);
+  }
 }
 
 /* ---- Tiles --------------------------------------------------------------- */
