@@ -6,21 +6,33 @@ import json, sys, ssl, urllib.request, urllib.parse, base64, ipaddress, os
 RECENT_SECONDS = 30 * 86400  # last_ip counts as "in use" only if seen within 30 days
 
 
+def _identity(u):
+    """A client's self-identifier: its UniFi alias (`name`, which reserve-on-create
+    sets to the LXC hostname) falling back to DHCP `hostname`. Empty if neither."""
+    return (u.get("name") or u.get("hostname") or "").lower()
+
+
 def evaluate_conflict(users, ip, self_host, now_epoch):
     """Return (conflict: bool, owner: str, reason: str).
-    Conflict if a DIFFERENT-hostname client holds `ip` as a fixed reservation,
-    or was last-seen on it within RECENT_SECONDS."""
+    Conflict if a client that is NOT us holds `ip` as a fixed reservation, or was
+    last-seen on it within RECENT_SECONDS. "Us" = a client whose UniFi name/hostname
+    matches self_host (reserve-on-create sets `name`, so LXCs without a DHCP hostname
+    still self-exclude). A non-empty self_host never matches an identity-less client."""
     self_l = (self_host or "").lower()
+
+    def is_self(u):
+        return bool(self_l) and _identity(u) == self_l
+
     for u in users:
-        if (u.get("hostname") or "").lower() == self_l:
-            continue  # that's us
+        if is_self(u):
+            continue
         if u.get("use_fixedip") and u.get("fixed_ip") == ip:
-            return True, u.get("hostname") or u.get("mac", "?"), "reserved"
+            return True, u.get("name") or u.get("hostname") or u.get("mac", "?"), "reserved"
     for u in users:
-        if (u.get("hostname") or "").lower() == self_l:
+        if is_self(u):
             continue
         if u.get("last_ip") == ip and (now_epoch - int(u.get("last_seen") or 0)) < RECENT_SECONDS:
-            return True, u.get("hostname") or u.get("mac", "?"), "recently-active"
+            return True, u.get("name") or u.get("hostname") or u.get("mac", "?"), "recently-active"
     return False, "", "free"
 
 
@@ -39,13 +51,14 @@ def network_id_for_ip(networks, ip):
     return ""
 
 
-def build_reservation(users, mac, ip, network_id):
-    """Return (user_id, body) for a fixed IP reservation.
-    Raises KeyError if no user doc matches mac."""
+def build_reservation(users, mac, ip, network_id, name):
+    """Return (user_id, body) for a fixed IP reservation. Sets the UniFi `name`
+    alias so the client self-excludes on future conflict checks (LXCs often report
+    no DHCP hostname). Raises KeyError if no user doc matches mac."""
     mac_l = mac.lower()
     for u in users:
         if (u.get("mac") or "").lower() == mac_l:
-            return u["_id"], {"use_fixedip": True, "fixed_ip": ip, "network_id": network_id}
+            return u["_id"], {"use_fixedip": True, "fixed_ip": ip, "network_id": network_id, "name": name}
     raise KeyError(f"no UniFi client doc for MAC {mac}")
 
 
@@ -112,7 +125,7 @@ def _cmd_reserve(argv):
     nid = network_id_for_ip(cli.networks(), ip)
     if not nid:
         sys.exit(f"no UniFi network matches {ip}")
-    uid, body = build_reservation(cli.users(), mac, ip, nid)
+    uid, body = build_reservation(cli.users(), mac, ip, nid, name)
     cli.put_user(uid, body)
     print(f"reserved {name} {mac} -> {ip} (net {nid})")
 

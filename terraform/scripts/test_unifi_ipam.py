@@ -51,6 +51,24 @@ class TestEvaluateConflict(unittest.TestCase):
         self.assertTrue(c)
         self.assertEqual(owner, "bc:24:11:de:ad:00")
 
+    def test_reserved_by_self_via_name_no_hostname(self):
+        # The real bug: an LXC reservation with NO DHCP hostname, self-identified by
+        # the UniFi `name` alias that reserve-on-create sets. Must self-exclude.
+        users = [{"mac": "cc", "name": "adguard-primary", "use_fixedip": True, "fixed_ip": "192.168.6.52"}]
+        c, _, _ = evaluate_conflict(users, "192.168.6.52", "adguard-primary", NOW)
+        self.assertFalse(c)
+
+    def test_conflict_owner_prefers_name(self):
+        users = [{"mac": "dd", "name": "service-manager", "hostname": "host-x", "use_fixedip": True, "fixed_ip": "192.168.6.56"}]
+        c, owner, _ = evaluate_conflict(users, "192.168.6.56", "wx-page", NOW)
+        self.assertTrue(c); self.assertEqual(owner, "service-manager")
+
+    def test_identityless_client_not_treated_as_self(self):
+        # self_host non-empty, candidate has neither name nor hostname -> NOT self -> real conflict
+        users = [{"mac": "ee", "use_fixedip": True, "fixed_ip": "192.168.6.52"}]
+        c, owner, _ = evaluate_conflict(users, "192.168.6.52", "adguard-primary", NOW)
+        self.assertTrue(c); self.assertEqual(owner, "ee")
+
 class TestHelpers(unittest.TestCase):
     NETS = [
         {"_id": "srv", "ip_subnet": "192.168.6.1/24"},
@@ -63,13 +81,13 @@ class TestHelpers(unittest.TestCase):
 
     def test_build_reservation(self):
         users = [{"_id": "u1", "mac": "bc:24:11:a7:03:4a"}]
-        uid, body = build_reservation(users, "bc:24:11:a7:03:4a", "192.168.6.96", "srv")
+        uid, body = build_reservation(users, "bc:24:11:a7:03:4a", "192.168.6.96", "srv", "wx-page")
         self.assertEqual(uid, "u1")
-        self.assertEqual(body, {"use_fixedip": True, "fixed_ip": "192.168.6.96", "network_id": "srv"})
+        self.assertEqual(body, {"use_fixedip": True, "fixed_ip": "192.168.6.96", "network_id": "srv", "name": "wx-page"})
 
     def test_build_reservation_missing(self):
         with self.assertRaises(KeyError):
-            build_reservation([], "no:such:mac", "192.168.6.96", "srv")
+            build_reservation([], "no:such:mac", "192.168.6.96", "srv", "wx-page")
 
 if __name__ == "__main__":
     unittest.main()
