@@ -21,3 +21,15 @@ def test_state_store_ages_and_staleness():
     assert snap["temperature_f"]["v"] is None            # stale -> None, age kept
     assert snap["temperature_f"]["age"] == wx.STALE_S + 1
     assert s.snapshot(now=1.0)["humidity"] == {"v": None, "age": None}
+
+
+def test_map_ha_states():
+    states = [
+        {"entity_id": "sensor.davis_dewpoint", "state": "67.9"},
+        {"entity_id": "sensor.davis_pressure_trend", "state": "steady"},
+        {"entity_id": "binary_sensor.davis_battery", "state": "off"},
+        {"entity_id": "sensor.davis_rain_today", "state": "unknown"},
+        {"entity_id": "sensor.other", "state": "1"},
+    ]
+    m = wx.map_ha_states(states)
+    assert m == {"dewpoint": 67.9, "pressure_trend": "steady", "battery_low": False}

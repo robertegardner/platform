@@ -5,26 +5,41 @@ NWS alerts, and GOES/radar metadata into one live weather page for wx.rg2.io.
 Design: docs/superpowers/specs/2026-07-13-wx-page-design.md
 
 This module is being built incrementally (see that spec's task plan). This
-revision provides only the state cache and the MQTT `sdr/davis/#` field
-mapping: a thread-safe `StateStore` that timestamps every field on update and
-reports `{"v": ..., "age": ...}` per field on snapshot (values older than
-`STALE_S` read back as `None` with the age preserved), and `map_mqtt`, which
-turns one MQTT (topic, payload) pair into a `{field: value}` dict, dropping
-anything unknown or malformed. HA polling, forecasts, alerts, GOES/radar
-relaying, the HTTP API/SSE server, and the e-ink renderer arrive in later
-tasks — this file has no network code yet.
+revision provides the state cache, the MQTT `sdr/davis/#` field mapping, and
+the first HA REST poller: a thread-safe `StateStore` that timestamps every
+field on update and reports `{"v": ..., "age": ...}` per field on snapshot
+(values older than `STALE_S` read back as `None` with the age preserved);
+`map_mqtt`, which turns one MQTT (topic, payload) pair into a `{field: value}`
+dict, dropping anything unknown or malformed; and `map_ha_states`, which does
+the same for a `/api/states` response against the `HA_ENTITIES` table.
+`poll_ha_states` + the generic `loop(name, interval, fn)` runner (log +
+sleep + continue, never die — the comics.py scraper_loop pattern) are the
+poller scaffolding later tasks' pollers (forecast, alerts, GOES) reuse; none
+of it is unit-tested, only the pure mapping functions are. Forecasts, alerts,
+GOES/radar relaying, the HTTP API/SSE server, and the e-ink renderer arrive in
+later tasks.
 
-Env (used by later tasks, listed here for the full picture): WX_PORT (8096),
-MQTT_HOST/MQTT_PORT/MQTT_USER/MQTT_PASSWORD (sdr/davis/# publisher, 192.168.6.39),
-HA_URL/HA_TOKEN (helpers + forecasts), WX_ALERT_URL (192.168.6.84:8090),
-WX_GOES_URL (192.168.6.85:8095).
+Env: WX_PORT (8096), MQTT_HOST/MQTT_PORT/MQTT_USER/MQTT_PASSWORD (sdr/davis/#
+publisher, 192.168.6.39), HA_URL/HA_TOKEN (helpers + forecasts, polled every
+15 s), WX_ALERT_URL (192.168.6.84:8090), WX_GOES_URL (192.168.6.85:8095).
 """
 import json
+import logging
+import os
 import threading
+import time
+import urllib.request
+
+log = logging.getLogger("wx")
 
 # Staleness threshold (seconds) for live MQTT fields, mirroring the HA
 # discovery `expire_after` convention used elsewhere in this stack.
 STALE_S = 300
+
+# HA REST endpoint + long-lived token (see module docstring). Poller-only —
+# map_ha_states itself takes no network dependency, so it stays unit-testable.
+HA_URL = os.environ.get("HA_URL", "http://homeassistant.iot:8123")
+HA_TOKEN = os.environ.get("HA_TOKEN", "")
 
 def _int(payload):
     """int() by way of float(): rtl_433/MQTT bridges often send whole
@@ -51,10 +66,32 @@ _MQTT_FIELDS = {
 # sdr/davis/health payload is a JSON object; only these keys are pulled out.
 _HEALTH_FIELDS = ("packets_per_min", "missed_ratio", "fhss_locked")
 
+# HA REST entity_id -> the field name it maps to in state. Polled from
+# /api/states every 15 s by poll_ha_states (Step 5 below); map_ha_states does
+# the pure entity -> field translation and stays fully unit-testable.
+HA_ENTITIES = {
+    "sensor.davis_dewpoint": "dewpoint",
+    "sensor.davis_feels_like": "feels_like",
+    "sensor.davis_wind_cardinal": "wind_cardinal",
+    "sensor.davis_rain_today": "rain_today",
+    "sensor.davis_rain_total": "rain_total",
+    "sensor.weewx_barometric_pressure": "pressure",
+    "sensor.davis_pressure_derivative": "pressure_deriv",
+    "sensor.davis_pressure_trend": "pressure_trend",
+    "binary_sensor.davis_battery": "battery_low",
+}
+
+# Fields whose HA state string is kept verbatim rather than cast to float.
+_HA_STRING_FIELDS = {"wind_cardinal", "pressure_trend"}
+
+# States HA reports for an entity with no current value — never a real
+# reading, so map_ha_states drops the field rather than caching junk.
+_HA_UNAVAILABLE_STATES = {"unknown", "unavailable"}
+
 # Every field StateStore.snapshot() reports, regardless of whether it has
-# been updated yet. Flat tuple so later tasks (HA helpers, forecast, alert,
-# goes) can extend it in place.
-KNOWN_FIELDS = tuple(_MQTT_FIELDS) + _HEALTH_FIELDS
+# been updated yet. Flat tuple so later tasks (forecast, alert, goes) can
+# extend it in place.
+KNOWN_FIELDS = tuple(_MQTT_FIELDS) + _HEALTH_FIELDS + tuple(HA_ENTITIES.values())
 
 _TOPIC_PREFIX = "sdr/davis/"
 
@@ -87,6 +124,36 @@ def map_mqtt(topic, payload):
         return {}
 
 
+def map_ha_states(states):
+    """Map a list of HA `/api/states` entries to a {field: value} dict.
+
+    Only entities listed in HA_ENTITIES are considered; everything else is
+    ignored. "unknown"/"unavailable" states drop the field rather than
+    caching a placeholder. Numeric fields cast to float; wind_cardinal and
+    pressure_trend are kept as-is (strings); battery_low becomes a bool
+    (state == "on"). A single bad/uncastable reading drops just that field,
+    never the whole batch.
+    """
+    out = {}
+    for entry in states:
+        field = HA_ENTITIES.get(entry.get("entity_id"))
+        if field is None:
+            continue
+        state = entry.get("state")
+        if state in _HA_UNAVAILABLE_STATES:
+            continue
+        if field == "battery_low":
+            out[field] = state == "on"
+        elif field in _HA_STRING_FIELDS:
+            out[field] = state
+        else:
+            try:
+                out[field] = float(state)
+            except (ValueError, TypeError):
+                continue
+    return out
+
+
 class StateStore:
     """Thread-safe last-value cache: field -> (value, received_at_epoch)."""
 
@@ -116,3 +183,39 @@ class StateStore:
             age = int(now - ts)
             out[field] = {"v": value if age <= STALE_S else None, "age": age}
         return out
+
+
+# ---- Pollers ----------------------------------------------------------------
+# Not unit-tested (network I/O) — only the pure mapping functions above are.
+# Every poller follows the comics.py scraper_loop pattern: an exception logs
+# and the loop keeps going, it never takes the process down with it.
+def _ha_get(path):
+    """GET {HA_URL}{path} with the long-lived token. Returns parsed JSON."""
+    req = urllib.request.Request(
+        HA_URL + path,
+        headers={"Authorization": "Bearer %s" % HA_TOKEN},
+    )
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def poll_ha_states(store):
+    """One /api/states poll: fetch, map, and push every field into store."""
+    now = time.time()
+    states = _ha_get("/api/states")
+    mapped = map_ha_states(states)
+    for field, value in mapped.items():
+        store.update(field, value, now)
+
+
+def loop(name, interval, fn):
+    """Run fn() every interval seconds, forever. Logs and continues on any
+    exception — a poller that starts failing (HA down, network blip, bad
+    response shape) degrades to stale data, it never kills the process.
+    """
+    while True:
+        try:
+            fn()
+        except Exception:  # noqa: BLE001 — never let a poller die
+            log.exception("%s poll failed", name)
+        time.sleep(interval)
