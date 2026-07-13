@@ -366,14 +366,15 @@ async function main() {
   assert(areaD.includes(" 36.00 ") || areaD.trim().endsWith("36.00 Z"), `area path closes at the baseline y=36, got "${areaD}"`);
 
   // 9d. an all-null series (and, with an overlay, both series null) renders
-  // an empty frame with a "no data yet" note instead of a chart with no line.
+  // an EMPTY svg — zero children, no in-SVG note. The "no data yet" note is
+  // now an HTML sibling buildChartCard() supplies (see section 12 below),
+  // not an SVG <text> — svgLine() itself only ever draws paths.
   const emptyChart = fcApp.svgLine([[0, null], [1, null]], {});
-  assert(emptyChart.children.length === 1, "an all-null series renders exactly one child: the note");
-  assert(emptyChart.children[0].textContent === "no data yet", 'an all-null series renders a "no data yet" note');
+  assert(emptyChart.children.length === 0, "an all-null series renders an empty svg (no in-SVG note)");
   const emptyOverlayChart = fcApp.svgLine([[0, null]], { overlay: { series: [[0, null]] } });
   assert(
-    emptyOverlayChart.children[0].textContent === "no data yet",
-    "an all-null primary+overlay pair still renders the no-data note, not an empty overlay-only chart"
+    emptyOverlayChart.children.length === 0,
+    "an all-null primary+overlay pair still renders an empty svg, not an overlay-only chart"
   );
   const overlayHasData = fcApp.svgLine([[0, null]], { overlay: { series: [[0, 7]] } });
   assert(
@@ -430,46 +431,96 @@ async function main() {
   );
 
   // A history payload missing every series entirely still renders 4 cards
-  // (each its own "no data yet" frame), never throws.
+  // (each its own "no data yet" frame), never throws. Each card's plot
+  // wrapper carries the HTML note (not an SVG <text>) and its x-label strip
+  // is empty (nothing to position labels against).
   fcApp.renderCharts({ span: "24h", series: {} });
-  assert(
-    elements.get("charts-grid").children.length === 4,
-    "renderCharts on an empty series map still renders 4 empty-frame cards"
-  );
+  const emptyGrid = elements.get("charts-grid");
+  assert(emptyGrid.children.length === 4, "renderCharts on an empty series map still renders 4 empty-frame cards");
+  emptyGrid.children.forEach((card, i) => {
+    const plot = card.children[1];
+    assert(plot.className === "chart-plot", `empty card ${i}'s second child is the chart-plot wrapper`);
+    const note = plot.children.find((c) => c.className === "chart-note");
+    assert(note && note.textContent === "no data yet", `empty card ${i} shows the HTML "no data yet" note`);
+    const xStrip = card.children[2];
+    assert(xStrip.className === "chart-x" && xStrip.children.length === 0, `empty card ${i}'s x-label strip is empty`);
+  });
   fcApp.renderCharts(null);
   assert(
     elements.get("charts-grid").children.length === 4,
     "renderCharts(null) still renders 4 empty-frame cards, no throw"
   );
 
-  // ---- 12. Review fixes: label gutter + time-domain x positioning (T13) --
+  // ---- 12. Review fixes: HTML axis labels (feedback R2) -------------------
+  //
+  // svgLine() must never emit an SVG <text>: nested SVGs stretch <text>
+  // non-uniformly under preserveAspectRatio="none" (the box is wide and
+  // short), which read to the operator as huge, overlapping axis text — a
+  // rendering-geometry bug this DOM shim can't see (it doesn't model SVG
+  // scaling), hence pinning the *absence* of SVG text and the *presence* of
+  // the HTML replacement labels here instead.
 
-  // 12a. Every text element sits inside the viewBox: nested SVGs default to
-  // overflow:hidden, so a label placed below the viewBox height renders
-  // clipped in a real browser (invisible to this shim — hence pinned here).
-  const labeledChart = fcApp.svgLine(
-    [[0, 10], [3600, 12], [7200, 11]],
-    { xLabels: [{ x: 0, text: "00:00" }, { x: 50, text: "01:00" }, { x: 100, text: "02:00" }] }
-  );
-  const vb = labeledChart.getAttribute("viewBox").split(" ").map(Number);
-  const vbH = vb[3];
-  const textEls = labeledChart.children.filter((c) => c.tagName === "text");
-  assert(textEls.length === 5, `labeled chart has 3 x labels + y min/max texts, got ${textEls.length}`);
-  const clipped = textEls.filter((t) => Number(t.getAttribute("y")) > vbH);
+  // 12a. svgLine() emits paths only — zero <text> elements — and its
+  // viewBox is the plot-only "0 0 100 36" (no label gutter).
+  const plainChart = fcApp.svgLine([[0, 10], [3600, 12], [7200, 11]], {});
   assert(
-    clipped.length === 0,
-    `every text element's y is inside the viewBox (<= ${vbH}), ${clipped.length} would be clipped`
+    plainChart.children.every((c) => c.tagName !== "text"),
+    "svgLine() with data emits zero SVG <text> elements"
   );
-  assert(vbH > 36, `viewBox reserves a label gutter below the 36-unit plot area, got height ${vbH}`);
-  // Plotted paths still map into the 36-unit plot area, never the gutter.
-  const gutterLine = labeledChart.children.find((c) => c.getAttribute("class") === "chart-line__stroke");
-  const pathYs = [...gutterLine.getAttribute("d").matchAll(/[ML][\d.]+ ([\d.]+)/g)].map((m) => Number(m[1]));
+  const vb = plainChart.getAttribute("viewBox").split(" ").map(Number);
   assert(
-    pathYs.length > 0 && pathYs.every((y) => y <= 36),
-    `plotted path stays inside the 0..36 plot area, got max y ${Math.max(...pathYs)}`
+    vb[0] === 0 && vb[1] === 0 && vb[2] === 100 && vb[3] === 36,
+    `svgLine's viewBox is the plot-only "0 0 100 36" (no gutter), got "${plainChart.getAttribute("viewBox")}"`
+  );
+  // Plotted paths still map into the full 0..36 plot area.
+  const plainLine = plainChart.children.find((c) => c.getAttribute("class") === "chart-line__stroke");
+  const plainYs = [...plainLine.getAttribute("d").matchAll(/[ML][\d.]+ ([\d.]+)/g)].map((m) => Number(m[1]));
+  assert(
+    plainYs.length > 0 && plainYs.every((y) => y <= 36),
+    `plotted path stays inside the 0..36 plot area, got max y ${Math.max(...plainYs)}`
   );
 
-  // 12b. Overlay x positions come from timestamps against the shared time
+  // 12b'. buildChartCard() (via renderCharts()) supplies the HTML labels
+  // svgLine() no longer draws: a y max/min pair in the plot wrapper, and a
+  // sparse x-label strip below it with each label positioned by
+  // style="left: N%" — N straight from the same timeDomain/xFor math the
+  // plotted path uses, not an even flex spacing (which would misalign a
+  // label whenever the domain isn't uniform).
+  fcApp.renderCharts({
+    span: "24h",
+    series: {
+      temp: [[0, 60], [3600, 62], [7200, 64], [10800, 61], [14400, 70]], // 5 pts -> 4 sparse labels
+    },
+  });
+  const tempCard = elements.get("charts-grid").children[0];
+  const tempPlot = tempCard.children[1];
+  assert(tempPlot.className === "chart-plot", "temp card's second child is the chart-plot wrapper");
+  const yMax = tempPlot.children.find((c) => c.className === "chart-y chart-y--max");
+  const yMin = tempPlot.children.find((c) => c.className === "chart-y chart-y--min");
+  assert(yMax && yMax.textContent === "70", `chart-y--max reads the raw (unpadded) data max, got "${yMax && yMax.textContent}"`);
+  assert(yMin && yMin.textContent === "60", `chart-y--min reads the raw (unpadded) data min, got "${yMin && yMin.textContent}"`);
+  assert(
+    !tempPlot.children.some((c) => c.className === "chart-note"),
+    "a card with data does not also render the no-data note"
+  );
+
+  const tempXStrip = tempCard.children[2];
+  assert(tempXStrip.className === "chart-x", "temp card's third child is the chart-x label strip");
+  assert(tempXStrip.children.length === 4, `a 5-point series gets 4 sparse x labels, got ${tempXStrip.children.length}`);
+  const lefts = tempXStrip.children.map((el) => {
+    assert(el.className === "chart-x__label", "each x label span carries the chart-x__label class");
+    const m = /^([\d.]+)%$/.exec(el.style.left);
+    assert(m !== null, `each x label is positioned with style="left: N%", got "${el.style.left}"`);
+    return Number(m[1]);
+  });
+  assert(
+    lefts.every((l) => l >= 0 && l <= 100),
+    `every x label's left% is within 0-100, got ${lefts.join(",")}`
+  );
+  assert(lefts[0] === 0, `the first x label sits at the start of the domain (left 0%), got ${lefts[0]}`);
+  assert(Math.abs(lefts[lefts.length - 1] - 100) < 0.5, `the last x label sits at the end of the domain (left ~100%), got ${lefts[lefts.length - 1]}`);
+
+  // 12c. Overlay x positions come from timestamps against the shared time
   // domain, not array index: a 3-point overlay covering only the last half
   // of a 5-point hourly primary must start at x~50, not stretch from 0.
   const primary5 = [[0, 10], [3600, 11], [7200, 12], [10800, 13], [14400, 14]];

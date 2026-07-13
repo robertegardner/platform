@@ -863,9 +863,10 @@ body {
 }
 
 .chart-line {
-  /* viewBox is 100x42: a 36-unit plot area + 6-unit x-label gutter. 80px
-   * tall keeps the plot itself at roughly the same visual height as a
-   * gutterless 68px box (68 * 42/36 ≈ 79). */
+  /* viewBox is a plot-only 100x36 now — no label gutter, labels are HTML
+   * siblings (.chart-plot's y spans, .chart-x's x strip) rather than SVG
+   * <text>, which used to stretch non-uniformly under
+   * preserveAspectRatio="none" and read as huge, overlapping axis text. */
   display: block;
   width: 100%;
   height: 80px;
@@ -889,21 +890,59 @@ body {
   fill-opacity: 0.25;
 }
 
-.chart-axis {
-  font-size: 11px;
-  fill: var(--text-faint);
-  font-variant-numeric: tabular-nums;
+/* The svg's positioning context for the y max/min labels (or the "no data
+ * yet" note) below — real HTML text, sized in actual pixels, never
+ * stretched by the svg's non-uniform scaling. */
+.chart-plot {
+  position: relative;
 }
 
-.chart-axis--x {
-  text-anchor: middle;
+.chart-y {
+  position: absolute;
+  left: 0.2rem;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.chart-y--max {
+  top: 0.1rem;
+}
+
+.chart-y--min {
+  bottom: 0.1rem;
 }
 
 .chart-note {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
   font-size: 11px;
-  fill: var(--text-faint);
-  text-anchor: middle;
-  dominant-baseline: middle;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+/* The x-axis label strip: a relatively-positioned row under the plot: each
+ * sparse tick label is an absolutely-positioned span at `left: N%` — the
+ * same timeDomain/xFor math the plotted paths use — since the domain isn't
+ * always uniform, an even flex spacing (space-between) would misalign a
+ * label against the sample it names. */
+.chart-x {
+  position: relative;
+  height: 14px;
+  margin-top: 0.15rem;
+}
+
+.chart-x__label {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---- Map panel: radar animation + GOES underlay --------------------------- */

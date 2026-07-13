@@ -134,7 +134,10 @@ def test_map_statistics():
             {"start": 1760000300000, "mean": None, "max": None, "min": None},  # gap: no reading
         ],
         "sensor.davis_rain_total": [
-            {"start": 1760000000000, "mean": 0.2, "max": 0.5, "min": 0.0},
+            # total_increasing: LTS rows carry mean/max None, only sum + state.
+            {"start": 1760000000000, "mean": None, "max": None, "sum": None},  # gap before first reading
+            {"start": 1760000300000, "mean": None, "max": None, "sum": 12.5},  # first non-null sum -> baseline
+            {"start": 1760000600000, "mean": None, "max": None, "sum": 13.0},
         ],
         # sensor.davis_dewpoint, wind, gust, pressure, solar, uv all absent
         # entirely -> empty series, no KeyError.
@@ -145,9 +148,90 @@ def test_map_statistics():
     assert out["span"] == "24h"
     series = out["series"]
     assert series["temp"] == [[1760000000, 78.1], [1760000300, None]]
-    assert series["rain"] == [[1760000000, 0.5]]  # rain uses "max", not "mean"
+    # rain uses "sum" (not "mean"/"max"), rebased so the first non-null point
+    # reads 0 and later points are in-window accumulation; the leading null
+    # stays null.
+    assert series["rain"] == [
+        [1760000000, None],
+        [1760000300, 0.0],
+        [1760000600, 0.5],
+    ]
     assert series["dew"] == []
     assert set(series.keys()) == set(wx.HISTORY_STATS.keys())
+
+
+def test_map_statistics_rain_all_null_sum_stays_all_null():
+    # No non-null sum anywhere in the window (no data yet) -> nothing to
+    # rebase against; the series stays a run of nulls, no crash.
+    result = {
+        "sensor.davis_rain_total": [
+            {"start": 1760000000000, "mean": None, "max": None, "sum": None},
+            {"start": 1760000300000, "mean": None, "max": None, "sum": None},
+        ],
+    }
+    out = wx.map_statistics(result, "24h")
+    assert out["series"]["rain"] == [[1760000000, None], [1760000300, None]]
+
+
+def test_map_statistics_rain_missing_sum_key_is_a_gap():
+    result = {
+        "sensor.davis_rain_total": [
+            {"start": 1760000000000, "mean": None, "max": None, "sum": 5.0},
+            {"start": 1760000300000, "mean": None, "max": None},  # no "sum" key at all
+        ],
+    }
+    out = wx.map_statistics(result, "24h")
+    assert out["series"]["rain"] == [[1760000000, 0.0], [1760000300, None]]
+
+
+def test_downsample_states_means_per_bucket():
+    start = 1760011200  # 2025-10-09T12:00:00+00:00
+    states = [
+        {"state": "29.90", "last_changed": "2025-10-09T12:00:00+00:00"},
+        {"state": "29.92", "last_changed": "2025-10-09T12:01:00+00:00"},  # same 300s bucket as above
+        {"state": "29.80", "last_changed": "2025-10-09T12:05:30+00:00"},  # next bucket
+    ]
+    out = wx.downsample_states(states, start, start + 600, 300)
+    assert out[0][0] == start
+    assert abs(out[0][1] - 29.91) < 1e-9
+    assert out[1][0] == start + 300
+    assert out[1][1] == 29.80
+
+
+def test_downsample_states_skips_non_numeric_and_out_of_range():
+    start = 1760011200  # 2025-10-09T12:00:00+00:00
+    states = [
+        {"state": "unknown", "last_changed": "2025-10-09T12:00:00+00:00"},
+        {"state": "unavailable", "last_changed": "2025-10-09T12:00:10+00:00"},
+        {"state": "not-a-number", "last_changed": "2025-10-09T12:00:20+00:00"},
+        {"state": "10.0", "last_changed": "2025-10-09T11:00:00+00:00"},  # before window
+        {"state": "20.0", "last_changed": "2025-10-09T13:00:00+00:00"},  # after window
+        {"state": "30.0", "last_changed": "2025-10-09T12:00:30+00:00"},  # the only valid sample
+    ]
+    out = wx.downsample_states(states, start, start + 300, 300)
+    assert out == [[start, 30.0]]
+
+
+def test_downsample_states_accepts_last_updated_key():
+    start = 1760011200  # 2025-10-09T12:00:00+00:00
+    states = [{"state": "5.0", "last_updated": "2025-10-09T12:00:00+00:00"}]
+    out = wx.downsample_states(states, start, start + 300, 300)
+    assert out == [[start, 5.0]]
+
+
+def test_downsample_states_empty_buckets_are_omitted_not_null():
+    start = 1760011200  # 2025-10-09T12:00:00+00:00
+    states = [
+        {"state": "1.0", "last_changed": "2025-10-09T12:00:00+00:00"},
+        {"state": "2.0", "last_changed": "2025-10-09T12:10:00+00:00"},  # skips the middle bucket
+    ]
+    out = wx.downsample_states(states, start, start + 900, 300)
+    assert out == [[start, 1.0], [start + 600, 2.0]]  # no [start+300, None] row
+
+
+def test_downsample_states_no_samples_returns_empty_list():
+    assert wx.downsample_states([], 1760000000, 1760000300, 300) == []
+    assert wx.downsample_states(None, 1760000000, 1760000300, 300) == []
 
 
 def test_map_alert_active_passthrough():

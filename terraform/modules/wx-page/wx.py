@@ -19,8 +19,12 @@ the `HA_ENTITIES` table; `map_forecasts`, which turns the pair of
 `{"hourly": [...12], "daily": [...7]}`; `map_statistics`, which turns one
 `recorder/statistics_during_period` websocket response into `{"span": ...,
 "series": {metric: [[unix_s, value|None], ...]}}` per `HISTORY_STATS`,
-converting HA's millisecond `start` to unix seconds and reading `max` (not
-`mean`) for the cumulative `rain` metric; `map_alert`, which reduces one
+converting HA's millisecond `start` to unix seconds and reading `sum` (not
+`mean`), rebased to start the window at 0, for the `total_increasing` `rain`
+metric; `downsample_states`, the pure per-bucket-mean fallback for a metric
+with no long-term statistics at all (bucketing raw `/api/history/period`
+states — currently just `sensor.weewx_barometric_pressure`, which has no
+`state_class`); `map_alert`, which reduces one
 `/api/alert` body to the active alert's `event`/`expires`/`text` (missing
 keys -> None) or None when there is no active alert or it has already
 expired against an injectable `now`; and `map_goes_meta`, which reduces one
@@ -74,7 +78,7 @@ import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 log = logging.getLogger("wx")
 
@@ -325,22 +329,78 @@ def map_forecasts(hourly_resp, daily_resp):
 
 def map_statistics(result, span):
     """Map one `recorder/statistics_during_period` response (`result`: HA
-    statistic_id -> list of {"start": ms, "mean": .., "max": .., "min": ..}
-    rows) to `{"span": span, "series": {metric: [[unix_s, value|None], ...]}}`
-    for every metric in HISTORY_STATS. `start` arrives in milliseconds; the
-    series reports unix seconds. Every metric but "rain" reads each row's
-    "mean"; "rain" reads "max" instead (a cumulative-total sensor's max in
-    the bucket is its end-of-bucket reading). A statistic_id missing from
-    `result` entirely maps to an empty series rather than raising; a row
-    present but missing its value key maps to None (a gap), never
+    statistic_id -> list of {"start": ms, "mean": .., "max": .., "min": ..,
+    "sum": ..} rows) to `{"span": span, "series": {metric: [[unix_s,
+    value|None], ...]}}` for every metric in HISTORY_STATS. `start` arrives
+    in milliseconds; the series reports unix seconds. Every metric but
+    "rain" reads each row's "mean". `sensor.davis_rain_total` is
+    `total_increasing`: its LTS rows carry `mean: None, max: None` — only
+    `sum` (the wrap-aware accumulation since the LTS epoch) and `state` are
+    populated — so "rain" reads "sum" instead, then `_normalize_rain_sum`
+    rebases it to the window (chart starts at 0). A statistic_id missing
+    from `result` entirely maps to an empty series rather than raising; a
+    row present but missing its value key maps to None (a gap), never
     interpolated.
     """
     series = {}
     for metric, statistic_id in HISTORY_STATS.items():
-        value_key = "max" if metric == "rain" else "mean"
         rows = result.get(statistic_id, [])
-        series[metric] = [[row["start"] // 1000, row.get(value_key)] for row in rows]
+        if metric == "rain":
+            raw = [[row["start"] // 1000, row.get("sum")] for row in rows]
+            series[metric] = _normalize_rain_sum(raw)
+        else:
+            series[metric] = [[row["start"] // 1000, row.get("mean")] for row in rows]
     return {"span": span, "series": series}
+
+
+def _normalize_rain_sum(raw):
+    """Rebase a rain `sum` series to the window: subtract the first non-null
+    sum from every non-null point so the chart shows in-window accumulation
+    starting at 0, rather than the raw (and much larger) accumulation since
+    the LTS epoch. Null sums stay null (a gap, never treated as 0/interpo-
+    lated). A series with no non-null sum at all (no data yet) is returned
+    unchanged — nothing to rebase against.
+    """
+    baseline = next((v for _, v in raw if v is not None), None)
+    if baseline is None:
+        return raw
+    return [[t, None if v is None else v - baseline] for t, v in raw]
+
+
+def downsample_states(states, start_epoch, end_epoch, bucket_s):
+    """Downsample a `/api/history/period` state list to per-bucket means:
+    `[[bucket_start_unix, mean], ...]`, sorted by bucket. Used as the
+    recorder-history fallback for a metric whose long-term-statistics series
+    came back empty (an entity with no `state_class`, e.g.
+    `sensor.weewx_barometric_pressure`, has no LTS at all).
+
+    `states`: `[{"state": "...", "last_changed"|"last_updated": iso}, ...]`
+    — HA's `minimal_response` history omits `entity_id`/`attributes` on all
+    but the first entry and stamps the timestamp under whichever of
+    `last_changed`/`last_updated` last changed, so both keys are checked.
+    A non-numeric state (`unknown`, `unavailable`, free text) is skipped,
+    as is any entry with no parseable timestamp or one outside
+    `[start_epoch, end_epoch)`. Buckets are `bucket_s`-wide starting at
+    `start_epoch`; a bucket with no samples is omitted entirely — never a
+    None placeholder row — mirroring how a metric with no LTS rows at all
+    maps to an empty series rather than a run of nulls.
+    """
+    buckets = {}
+    for entry in states or []:
+        try:
+            value = float(entry.get("state"))
+        except (TypeError, ValueError):
+            continue
+        ts = _iso_to_unix(entry.get("last_changed") or entry.get("last_updated"))
+        if ts is None or ts < start_epoch or ts >= end_epoch:
+            continue
+        idx = int((ts - start_epoch) // bucket_s)
+        buckets.setdefault(idx, []).append(value)
+
+    return [
+        [start_epoch + idx * bucket_s, sum(buckets[idx]) / len(buckets[idx])]
+        for idx in sorted(buckets)
+    ]
 
 
 def map_alert(body, now):
@@ -659,23 +719,74 @@ def fetch_statistics(period, start_time, statistic_ids):
     return asyncio.run(_fetch())
 
 
+#  span -> downsample_states() bucket width: 300s matches the "5minute" LTS
+# resolution used for "24h", 3600s matches the "hour" resolution used for
+# "7d" — the fallback series lines up with the LTS-backed series it sits
+# alongside on the same chart.
+_HISTORY_FALLBACK_BUCKET_S = {"24h": 300, "7d": 3600}
+
+
+def _history_fallback_path(entity_id, start_iso, end_iso):
+    """Path (+query) for one entity's `/api/history/period` fallback fetch.
+    The timestamp path segment is percent-quoted — an unquoted `+` (as in a
+    `+00:00` UTC offset) is read back as a literal space by some servers."""
+    return (
+        "/api/history/period/%s?end_time=%s&filter_entity_id=%s"
+        "&minimal_response&no_attributes"
+        % (quote(start_iso, safe=""), quote(end_iso, safe=""), entity_id)
+    )
+
+
+def _fill_empty_series_from_history(mapped, span, start_dt, end_dt):
+    """Any metric whose LTS series came back empty (an entity with no
+    long-term statistics at all — no `state_class` — never appears in a
+    `recorder/statistics_during_period` result) falls back to raw recorder
+    history via `/api/history/period`, downsampled to the span's bucket.
+    Mutates `mapped["series"]` in place. Best-effort per metric: a fallback
+    failure (network, bad response shape) is logged and leaves that metric's
+    series empty rather than raising out of poll_history — the LTS-backed
+    metrics already mapped must not be lost because one fallback failed.
+    """
+    bucket_s = _HISTORY_FALLBACK_BUCKET_S[span]
+    start_epoch = int(start_dt.timestamp())
+    end_epoch = int(end_dt.timestamp())
+    for metric, entity_id in HISTORY_STATS.items():
+        if mapped["series"].get(metric):
+            continue
+        try:
+            path = _history_fallback_path(entity_id, start_dt.isoformat(), end_dt.isoformat())
+            body = _ha_get(path)
+            states = body[0] if body else []
+            mapped["series"][metric] = downsample_states(states, start_epoch, end_epoch, bucket_s)
+        except Exception:  # noqa: BLE001 — a fallback failure leaves the empty series, never raises out
+            log.exception("wx: history fallback failed for %s (%s span)", entity_id, span)
+
+
 def poll_history():
     """One refresh of both HISTORY cache entries: "24h" over the last 24
     hours at "5minute" resolution, "7d" over the last 7 days at "hour"
     resolution. Takes no arguments — unlike poll_ha_states/poll_forecasts,
     history isn't a StateStore field, it lives in the module-level HISTORY
     cache, so there's no store to thread through.
+
+    After the LTS fetch, any metric whose series is empty gets a recorder-
+    history fallback (see `_fill_empty_series_from_history`) — currently
+    only `sensor.weewx_barometric_pressure`, which has no LTS at all.
     """
     statistic_ids = list(HISTORY_STATS.values())
     now = datetime.now(timezone.utc)
 
-    start_24h = (now - timedelta(hours=24)).isoformat()
-    result_24h = fetch_statistics("5minute", start_24h, statistic_ids)
-    HISTORY["24h"] = map_statistics(result_24h, "24h")
+    start_24h = now - timedelta(hours=24)
+    result_24h = fetch_statistics("5minute", start_24h.isoformat(), statistic_ids)
+    mapped_24h = map_statistics(result_24h, "24h")
+    _fill_empty_series_from_history(mapped_24h, "24h", start_24h, now)
+    HISTORY["24h"] = mapped_24h
 
-    start_7d = (now - timedelta(days=7)).isoformat()
-    result_7d = fetch_statistics("hour", start_7d, statistic_ids)
-    HISTORY["7d"] = map_statistics(result_7d, "7d")
+    start_7d = now - timedelta(days=7)
+    result_7d = fetch_statistics("hour", start_7d.isoformat(), statistic_ids)
+    mapped_7d = map_statistics(result_7d, "7d")
+    _fill_empty_series_from_history(mapped_7d, "7d", start_7d, now)
+    HISTORY["7d"] = mapped_7d
 
 
 def _get_json(url):

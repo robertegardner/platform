@@ -808,18 +808,23 @@ function chip(label, value, isAlert, entry, hideLabel = false) {
 
 // ---- history charts -----------------------------------------------------
 //
-// svgLine() hand-rolls a small multiples chart: viewBox 100x42 — a 100x36
-// plot area plus a 6-unit label gutter below it (nested SVGs default to
-// overflow:hidden, so x-axis labels must live INSIDE the viewBox or a real
-// browser clips them) — so CSS (not JS) sizes the rendered box,
-// preserveAspectRatio="none" so that box can be any aspect ratio without
-// letterboxing, and every coordinate computed straight from the data — no
-// charting library.
+// svgLine() hand-rolls a small multiples chart's *plot only*: viewBox
+// 0 0 100 36, preserveAspectRatio="none" so CSS can size the rendered box to
+// any aspect ratio, every coordinate computed straight from the data — no
+// charting library. It draws paths ONLY, never <text>: a nested SVG's
+// <text> stretches non-uniformly under preserveAspectRatio="none" (the box
+// is wide and short), which is what read to the operator as huge,
+// overlapping axis labels — a rendering-geometry bug the DOM shim can't
+// see, since it doesn't model SVG scaling at all. Axis labels are HTML
+// instead: buildChartCard() composes the bare svg with an absolutely-
+// positioned y max/min pair (in the plot's wrapper) and an HTML x-label
+// strip below it, both positioned from the same timeDomain/xFor math the
+// plotted paths use — real pixels, no scaling, so a label is exactly the
+// size CSS says it is.
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const CHART_VB_W = 100;
 const CHART_VB_H = 36; // plot-area height: paths/autorange map into y 0..36
-const CHART_GUTTER = 6; // x-axis label strip below the plot: y 36..42
 const CHART_PAD_FRAC = 0.08; // 8% headroom top/bottom so the line never hugs an edge
 
 // [min, max] over a series' non-null values, expanded by CHART_PAD_FRAC on
@@ -944,11 +949,21 @@ export function areaPathFor(series, range, domain, opts = {}) {
     .join(" ");
 }
 
-// Builds one complete mini chart: an optional area fill, the primary line,
+// True when there's at least one finite value across the primary + (if
+// present) overlay series — the shared "is there anything to plot at all"
+// check svgLine() and buildChartCard() must agree on, so the svg and its
+// HTML labels never disagree about whether a chart has data.
+function hasPlottableData(series, overlaySeries) {
+  const combined = (series || []).concat(overlaySeries || []);
+  return combined.some((p) => p && Number.isFinite(p[1]));
+}
+
+// Builds one chart's plot only: an optional area fill, the primary line, and
 // an optional faint overlay line sharing the primary's scale (temp+dew,
-// wind+gust), sparse x-axis tick labels, and y-axis min/max labels. An
-// all-null series (both the primary and, if present, the overlay) renders
-// an empty frame with a "no data yet" note instead of a chart with no line.
+// wind+gust). No text of any kind — see the section comment above. An
+// all-null series (both the primary and, if present, the overlay) returns
+// an empty <svg> (zero children); buildChartCard supplies the "no data yet"
+// HTML note in that case.
 export function svgLine(series, opts = {}) {
   const {
     width = CHART_VB_W,
@@ -956,40 +971,26 @@ export function svgLine(series, opts = {}) {
     color = "var(--accent)",
     overlay = null, // { series, color }
     area = false,
-    xLabels = [], // [{ x, text }]
     className = "chart-line",
   } = opts;
 
   const svg = document.createElementNS(SVG_NS, "svg");
-  // viewBox = plot area + label gutter; paths only ever map into 0..height,
-  // labels only ever sit in height..height+gutter. Nested SVG content
-  // outside the viewBox is clipped in real browsers, so nothing may be
-  // placed past height + CHART_GUTTER.
-  svg.setAttribute("viewBox", `0 0 ${width} ${height + CHART_GUTTER}`);
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
   svg.setAttribute("preserveAspectRatio", "none");
   svg.setAttribute("class", className);
 
-  const combined = (series || []).concat(overlay && overlay.series ? overlay.series : []);
-  const hasData = combined.some((p) => p && Number.isFinite(p[1]));
+  const overlaySeries = overlay && overlay.series ? overlay.series : null;
+  if (!hasPlottableData(series, overlaySeries)) return svg;
 
-  if (!hasData) {
-    const note = document.createElementNS(SVG_NS, "text");
-    note.setAttribute("x", String(width / 2));
-    note.setAttribute("y", String(height / 2));
-    note.setAttribute("class", "chart-note");
-    note.textContent = "no data yet";
-    svg.appendChild(note);
-    return svg;
-  }
-
+  const combined = (series || []).concat(overlaySeries || []);
   const range = autorange(combined);
   // One time domain across primary + overlay so both plot on the same time
   // axis regardless of series length. Fall back to an index-like synthetic
   // domain only if no point carries a timestamp at all.
-  const domain = timeDomain(series, overlay && overlay.series) || { min: 0, max: 1 };
+  const domain = timeDomain(series, overlaySeries) || { min: 0, max: 1 };
 
-  if (overlay && overlay.series) {
-    const overlayD = pathFor(overlay.series, range, domain, { width, height });
+  if (overlaySeries) {
+    const overlayD = pathFor(overlaySeries, range, domain, { width, height });
     if (overlayD) {
       const overlayPath = document.createElementNS(SVG_NS, "path");
       overlayPath.setAttribute("d", overlayD);
@@ -1019,44 +1020,16 @@ export function svgLine(series, opts = {}) {
     svg.appendChild(line);
   }
 
-  // x labels sit in the gutter (height..height+CHART_GUTTER), inside the
-  // viewBox — never below it, where a real browser would clip them.
-  xLabels.forEach(({ x, text }) => {
-    const t = document.createElementNS(SVG_NS, "text");
-    t.setAttribute("x", String(x));
-    t.setAttribute("y", String(height + CHART_GUTTER - 1.5));
-    t.setAttribute("class", "chart-axis chart-axis--x");
-    t.textContent = text;
-    svg.appendChild(t);
-  });
-
-  const labelRange = dataMinMax(combined);
-  if (labelRange) {
-    const yMax = document.createElementNS(SVG_NS, "text");
-    yMax.setAttribute("x", "1");
-    yMax.setAttribute("y", "4.5");
-    yMax.setAttribute("class", "chart-axis chart-axis--y");
-    yMax.textContent = fmt(labelRange.max, 0);
-    svg.appendChild(yMax);
-
-    const yMin = document.createElementNS(SVG_NS, "text");
-    yMin.setAttribute("x", "1");
-    yMin.setAttribute("y", String(height - 1.5));
-    yMin.setAttribute("class", "chart-axis chart-axis--y");
-    yMin.textContent = fmt(labelRange.min, 0);
-    svg.appendChild(yMin);
-  }
-
   return svg;
 }
 
 // 3-4 sparse tick labels (first, ~1/3, ~2/3, last), deduped by index for
-// short series. x positions come from each picked point's own timestamp
-// against the chart's shared time `domain` — the same mapping the plotted
-// paths use — so a label always sits under the sample it names. `span`
-// picks the label format: HH:MM for the 24h view, weekday abbreviation for
-// the 7d view.
-function sparseXLabels(series, width, span, domain) {
+// short series. `left` is a percentage (0-100) along the chart's shared time
+// `domain` — the plot's viewBox is exactly 100 units wide, so the same
+// xFor() math the plotted paths use doubles as the label's CSS left% with no
+// extra scaling. `span` picks the label format: HH:MM for the 24h view,
+// weekday abbreviation for the 7d view.
+function sparseXLabels(series, span, domain) {
   const pts = series || [];
   if (!pts.length || !domain) return [];
   const last = pts.length - 1;
@@ -1065,7 +1038,7 @@ function sparseXLabels(series, width, span, domain) {
     .map((i) => {
       const p = pts[i];
       if (!p || !Number.isFinite(p[0])) return null;
-      return { x: xFor(p[0], domain, width), text: fmtAxisTime(p[0], span) };
+      return { left: xFor(p[0], domain, CHART_VB_W), text: fmtAxisTime(p[0], span) };
     })
     .filter(Boolean);
 }
@@ -1088,6 +1061,12 @@ const CHART_SPECS = [
   { key: "pressure", overlayKey: null, title: "Pressure", color: "var(--accent)", area: false },
 ];
 
+// One chart card: title, a "plot" wrapper (the bare svg plus, HTML now, the
+// y max/min labels or the "no data yet" note), and an x-label strip below
+// it. The wrapper and strip are both position:relative in CSS; each label
+// is an absolutely-positioned span so it can sit at the exact time/left%
+// its data point owns, rather than an even flex spacing that would only
+// match a uniform time domain.
 function buildChartCard(spec, series, span) {
   const card = document.createElement("div");
   card.className = "chart-card";
@@ -1099,18 +1078,57 @@ function buildChartCard(spec, series, span) {
 
   const primary = series[spec.key] || [];
   const overlaySeries = spec.overlayKey ? series[spec.overlayKey] || [] : null;
+  const combined = primary.concat(overlaySeries || []);
+  const hasData = hasPlottableData(primary, overlaySeries);
   const forLabels = primary.length ? primary : overlaySeries || [];
-  // Same combined domain svgLine() derives internally, so label x positions
-  // and plotted-point x positions can never disagree.
+  // Same combined domain svgLine() derives internally, so label left%
+  // positions and plotted-point x positions can never disagree.
   const domain = timeDomain(primary, overlaySeries);
 
   const svg = svgLine(primary, {
     color: spec.color,
     overlay: overlaySeries && overlaySeries.length ? { series: overlaySeries, color: "var(--text-faint)" } : null,
     area: spec.area,
-    xLabels: sparseXLabels(forLabels, CHART_VB_W, span, domain),
   });
-  card.appendChild(svg);
+
+  const plot = document.createElement("div");
+  plot.className = "chart-plot";
+  plot.appendChild(svg);
+
+  if (hasData) {
+    const labelRange = dataMinMax(combined);
+    if (labelRange) {
+      const yMax = document.createElement("span");
+      yMax.className = "chart-y chart-y--max";
+      yMax.textContent = fmt(labelRange.max, 0);
+      plot.appendChild(yMax);
+
+      const yMin = document.createElement("span");
+      yMin.className = "chart-y chart-y--min";
+      yMin.textContent = fmt(labelRange.min, 0);
+      plot.appendChild(yMin);
+    }
+  } else {
+    const note = document.createElement("span");
+    note.className = "chart-note";
+    note.textContent = "no data yet";
+    plot.appendChild(note);
+  }
+  card.appendChild(plot);
+
+  const xStrip = document.createElement("div");
+  xStrip.className = "chart-x";
+  if (hasData) {
+    sparseXLabels(forLabels, span, domain).forEach(({ left, text }) => {
+      const label = document.createElement("span");
+      label.className = "chart-x__label";
+      label.style.left = `${left.toFixed(1)}%`;
+      label.textContent = text;
+      xStrip.appendChild(label);
+    });
+  }
+  card.appendChild(xStrip);
+
   return card;
 }
 
