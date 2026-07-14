@@ -12,12 +12,18 @@
 # after an attic hub reseat before it was fixed by hand. This watchdog automates
 # the documented recovery.
 #
-# Detection: a sustained storm of rtl_tcp connection errors in the ais.service
-# journal. This is unambiguous — a healthy-but-QUIET decoder (no vessels on the
-# water) logs nothing, so error lines only appear when the feed is actually
-# broken. Recovery: bounce the Pi source via a scoped forced-command SSH key,
-# then restart ais.service (AIS-catcher won't reconnect a bounced source on its
-# own). Idempotent, cooldown-guarded, self-limiting.
+# Detection, TWO stall shapes:
+#   1) Error storm: sustained rtl_tcp connection errors in the ais.service
+#      journal. Unambiguous — a healthy-but-QUIET decoder (no vessels on the
+#      water) logs nothing, so error lines only appear when the feed is broken.
+#   2) CPU spin (found 2026-07-12): a connection-reset storm during attic
+#      antenna work left AIS-catcher busy-spinning at ~99% CPU with zero
+#      decode and NO further journal errors — invisible to shape 1 (the
+#      watchdog checked twice during the spin and saw nothing). Healthy decode
+#      at 1536k is ~10% of a core, so sustained CPU far above that is a stall.
+# Recovery (both shapes): bounce the Pi source via a scoped forced-command SSH
+# key, then restart ais.service (AIS-catcher won't reconnect a bounced source
+# on its own). Idempotent, cooldown-guarded, self-limiting.
 set -uo pipefail
 
 ENVF=/etc/scanner-compute/ais.env
@@ -28,6 +34,8 @@ PI_HOST="${AIS_WATCH_PI_HOST:-radio.srvr}"
 WINDOW="${AIS_WATCH_WINDOW:-3 min ago}"   # journal lookback for the error count
 THRESH="${AIS_WATCH_THRESH:-4}"           # >= this many error lines = stalled
 COOLDOWN="${AIS_WATCH_COOLDOWN:-300}"     # seconds; don't re-act within this
+SPIN_PCT="${AIS_WATCH_SPIN_PCT:-60}"      # sustained %CPU >= this = spinning
+SPIN_SAMPLE="${AIS_WATCH_SPIN_SAMPLE:-6}" # seconds to sample CPU over
 NTFY_URL="${AIS_WATCH_NTFY_URL:-https://ntfy.bobgardner.org}"
 NTFY_TOPIC="${AIS_WATCH_NTFY_TOPIC:-}"    # empty = journal-only (no push)
 
@@ -47,10 +55,33 @@ if ! systemctl is-active --quiet ais.service; then
   exit 0
 fi
 
+reason=""
 errs="$( journalctl -u ais.service --since "$WINDOW" --no-pager 2>/dev/null \
          | grep -cE 'receive error|Reconnecting|RTLTCP .*timeout' || true )"
-if [ "${errs:-0}" -lt "$THRESH" ]; then
-  exit 0   # healthy or merely quiet — no sustained error storm
+if [ "${errs:-0}" -ge "$THRESH" ]; then
+  reason="error storm ($errs rtl_tcp errors since '$WINDOW')"
+fi
+
+# Shape 2: silent CPU spin. utime+stime from /proc aggregates all threads, so
+# a multi-threaded spin can exceed 100 — the threshold still catches it.
+if [ -z "$reason" ]; then
+  pid="$( pidof AIS-catcher 2>/dev/null | awk '{print $1}' )"
+  if [ -n "$pid" ]; then
+    hz="$( getconf CLK_TCK 2>/dev/null || echo 100 )"
+    t1="$( awk '{print $14+$15}' "/proc/$pid/stat" 2>/dev/null || true )"
+    sleep "$SPIN_SAMPLE"
+    t2="$( awk '{print $14+$15}' "/proc/$pid/stat" 2>/dev/null || true )"
+    if [ -n "$t1" ] && [ -n "$t2" ]; then   # same pid alive across the sample
+      pct=$(( (t2 - t1) * 100 / (hz * SPIN_SAMPLE) ))
+      if [ "$pct" -ge "$SPIN_PCT" ]; then
+        reason="cpu spin (${pct}% over ${SPIN_SAMPLE}s; healthy decode ~10%)"
+      fi
+    fi
+  fi
+fi
+
+if [ -z "$reason" ]; then
+  exit 0   # healthy or merely quiet
 fi
 
 # Cooldown: let a just-performed recovery settle (a fresh reconnect emits a small
@@ -59,13 +90,13 @@ now="$( date +%s )"
 if [ -f "$STAMP" ]; then
   last="$( cat "$STAMP" 2>/dev/null || echo 0 )"
   if [ $(( now - last )) -lt "$COOLDOWN" ]; then
-    log "stall signalled ($errs errs) but inside ${COOLDOWN}s cooldown — waiting"
+    log "stall signalled ($reason) but inside ${COOLDOWN}s cooldown — waiting"
     exit 0
   fi
 fi
 echo "$now" > "$STAMP"
 
-log "STALL: $errs rtl_tcp connection errors since '$WINDOW' — bouncing source + restarting AIS-catcher"
+log "STALL: $reason — bouncing source + restarting AIS-catcher"
 
 # 1) Bounce the Pi rtl_tcp source. The key is a forced command on radio.srvr
 #    locked to `systemctl restart rtltcp@rtl-v4-ais-attic`, so the arg is ignored.
@@ -87,6 +118,6 @@ log "ais.service restarted"
 if [ -n "$NTFY_TOPIC" ]; then
   curl -fsS -m 8 \
     -H "Title: AIS auto-recovered" -H "Tags: anchor,arrows_counterclockwise" \
-    -d "AIS rtl_tcp stall on $PI_HOST ($errs errs) — source bounce=$bounced + AIS-catcher restart" \
+    -d "AIS stall: $reason — source bounce=$bounced + AIS-catcher restart" \
     "$NTFY_URL/$NTFY_TOPIC" >/dev/null 2>&1 || true
 fi
