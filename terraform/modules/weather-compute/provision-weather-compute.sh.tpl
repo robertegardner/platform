@@ -17,7 +17,7 @@ echo "==> weather-compute on $(hostname) — report-only weewx (restore $${REPLI
 
 # --- 1) Base packages (the Ubuntu LXC template ships no curl/wget/gnupg) ------
 apt-get update -qq
-apt-get install -y wget gnupg dirmngr nginx rsync sqlite3 python3-paho-mqtt python3-setuptools locales imagemagick >/dev/null 2>&1 \
+apt-get install -y wget gnupg dirmngr nginx rsync sqlite3 curl python3-paho-mqtt python3-setuptools locales imagemagick >/dev/null 2>&1 \
   || echo "    WARN: base package install failed"
 
 # --- 1a) A REAL locale (the LXC default LANG=C is load-bearing) ---------------
@@ -254,6 +254,85 @@ systemctl restart weather-webcam.timer || true
 HOOK=/etc/weewx/skins/Belchertown/index_hook_after_station_info.inc
 [ -f "$HOOK" ] && sed -i 's#http://weather\.bobgardner\.org/images/#/images/#g' "$HOOK" \
   && echo "    webcam refs in the Belchertown hook made root-relative"
+
+# --- replica freshness watchdog -----------------------------------------------
+# The Zero's litestream can wedge SILENTLY (2026-07-12: 20 h stale after a
+# 'checkpoint: database is locked' error — process stays active, stops syncing,
+# stops logging). Nothing else watches replica freshness, so alert via the
+# self-hosted ntfy when the restored archive ages past the threshold.
+cat > /usr/local/sbin/weewx-freshness.sh <<'EOF'
+#!/bin/bash
+# platform-managed (weather-compute): alert when the restored weewx archive
+# goes stale. The Zero's litestream can wedge SILENTLY (2026-07-12: 20 h dark
+# after a 'checkpoint: database is locked' error — process stays active, just
+# stops syncing), and nothing else watches replica freshness.
+set -u
+. /etc/weather-compute/freshness.env 2>/dev/null || true
+DB="$${WEEWX_DB:-/var/lib/weewx/weewx.sdb}"
+MAX_AGE="$${FRESH_MAX_AGE_SEC:-1800}"       # stale threshold: 30 min
+REALERT="$${FRESH_REALERT_SEC:-21600}"      # re-alert while stale: 6 h
+STATE=/run/weewx-freshness.stale
+NTFY_URL="$${NTFY_URL:-https://ntfy.bobgardner.org}"
+NTFY_TOPIC="$${NTFY_TOPIC:-weather-cape}"
+
+latest=$(sqlite3 "file:$${DB}?mode=ro" 'SELECT MAX(dateTime) FROM archive;' 2>/dev/null)
+case "$latest" in ''|*[!0-9]*) latest=0;; esac
+now=$(date +%s)
+age=$(( now - latest ))
+
+notify() { # $1=title $2=body $3=priority
+  [ -n "$NTFY_URL" ] || return 0
+  curl -m 10 -s -o /dev/null -H "Title: $1" -H "Priority: $3" \
+    -d "$2" "$NTFY_URL/$NTFY_TOPIC" || true
+}
+
+if [ "$age" -gt "$MAX_AGE" ]; then
+  last=0; [ -f "$STATE" ] && last=$(cat "$STATE" 2>/dev/null || echo 0)
+  if [ $(( now - last )) -ge "$REALERT" ]; then
+    notify "weewx archive STALE" \
+      "weather-compute (.87) newest record is $((age/60)) min old (threshold $((MAX_AGE/60))). Likely litestream-replicate wedged on weather2.srvr — restart it; if 'cannot determine replica position: unexpected EOF' follows, do the full replica reset (shadow dir on the Zero + generations dir on .87)." \
+      high
+    echo "$now" > "$STATE"
+  fi
+  echo "weewx-freshness: STALE age=$${age}s"
+else
+  if [ -f "$STATE" ]; then
+    rm -f "$STATE"
+    notify "weewx archive recovered" "Replica fresh again (newest record $((age/60)) min old)." default
+  fi
+  echo "weewx-freshness: ok age=$${age}s"
+fi
+EOF
+chmod 755 /usr/local/sbin/weewx-freshness.sh
+
+cat > /etc/systemd/system/weewx-freshness.service <<'EOF'
+[Unit]
+Description=weewx replica freshness check (alerts via ntfy when stale)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/weewx-freshness.sh
+EOF
+cat > /etc/systemd/system/weewx-freshness.timer <<'EOF'
+[Unit]
+Description=weewx replica freshness check every 10 min
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
+EOF
+if [ ! -f /etc/weather-compute/freshness.env ]; then
+  install -d /etc/weather-compute
+  printf '# keep-if-absent: weewx-freshness overrides\n# NTFY_URL=https://ntfy.bobgardner.org\n# NTFY_TOPIC=weather-cape\n# FRESH_MAX_AGE_SEC=1800\n' \
+    > /etc/weather-compute/freshness.env
+fi
+systemctl daemon-reload
+systemctl enable weewx-freshness.timer >/dev/null 2>&1 || true
+systemctl restart weewx-freshness.timer || true
+echo "    weewx-freshness watchdog installed (10 min timer -> ntfy weather-cape)"
 
 echo "==> weather-compute prepped. CUTOVER (manual/coordinated): migrate /etc/weewx"
 echo "    (conf + skins + bin/user) from the Zero IF not already staged, authorise the"
