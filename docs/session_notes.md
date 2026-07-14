@@ -4,6 +4,54 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-13 — ORBCOMM STX decode (FIRST FRAMES) + downtime service + panel; SDR role churn
+
+Long session on `feat/meteor-back-to-goes` (+ sdr-fleet main, radio repo).
+
+- **sdr-fleet role churn.** ISM001 (attic) heard nothing at 433 over 12h+
+  (LaCrosse off-air) → swapped **ISM001=davis, DAVIS1=ism433** (`d4545f5`). This
+  exposed that the **rtlamr meter window was hardcoded to serial ISM001** and so
+  preempted whatever ran there (now davis, ~5 min/h gap). Fixed: `window.sh` now
+  **follows the ism433 ROLE** — resolves its serial from the agent role env
+  (`/run/sdr-fleet/<serial>.env` `ROLE=ism433`), presence-gated against sysfs (a
+  relocated dongle leaves a stale env) — `1867eb3`+`5e9c29b` (pushed). Op gotcha:
+  a `deploy-agent.sh` restarts fleet-agentd, and the restart race can leave the
+  `sdr@<serial>` unit STOPPED — verify/start it after a deploy.
+- **ORBCOMM STX DECODE — FIRST FRAMES.** Can the 137 chain decode ORBCOMM in
+  Meteor gaps? Findings: `orbcomm_stx_auto` is live-only + won't stop cleanly
+  (SIGKILL); the loud 137.6 carriers are **fixed local RFI** (numpy STFT drift =
+  0.0 Hz/s), NOT the sats; and my first recording was in a **pass GAP** (no bird
+  overhead). Built `orbcomm_predict.py` (seeds 17 OG2 TLEs from ivanstanojevic
+  [browser UA + page-size ≤100] + pyorbital passes) and `shift_chan/drift/bandscan.py`.
+  Recorded the **FM108+FM116 overlap near TCA** (67°/74°) → offline `satdump
+  orbcomm_stx` file-mode sweep → **137.7125 MHz = 75.6 KB framed STX** (6300
+  12-byte packets, ~66% fill / 34% data). Lesson: **trust the DECODER, not
+  spectrum peak-tracking** (STX = a ~5 kHz DPSK hump, invisible to a peak finder).
+  No plaintext (subscriber payloads scrambled/proprietary).
+- **NEW `wxsat-orbcomm.service`** (goes.srvr): gated daemon — when a ≥40° OG2
+  pass is near TCA and the Meteor chain is free (rtl_tcp CLIENT + status gating
+  like the survey), records 120 s, sweep-decodes the plan channels offline,
+  publishes packet stats to MQTT `sdr/wxsat/orbcomm/latest` + `orbcomm.json`
+  (:8078). Runs as the radio user (shared satdump/TLE ctx); systemd injects the
+  fleet MQTT creds from the root-600 `sdr-fleet/mqtt.env`. Caught FM113/FM119
+  autonomously (0 frames — birds transmit on-demand + hop channels).
+- **ORBCOMM panel on `radio.rg2.io/wxsat`** (radio repo branch
+  `orbcomm-wxsat-panel`, `ca8b8cd`): `/api/wxsat/orbcomm` proxy (mirrors
+  downtime) + an "ORBCOMM decodes" panel (sat/channel/elev, packets,
+  data-vs-fill %, KB framed, packet-type pills, recent table).
+- **Provisioner fold-in** (`63bb8bd`): `modules/pi-wxsat` §5c ships both scripts
+  + the unit (mirrors downtime §5b); `main.tf` templatefile + `radio_user`.
+  `terraform validate` PASSES. **taint+apply of
+  `module.pi_wxsat.null_resource.provision[0]` OWED** (also clears the
+  still-owed downtime re-apply) — the apply was permission-blocked; the live
+  service runs from `/home/rgardner` until the apply relocates it to
+  `/opt/wxsat-pi`.
+- **Deferred**: YoLink LoRa activity detector on DAVIS1 — blocked on the user
+  triggering gates for ground truth ([[yolink-lora-detector-todo]]). YoLink is
+  proprietary AES LoRa (NOT LoRaWAN, not rtl_433-decodable) → RF gets event
+  TIMING only. Sibling win: Ecowitt WH57/WH51 (lightning/soil) ARE
+  rtl_433-decodable @915 FSK, need a 915-tuned antenna near the gear.
+
 ## 2026-07-12 PM — USB reconcile; 433 hunt; ism433 4-band; staged 4-way/bias-tee plan
 
 Evening session on `feat/meteor-back-to-goes` (+ sdr-fleet main).
