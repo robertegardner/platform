@@ -11,6 +11,18 @@ whole thing up.
 
 ## Current state (2026-07-11: Meteor→attic radio.srvr + AIS watchdog; NOAA reorg; full V2 platform LIVE)
 
+- **2026-07-13/14 (branch `feat/meteor-back-to-goes`, UNMERGED): ORBCOMM STX
+  decode LIVE + SDR role churn.** Meteor moved BACK to **goes.srvr** (137 chain;
+  `var.wxsat_host` default→.134). **FIRST ORBCOMM decode 2026-07-13** — 137.7125
+  MHz → framed STX. Recipe: `orbcomm_predict.py` seeds the 17 OG2 TLEs
+  (ivanstanojevic — browser UA + page-size ≤100) + predicts passes → record near
+  a ≥45° pass TCA → offline `satdump orbcomm_stx` sweep of the channel plan. NEW
+  **`wxsat-orbcomm.service`** (`modules/pi-wxsat` §5c) auto-decodes OG2 passes →
+  MQTT `sdr/wxsat/orbcomm/*` + `orbcomm.json` (:8078) + an **ORBCOMM panel on
+  `radio.rg2.io/wxsat`** (radio-repo branch `orbcomm-wxsat-panel`). sdr-fleet:
+  ISM001↔DAVIS1 roles swapped (davis@attic, ism433@indoor); the **rtlamr window
+  now follows the ism433 ROLE**, not a fixed serial. Detail:
+  [[orbcomm-downtime-scanner]] + `docs/session_notes.md`.
 - **2026-07-11 PM session (all merged to `main`):**
   - **METEOR moved to the attic `radio.srvr`** (PR #25). The user relocated the
     SmarTee (74111838) + Meteor antenna + Sawbird LNA en bloc from goes.srvr. Registry
@@ -273,6 +285,14 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
 - **op25 (boatbod), SatDump, and csdr are source builds** — guard each with
   build-if-absent or a re-apply rebuilds them (minutes each). Mirror
   homelab-monitor's "install the binary only if absent."
+- **SatDump v1.2.2 (goes.srvr) CLI:** takes the device **serial** as
+  `--source_id` (an index silently opens the WRONG dongle) and wants
+  **space-separated `--opt value`** (`--opt=value` is 2.0-alpha, silently
+  ignored). Its **live** decoders don't stop cleanly (SIGKILL → buffered frames
+  lost) — for ORBCOMM, **record baseband then decode file-mode**: `satdump
+  orbcomm_stx baseband <f> <dir> --samplerate 64000 --baseband_format f32`. The
+  loud fixed 137.6 carriers are local **RFI** (0 Hz/s drift over a pass), not
+  sats — trust the DECODER, not spectrum peak-tracking. [[satdump-version-drift]]
 - **gr-osmosdr must carry the `soapy` plugin** in `scanner-compute` — it's the
   only path to the remote Airspy R2. There is **no rtl_tcp fallback** (the R2
   isn't RTL).

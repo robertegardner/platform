@@ -141,9 +141,9 @@ variable "pi_ssh_user" {
 
 # --- Weather-sat acquisition node (outdoor ADS-B Pi, p24) ---------------------
 variable "wxsat_host" {
-  description = "Hostname/IP of the Pi hosting the Meteor SmarTee dongle. MOVED to the attic radio.srvr (the pi-acquisition host) 2026-07-11 — same host as FM/AM/AIS, on a powered USB hub. Use the IP (thebeast reaches it directly)."
+  description = "Hostname/IP of the Pi hosting the Meteor SmarTee dongle. MOVED BACK to goes.srvr 2026-07-12 (sdr-fleet portability demo; was radio.srvr 07-11→07-12). Use the IP (thebeast reaches it directly)."
   type        = string
-  default     = "192.168.6.18"
+  default     = "192.168.6.134"
 }
 
 variable "wxsat_ssh_user" {

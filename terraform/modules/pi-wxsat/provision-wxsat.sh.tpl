@@ -126,7 +126,9 @@ cat > /usr/local/sbin/wxsat-rtltcp.sh <<'EOF'
 # Serve the Nooelec (selected by unique serial) over rtl_tcp on the LAN.
 set -uo pipefail
 . /etc/wxsat/rtltcp.env
-idx="$(timeout 5 rtl_test 2>&1 | grep "SN: $${WXSAT_SERIAL}" | grep -oE '^[[:space:]]*[0-9]+:' | tr -dc '0-9' | head -c3)"
+# -d 99 (invalid index) = list-only: rtl_test must never OPEN a device to
+# enumerate — it holds/disturbs whichever free dongle sits at index 0.
+idx="$(timeout 5 rtl_test -d 99 2>&1 | grep "SN: $${WXSAT_SERIAL}" | grep -oE '^[[:space:]]*[0-9]+:' | tr -dc '0-9' | head -c3)"
 if [ -z "$${idx}" ]; then
   echo "wxsat-rtltcp: no dongle with serial '$${WXSAT_SERIAL}' — refusing to serve (would risk an ADS-B dongle)" >&2
   exit 1
@@ -280,6 +282,63 @@ Nice=10
 WantedBy=multi-user.target
 EOF
 
+# --- 5b) Downtime survey (2026-07-13) ----------------------------------------
+# Between passes the daemon borrows the localhost rtl_tcp for 137-band surveys
+# (ORBCOMM Doppler tracks = sky-view proof, RFI carriers, Sawbird floor trend),
+# publishes to MQTT (fleet creds) + /var/lib/wxsat/http/downtime.json (:8078,
+# read by the rack tuner's wxsat page). Gated HARD on the scheduler status +
+# an idle rtl_tcp socket — it must never touch a pass (2026-07-12 incident).
+python3 -c 'import paho.mqtt.client' >/dev/null 2>&1 || \
+  apt-get install -y python3-paho-mqtt >/dev/null 2>&1 || \
+  echo "    WARN: paho-mqtt install failed — downtime survey publishes file-only"
+
+install -d -m 0755 /var/lib/wxsat/downtime
+cat > /opt/wxsat-pi/wxsat_downtime.py <<'PYEOF'
+${wxsat_downtime_py}
+PYEOF
+chmod +x /opt/wxsat-pi/wxsat_downtime.py
+
+if [ -f /etc/wxsat/downtime.env ]; then
+  echo "    /etc/wxsat/downtime.env exists - keeping it"
+else
+  cat > /etc/wxsat/downtime.env <<'EOF'
+# wxsat downtime survey (goes.srvr). Loaded AFTER wxsat.env (which supplies
+# WXSAT_RTLTCP_PORT / WXSAT_GAIN_TENTHS / WXSAT_PPM / WXSAT_STATUS_PATH).
+# 137.5 MHz center @ 1.024 MS/s spans 136.99-138.01: full ORBCOMM STX band
+# (137.2-137.8) + the Meteor 137.9 edge.
+DOWNTIME_CENTER_HZ=137500000
+DOWNTIME_SAMPLERATE=1024000
+DOWNTIME_GRAB_S=60
+DOWNTIME_INTERVAL_S=600
+# Must exceed grab+margin: the daemon is OFF the dongle this long before AOS.
+DOWNTIME_AOS_GUARD_S=180
+DOWNTIME_SNR_DB=12
+DOWNTIME_MQTT_PREFIX=sdr/wxsat/downtime
+EOF
+  echo "    wrote /etc/wxsat/downtime.env"
+fi
+
+cat > /etc/systemd/system/wxsat-downtime.service <<'EOF'
+[Unit]
+Description=wxsat downtime survey (ORBCOMM/RFI/chain-health between Meteor passes)
+Documentation=https://github.com/robertegardner/platform
+After=wxsat-rtltcp.service wxsat-scheduler.service
+Wants=wxsat-rtltcp.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/wxsat/wxsat.env
+EnvironmentFile=/etc/wxsat/downtime.env
+ExecStart=/usr/bin/python3 /opt/wxsat-pi/wxsat_downtime.py
+Restart=always
+RestartSec=30
+Nice=15
+CPUWeight=20
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 cat > /etc/systemd/system/wxsat-prune.service <<'EOF'
 [Unit]
 Description=wxsat capture prune (72h — the rack pulls within minutes when the link is up)
@@ -301,8 +360,75 @@ Persistent=true
 WantedBy=timers.target
 EOF
 
+# --- 5c) ORBCOMM STX decoder (2026-07-13) ------------------------------------
+# When a good OG2 pass is near TCA and the Meteor chain is free, record via the
+# rtl_tcp CLIENT (gated like the survey — no unit-stopping), sweep-decode the
+# ORBCOMM channel plan with `satdump orbcomm_stx` (file mode = clean exit), and
+# publish frame stats to MQTT + /var/lib/wxsat/http/orbcomm.json (:8078, the
+# rack tuner's ORBCOMM panel). Runs as ${radio_user} so satdump + the seeded
+# OG2 TLEs share ~/.config/satdump; systemd injects the fleet MQTT creds from
+# the root-600 /etc/sdr-fleet/mqtt.env EnvironmentFile (read as root, dropped to
+# the user). orbcomm_predict.py seeds the OG2 TLEs + writes ~/orbcomm_passes.json.
+python3 -c 'import pyorbital, requests' >/dev/null 2>&1 || \
+  apt-get install -y python3-pyorbital python3-requests >/dev/null 2>&1 || \
+  echo "    WARN: pyorbital/requests missing — orbcomm predictor may fail"
+
+cat > /opt/wxsat-pi/orbcomm_predict.py <<'PYEOF'
+${orbcomm_predict_py}
+PYEOF
+cat > /opt/wxsat-pi/wxsat_orbcomm.py <<'PYEOF'
+${wxsat_orbcomm_py}
+PYEOF
+chmod +x /opt/wxsat-pi/orbcomm_predict.py /opt/wxsat-pi/wxsat_orbcomm.py
+
+# Panel feed served by :8078; the service (as ${radio_user}) writes it.
+[ -f /var/lib/wxsat/http/orbcomm.json ] || \
+  echo '{"ts":0,"last_pass":null,"recent":[],"next_passes":[]}' > /var/lib/wxsat/http/orbcomm.json
+chown ${radio_user}:${radio_user} /var/lib/wxsat/http/orbcomm.json 2>/dev/null || true
+
+if [ -f /etc/wxsat/orbcomm.env ]; then
+  echo "    /etc/wxsat/orbcomm.env exists - keeping it"
+else
+  cat > /etc/wxsat/orbcomm.env <<'EOF'
+# wxsat ORBCOMM decoder (goes.srvr). Loaded AFTER wxsat.env.
+ORBCOMM_MIN_ELEV=40
+ORBCOMM_RECORD_S=120
+ORBCOMM_DECODE_S=100
+ORBCOMM_COOLDOWN_S=1800
+ORBCOMM_TCA_WINDOW_S=270
+ORBCOMM_GUARD_S=300
+ORBCOMM_PREDICT=/opt/wxsat-pi/orbcomm_predict.py
+ORBCOMM_MQTT_PREFIX=sdr/wxsat/orbcomm
+# ORBCOMM_CHANNELS=137.200,137.2625,137.3375,137.540,137.6875,137.7125,137.750
+EOF
+  echo "    wrote /etc/wxsat/orbcomm.env"
+fi
+
+cat > /etc/systemd/system/wxsat-orbcomm.service <<'EOF'
+[Unit]
+Description=wxsat ORBCOMM STX downtime decoder (OG2 passes -> sweep-decode -> MQTT/orbcomm.json)
+Documentation=https://github.com/robertegardner/platform
+After=wxsat-rtltcp.service wxsat-scheduler.service
+Wants=wxsat-rtltcp.service
+
+[Service]
+Type=simple
+User=${radio_user}
+EnvironmentFile=/etc/wxsat/wxsat.env
+EnvironmentFile=-/etc/wxsat/orbcomm.env
+EnvironmentFile=-/etc/sdr-fleet/mqtt.env
+ExecStart=/usr/bin/python3 /opt/wxsat-pi/wxsat_orbcomm.py
+Restart=always
+RestartSec=20
+Nice=5
+CPUWeight=30
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 systemctl daemon-reload
-systemctl enable wxsat-scheduler.service wxsat-http.service wxsat-prune.timer >/dev/null 2>&1 || true
-systemctl restart wxsat-scheduler.service wxsat-http.service || true
+systemctl enable wxsat-scheduler.service wxsat-http.service wxsat-downtime.service wxsat-orbcomm.service wxsat-prune.timer >/dev/null 2>&1 || true
+systemctl restart wxsat-scheduler.service wxsat-http.service wxsat-downtime.service wxsat-orbcomm.service || true
 systemctl restart wxsat-prune.timer || true
-echo "==> pi-wxsat local-capture: scheduler=$(systemctl is-active wxsat-scheduler.service) http=$(systemctl is-active wxsat-http.service)"
+echo "==> pi-wxsat local-capture: scheduler=$(systemctl is-active wxsat-scheduler.service) http=$(systemctl is-active wxsat-http.service) downtime=$(systemctl is-active wxsat-downtime.service) orbcomm=$(systemctl is-active wxsat-orbcomm.service)"

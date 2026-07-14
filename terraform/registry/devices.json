@@ -21,7 +21,7 @@
       "port": 55001,
       "sample_rate_max": 8000000,
       "bias_tee": false,
-      "usb_controller": "A"
+      "usb_controller": "B"
     },
     "hf-plus": {
       "_comment": "Airspy HF+ — attached 2026-06-16, served on the Pi (sdr-source@hf-plus :55002, SoapyAirspyHF built by the pi provisioner). YouLoop attached 2026-06-17 (replaced the interim whip). NOTE: the YouLoop is a passive HF/MW magnetic loop — great for the HF+'s am-broadcast role, but it is NOT a VHF antenna, so it likely degrades the NOAA Weather Radio reception (162.550 MHz) that wx-stream.py serves on /wx.mp3 off the whip's ~60 dB. Re-verify /wx.mp3 + the NWR scan after the swap. present:true makes the pi-acquisition provisioner lay down its source server; the radio-compute AM consumer still reads the dx-R2 long-wire (Antenna C) — moving AM onto the HF+ YouLoop is a deliberate radio-compute follow-up (touches the live FM stream), not yet done.",
@@ -71,7 +71,7 @@
       "port": 55003,
       "sample_rate_default": 2500000,
       "bias_tee": false,
-      "usb_controller": "B"
+      "usb_controller": "A"
     },
     "rtl-v4": {
       "_comment": "ON ORDER (2026-06-19) to REPLACE the flaky nooelec-wx for the Meteor-LRPT role on p24. The Nooelec NESDR proved unreliable (drops off the bus across hosts incl. the attic), so an RTL v4 was ordered as a known-good dongle. When it arrives: put it on p24 with the Meteor V-dipole (+Sawbird), give it the rtl_tcp acquisition role the nooelec-wx entry held (or fold those settings here), flip present:true, re-apply pi_wxsat + radio_compute. Feed/filter below describe the intended setup, not what is plugged in.",
@@ -90,24 +90,24 @@
       "usb_controller": "B"
     },
     "nooelec-wx": {
-      "_comment": "Nooelec SMArTee XTR v5ee (RTL2838/E4000, serial 74111838) MOVED 2026-07-11 to the attic radio.srvr (192.168.6.18) — Meteor antenna + LNA relocated to the attic with it. On a powered USB hub alongside the 2 Airspys + the AIS RTL v4. rtl_tcp port is 1235 (NOT 1234 — that is the AIS rtltcp@rtl-v4-ais-attic bind on this host). Served over rtl_tcp by wxsat-rtltcp.service (serial-pinned + hard-fail); the Pi-LOCAL wxsat-scheduler on radio.srvr records localhost:1235 and the rack radio-compute wxsat-sync (.84) pulls captures over :8078 + decodes Meteor-M2 LRPT. Enumeration is NOT stable (SmarTee has come up index 0, AIS Blog V4 index 1) — hence strict serial selection. GAIN: the attic powered LNA overloads the E4000 on AGC (measured 37% clip at 137.9 on AGC; ~53% at 29 dB). A LOW FIXED gain is required — 1.5 dB gave clean IQ (0% clip, mean|IQ|~0.11) 2026-07-11, so WXSAT_GAIN_TENTHS=15 on radio.srvr (NOT empty/AGC, unlike the old goes.srvr setup). Nudge up if a real pass reads weak — recheck clip% at 137.9. HISTORY: on goes.srvr 2026-07-01→07-11; flaky tuner comms seen earlier on p24. See memory wxsat-meteor-on-p24.",
+      "_comment": "Nooelec SMArTee XTR v5ee (RTL2838/E4000, serial 74111838) MOVED BACK 2026-07-12 to goes.srvr (192.168.6.134) as the sdr-fleet portability demo — Meteor antenna + Sawbird travel with it (chain moves as a unit). rtl_tcp port 1234 on this host (goes's historical wxsat port; nothing else binds it since AIS left 2026-07-11 and ais-catcher/goes was disabled 2026-07-12). Served by wxsat-rtltcp.service (serial-pinned + hard-fail); the Pi-LOCAL wxsat-scheduler records localhost:1234, rack .84 wxsat-sync pulls captures via ssh (id_wxsat, authorized on goes 2026-07-12) + wxsat-http :8078. GAIN IS HOST-SPECIFIC: on goes = AGC (WXSAT_GAIN_TENTHS empty — the XTR's always-on bias tee powers the Sawbird; AGC was the proven config for the 2026-07-02 first image). The attic/radio.srvr setup instead needed LOW FIXED 1.5 dB (externally powered LNA rails AGC) — restore WXSAT_GAIN_TENTHS=15 if it ever moves back. Strict serial selection always (enumeration order unstable). HISTORY: goes 07-01→07-11, radio 07-11→07-12, goes again 07-12. See memory wxsat-meteor-on-p24.",
       "present": true,
-      "host": "radio.srvr",
+      "host": "goes.srvr",
       "soapy_args": "driver=rtlsdr",
       "serial": "74111838",
       "antenna": "single",
-      "feed": "tuned Meteor antenna + externally powered LNA (attic)",
-      "filter": "external LNA (powered)",
+      "feed": "tuned Meteor antenna + Sawbird (powered by the XTR always-on bias tee)",
+      "filter": "Sawbird+ (bias-tee powered)",
       "role": "meteor-lrpt",
       "domain": "wxsat",
       "transport": "rtl-tcp",
       "wire_format": "CU8",
-      "endpoint": "tcp://radio.srvr:1235",
-      "port": 1235,
+      "endpoint": "tcp://goes.srvr:1234",
+      "port": 1234,
       "freq_hz": 137900000,
       "sample_rate_default": 250000,
       "bias_tee": false,
-      "usb_controller": "radio-attic-hub"
+      "usb_controller": "goes-pi5"
     },
     "nooelec-nwr": {
       "_comment": "Nooelec NESDR SMArt v5 (RTL2838/R820T, EEPROM serial BURNED to NWR001 2026-07-04, ex-22012952) AUDITIONING indoors on beelink-proxmox's USB, inside the sdr-indoor LXC (908/.90, modules/indoor-acquisition) — its 2026-07-01 death on goes.srvr was USB-level in the hot outdoor box, so a cool indoor port is the health verdict: flaky here = bad dongle (the RTL v4 inherits this role), stable = heat was the killer. Audition so far: clean (0 ppm loss @ 2.4 Msps). NOTE the RTL only re-reads its EEPROM serial on a VBUS power cycle — beelink's ports can't switch power (no PPPS, port/disable doesn't cut VBUS), so a serial change needs a PHYSICAL replug. Antenna = the NEW 162.5 MHz quarter-wave whip (KXI93 21 dB SNR once the SMA was seated — an open SMA reads ~2 dB with a phantom birdie at 162.475; sanity-check antenna presence via broadcast-FM scan). Consumer = radio-compute wx-test-stream, then wx-stream at cutover (noaa_stream.py NBFM 162.550 KXI93 -> /wx.mp3), selecting by remote:driver=rtlsdr + remote:serial. sample_rate note: RTL2832 has NO valid rates in 300k-900k — the chain runs WX_HW_RATE=960000/WX_DECIM1=20 (the HF+ 384k does NOT port over).",
@@ -130,7 +130,7 @@
       "usb_controller": "beelink"
     },
     "rtl-v4-ais-attic": {
-      "_comment": "STAGED (present:false) — the RTL v4/AIS001's ATTIC seat, waiting on the antenna hardware ordered 2026-07-05 (Mini-Circuits ZFSC-2-1B+ 2-way for the Shakespeare 5120, + Nooelec LaNA + 4-way for the discone multicoupler). The basement V4 heard NOTHING in 6+ h; the 5120 is a MARINE VHF antenna (156-162 native) doing FM duty — its split AIS leg (pre-FM-bandpass) is the best 162 MHz aperture owned. ARRIVAL RUNBOOK: (1) install the 2-way splitter on the 5120 feed AHEAD of the FM bandpass — bandpass leg -> dx-R2 A as today, new leg -> V4; (2) move the V4 to the attic Pi USB (prefer a port away from the dx-R2's controller — 8 Msps hub budget); (3) flip THIS entry present:true and rtl-v4-ais (sdr-indoor) present:false; (4) rsync + terraform apply -target=module.pi_acquisition -target=module.indoor_acquisition; (5) on .83 edit /etc/scanner-compute/ais.env AIS_SOURCE_HOST=radio.srvr + restart ais.service; (6) verify: rtltcp@rtl-v4-ais-attic active on the Pi, AIS-catcher CPU ~10%, first vessels on ais.rg2.io; (7) update AIS_STATION_NAME + registry/docs. FM sanity check after splitter install: /fm.mp3 still clean (the split costs FM ~3.4 dB — strong local KGMO shrugs).",
+      "_comment": "LIVE 2026-07-11 (runbook below executed; kept for history) — the RTL v4/AIS001's ATTIC seat, was waiting on the antenna hardware ordered 2026-07-05 (Mini-Circuits ZFSC-2-1B+ 2-way for the Shakespeare 5120, + Nooelec LaNA + 4-way for the discone multicoupler). The basement V4 heard NOTHING in 6+ h; the 5120 is a MARINE VHF antenna (156-162 native) doing FM duty — its split AIS leg (pre-FM-bandpass) is the best 162 MHz aperture owned. ARRIVAL RUNBOOK: (1) install the 2-way splitter on the 5120 feed AHEAD of the FM bandpass — bandpass leg -> dx-R2 A as today, new leg -> V4; (2) move the V4 to the attic Pi USB (prefer a port away from the dx-R2's controller — 8 Msps hub budget); (3) flip THIS entry present:true and rtl-v4-ais (sdr-indoor) present:false; (4) rsync + terraform apply -target=module.pi_acquisition -target=module.indoor_acquisition; (5) on .83 edit /etc/scanner-compute/ais.env AIS_SOURCE_HOST=radio.srvr + restart ais.service; (6) verify: rtltcp@rtl-v4-ais-attic active on the Pi, AIS-catcher CPU ~10%, first vessels on ais.rg2.io; (7) update AIS_STATION_NAME + registry/docs. FM sanity check after splitter install: /fm.mp3 still clean (the split costs FM ~3.4 dB — strong local KGMO shrugs).",
       "present": true,
       "host": "radio.srvr",
       "soapy_args": "driver=rtlsdr",
@@ -209,11 +209,11 @@
       "usb_controller": "goes"
     },
     "adsb-1090": {
-      "_comment": "1090ES ADS-B on p24.srvr (RTL2832U serial 00001090). p24 DECODES with readsb and serves Beast/SBS on the LAN; the rack adsb-feeder LXC (904/.86) runs ultrafeeder which ingests + aggregates + feeds FA/FR24/ADSBx + MLAT + tar1090 (adsb.rg2.io). domain:adsb keeps it out of the other compute loops. SELECT BY SERIAL, never index — on p24 the enumeration order is REVERSED (index 0 = the 978 dongle).",
+      "_comment": "1090ES ADS-B on p24.srvr (RTL2832U, serial BURNED 00001090 -> ADSB1090 at the 2026-07-12 sdr-fleet cutover; fleet sdr@ADSB1090 unit owns the dongle when FLEET_MODE=manage). p24 DECODES with readsb and serves Beast/SBS on the LAN; the rack adsb-feeder LXC (904/.86) runs ultrafeeder which ingests + aggregates + feeds FA/FR24/ADSBx + MLAT + tar1090 (adsb.rg2.io). domain:adsb keeps it out of the other compute loops. SELECT BY SERIAL, never index — on p24 the enumeration order is REVERSED (index 0 = the 978 dongle).",
       "present": true,
       "host": "p24.srvr",
       "soapy_args": "driver=rtlsdr",
-      "serial": "00001090",
+      "serial": "ADSB1090",
       "antenna": "1090 vertical",
       "role": "adsb-1090es",
       "domain": "adsb",
@@ -225,11 +225,11 @@
       "usb_controller": "p24"
     },
     "adsb-978": {
-      "_comment": "978 UAT ADS-B on p24.srvr (RTL2838 serial 00000001) via dump978-fa (kept as-is). raw out :30978; the rack ultrafeeder ingests it as uat_in. Same p24->rack hub flow as adsb-1090.",
+      "_comment": "978 UAT ADS-B on p24.srvr (RTL2838, serial BURNED 00000001 -> ADSB978 at the 2026-07-12 sdr-fleet cutover) via dump978-fa (kept as-is). raw out :30978; the rack ultrafeeder ingests it as uat_in. Same p24->rack hub flow as adsb-1090.",
       "present": true,
       "host": "p24.srvr",
       "soapy_args": "driver=rtlsdr",
-      "serial": "00000001",
+      "serial": "ADSB978",
       "antenna": "978 vertical",
       "role": "adsb-978uat",
       "domain": "adsb",
@@ -238,6 +238,36 @@
       "freq_hz": 978000000,
       "sample_rate_default": 2083334,
       "usb_controller": "p24"
+    },
+    "rtl-ism": {
+      "_comment": "Nooelec SMArTee XTR v5ee (RTL2838/E4000, EEPROM serial burned to ISM001) — attic 433/915 MHz ISM receiver seat. PHYSICALLY INSTALLED (confirmed via sysfs 2026-07-13): attic SDR hub port 2 on radio.srvr bus1 (alongside HF+ p1 / Airspy-R2 p3), fed by the attic 433/915 whip behind an FM band-stop (see rf_inventory.json). UNPROVISIONED — present:false keeps every provisioner off it; no source unit or consumer exists yet (candidate: rtl_433 ISM telemetry). Flip present:true + assign a port/role when it goes live. NOTE: an XTR's bias tee is ALWAYS ON — and the STAGED attic 4-way plan exploits that: ISM001 moves to the splitter's power-pass port (NO DC block on this dongle) and its tee POWERS the discone LaNA through the splitter, LNB-style (rf_inventory.json staged edges; verify the 4-way is SINGLE-port power-pass first). Once that lands ISM001 is load-bearing for the whole discone bank — never relocate it without re-powering the LaNA.",
+      "present": false,
+      "host": "radio.srvr",
+      "soapy_args": "driver=rtlsdr",
+      "serial": "ISM001",
+      "antenna": "single",
+      "feed": "433/915 whip (attic) + FM band-stop",
+      "filter": "Flamingo FM band-stop",
+      "role": "ism-telemetry",
+      "domain": "ism",
+      "wire_format": "CU8",
+      "bias_tee": true,
+      "usb_controller": "A"
+    },
+    "rtl-davis": {
+      "_comment": "Nooelec SMArTee XTR v5ee (RTL2838/E4000, EEPROM serial burned to DAVIS1) — indoor Davis ISS 915 MHz receiver seat. PHYSICALLY INSTALLED (confirmed via sysfs 2026-07-13): beelink-proxmox internal USB bus1 port 1, passed through into the sdr-indoor LXC (908/.90) alongside NWR001, on the reused indoor whip. UNPROVISIONED — present:false; no source unit or consumer yet (candidate: rtl_433 Davis ISS decode feeding weewx). NOT the same device as davis-vantage (the Bluetooth console on weather2.srvr) — do not merge the entries. Beelink VBUS gotcha applies: a serial change needs a PHYSICAL replug.",
+      "present": false,
+      "host": "sdr-indoor",
+      "soapy_args": "driver=rtlsdr",
+      "serial": "DAVIS1",
+      "antenna": "single",
+      "feed": "433/915 whip (indoor, reused from the AIS seat)",
+      "filter": "none",
+      "role": "davis-iss",
+      "domain": "ism",
+      "wire_format": "CU8",
+      "bias_tee": true,
+      "usb_controller": "beelink"
     },
     "davis-vantage": {
       "_comment": "Davis Vantage weather station console on weather2.srvr (Pi Zero 2 W). NOT an SDR — a serial weather station read over Bluetooth rfcomm (/dev/rfcomm0, console MAC 00:1B:DC:50:05:DE). weewx COLLECTION stays on the Zero (the Vantage DMPAFT archive download only works over the local BT serial — it failed `no <ACK>` over a ser2net/TCP relay, so the old bridge model was abandoned). The Zero keeps collecting + uploading (WU/PWSweather/Influx/MQTT) and replicates its archive DB to the rack weather-compute LXC (905/.87) via Litestream (SFTP push). The rack restores the replica + runs report-only weewx (Belchertown + Seasons) + nginx, and serves bobgardner.org. domain:weather keeps it out of the SDR loops. The pi-weather module has a `cutover` flag (default false = install Litestream idle, change nothing live).",

@@ -55,10 +55,13 @@ fi
 
 # --- 3a) Serial-pin wrapper -------------------------------------------------
 # goes.service must bind the GOES SMArTee (not a second RTL like the Meteor
-# Nooelec). SatDump's RTL selector is --source_id <librtlsdr index>; index order
-# is NOT stable with two identical RTL2838s, so resolve it from the unique serial
-# at each start and HARD-FAIL rather than grab index 0. (Same pattern as
-# pi-wxsat's wxsat-rtltcp.sh.)
+# Nooelec). On SatDump v1.2.2 (the goes.srvr build) the rtlsdr source_id IS the
+# device SERIAL (`satdump sdr_probe` shows id = serial), passed SPACE-separated
+# ("--opt value"; the equals syntax belongs to the 2.0-alpha rack build and is
+# silently IGNORED here — satdump then grabs its default device, which crash-
+# looped -6 against the busy Meteor dongle for 5 h on 2026-07-12). Presence is
+# guarded via passive sysfs — never rtl_test, which OPENS a device to enumerate
+# and disturbs/races live decodes.
 install -d /etc/goes
 cat > /etc/goes/pin.env <<EOF
 GOES_SERIAL=${goes_serial}
@@ -69,16 +72,14 @@ cat > /usr/local/sbin/goes-satdump.sh <<'EOF'
 set -u
 . /etc/goes/pin.env 2>/dev/null || true
 : "$${GOES_SERIAL:?GOES_SERIAL unset}"
-idx="$(timeout 5 rtl_test 2>&1 | grep "SN: $${GOES_SERIAL}" | grep -oE '^[[:space:]]*[0-9]+:' | tr -dc '0-9' | head -c3 || true)"
-if [ -z "$${idx}" ]; then
+# Passive presence guard — sysfs only, NEVER open a device to enumerate.
+if ! grep -qx "$${GOES_SERIAL}" /sys/bus/usb/devices/*/serial 2>/dev/null; then
   echo "goes-satdump: no RTL with serial $${GOES_SERIAL} — refusing to start (would risk grabbing the Meteor Nooelec)" >&2
   exit 1
 fi
-echo "goes-satdump: SMArTee serial=$${GOES_SERIAL} -> librtlsdr index $${idx}"
-# SatDump 2.0-alpha requires --opt=value for extra options; a space-separated
-# "--source_id $${idx}" corrupts the parser ("Could not find a handler for
-# source type : rtlsdr"). Equals syntax is mandatory here.
-exec /usr/bin/satdump "$@" --source_id=$${idx}
+echo "goes-satdump: pinning to serial $${GOES_SERIAL}"
+# v1.2.2 CLI: SPACE-separated "--opt value", source_id = device serial.
+exec /usr/bin/satdump "$@" --source_id "$${GOES_SERIAL}"
 EOF
 chmod +x /usr/local/sbin/goes-satdump.sh
 echo "    wrote /usr/local/sbin/goes-satdump.sh (serial-pin, GOES_SERIAL=${goes_serial})"
@@ -307,8 +308,8 @@ cat > /usr/local/sbin/ais-catcher.sh <<'EOF'
 # if it isn't enumerated — never fall back to another RTL (GOES / Meteor).
 set -u
 . /etc/ais/ais.env
-have="$(timeout 5 rtl_test 2>&1 | grep "SN: $${AIS_SERIAL}" || true)"
-if [ -z "$${have}" ]; then
+# Passive presence guard — sysfs only (rtl_test opens a device to enumerate).
+if ! grep -qx "$${AIS_SERIAL}" /sys/bus/usb/devices/*/serial 2>/dev/null; then
   echo "ais-catcher: no RTL with serial $${AIS_SERIAL} — refusing (would risk GOES/Meteor)" >&2
   exit 1
 fi

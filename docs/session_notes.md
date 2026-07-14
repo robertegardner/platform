@@ -18,6 +18,122 @@ in the base image. Pending operator: NPM host wx.rg2.io -> .95:80; comics-displa
 source add (http://192.168.6.95/eink.png); sensor.weewx_barometric_pressure lacks
 state_class so its LTS/chart is empty (HA-side customize).
 
+## 2026-07-13 — ORBCOMM STX decode (FIRST FRAMES) + downtime service + panel; SDR role churn
+
+Long session on `feat/meteor-back-to-goes` (+ sdr-fleet main, radio repo).
+
+- **sdr-fleet role churn.** ISM001 (attic) heard nothing at 433 over 12h+
+  (LaCrosse off-air) → swapped **ISM001=davis, DAVIS1=ism433** (`d4545f5`). This
+  exposed that the **rtlamr meter window was hardcoded to serial ISM001** and so
+  preempted whatever ran there (now davis, ~5 min/h gap). Fixed: `window.sh` now
+  **follows the ism433 ROLE** — resolves its serial from the agent role env
+  (`/run/sdr-fleet/<serial>.env` `ROLE=ism433`), presence-gated against sysfs (a
+  relocated dongle leaves a stale env) — `1867eb3`+`5e9c29b` (pushed). Op gotcha:
+  a `deploy-agent.sh` restarts fleet-agentd, and the restart race can leave the
+  `sdr@<serial>` unit STOPPED — verify/start it after a deploy.
+- **ORBCOMM STX DECODE — FIRST FRAMES.** Can the 137 chain decode ORBCOMM in
+  Meteor gaps? Findings: `orbcomm_stx_auto` is live-only + won't stop cleanly
+  (SIGKILL); the loud 137.6 carriers are **fixed local RFI** (numpy STFT drift =
+  0.0 Hz/s), NOT the sats; and my first recording was in a **pass GAP** (no bird
+  overhead). Built `orbcomm_predict.py` (seeds 17 OG2 TLEs from ivanstanojevic
+  [browser UA + page-size ≤100] + pyorbital passes) and `shift_chan/drift/bandscan.py`.
+  Recorded the **FM108+FM116 overlap near TCA** (67°/74°) → offline `satdump
+  orbcomm_stx` file-mode sweep → **137.7125 MHz = 75.6 KB framed STX** (6300
+  12-byte packets, ~66% fill / 34% data). Lesson: **trust the DECODER, not
+  spectrum peak-tracking** (STX = a ~5 kHz DPSK hump, invisible to a peak finder).
+  No plaintext (subscriber payloads scrambled/proprietary).
+- **NEW `wxsat-orbcomm.service`** (goes.srvr): gated daemon — when a ≥40° OG2
+  pass is near TCA and the Meteor chain is free (rtl_tcp CLIENT + status gating
+  like the survey), records 120 s, sweep-decodes the plan channels offline,
+  publishes packet stats to MQTT `sdr/wxsat/orbcomm/latest` + `orbcomm.json`
+  (:8078). Runs as the radio user (shared satdump/TLE ctx); systemd injects the
+  fleet MQTT creds from the root-600 `sdr-fleet/mqtt.env`. Caught FM113/FM119
+  autonomously (0 frames — birds transmit on-demand + hop channels).
+- **ORBCOMM panel on `radio.rg2.io/wxsat`** (radio repo branch
+  `orbcomm-wxsat-panel`, `ca8b8cd`): `/api/wxsat/orbcomm` proxy (mirrors
+  downtime) + an "ORBCOMM decodes" panel (sat/channel/elev, packets,
+  data-vs-fill %, KB framed, packet-type pills, recent table).
+- **Provisioner fold-in** (`63bb8bd`): `modules/pi-wxsat` §5c ships both scripts
+  + the unit (mirrors downtime §5b); `main.tf` templatefile + `radio_user`.
+  `terraform validate` PASSES. **taint+apply of
+  `module.pi_wxsat.null_resource.provision[0]` OWED** (also clears the
+  still-owed downtime re-apply) — the apply was permission-blocked; the live
+  service runs from `/home/rgardner` until the apply relocates it to
+  `/opt/wxsat-pi`.
+- **Deferred**: YoLink LoRa activity detector on DAVIS1 — blocked on the user
+  triggering gates for ground truth ([[yolink-lora-detector-todo]]). YoLink is
+  proprietary AES LoRa (NOT LoRaWAN, not rtl_433-decodable) → RF gets event
+  TIMING only. Sibling win: Ecowitt WH57/WH51 (lightning/soil) ARE
+  rtl_433-decodable @915 FSK, need a 915-tuned antenna near the gear.
+
+## 2026-07-12 PM — USB reconcile; 433 hunt; ism433 4-band; staged 4-way/bias-tee plan
+
+Evening session on `feat/meteor-back-to-goes` (+ sdr-fleet main).
+
+- **LoRa chirp soak (ISM001, 906.875 MHz, 15 min): CONFIRMED** — on-site
+  Meshtastic/LoRaWAN nodes at +46–50 dB, chirp structure visually verified
+  (215 bursts, 39 long packets). Summary retained at `sdr/demo/lora/summary`.
+  SDR = survey tool; an SX1262 node is the right *receiver* if wanted.
+- **NEW `wxsat-downtime.service` on goes.srvr (LATE PM)** — the Meteor
+  antenna/LNA now surveys the 137 band BETWEEN passes: 60 s grab off the
+  localhost `wxsat-rtltcp` :1234 every 10 min → ORBCOMM **Doppler tracks**
+  (sky-view proof — first cycle caught a live bird at 137.61, −25…−265 Hz/s,
+  34 dB), fixed-carrier RFI watch, and floor/clip chain-health trend (a
+  Sawbird power loss shows as a floor collapse). Gated HARD per the
+  2026-07-12 incident: `/run/wxsat/wxsat_status.json` (capturing/next-pass
+  AOS−180 s guard) + an idle-socket check re-verified before connecting.
+  Outputs: MQTT `sdr/wxsat/downtime/latest` (retained) + `/signals` events;
+  `downtime.json` on the :8078 static server → rack tuner `/api/wxsat/downtime`
+  (30 s cache) → **"Downtime survey" table on radio.rg2.io/wxsat** (radio repo
+  `ed35b19`). Provisioner-integrated (`provision-wxsat.sh.tpl` §5b + main.tf);
+  deployed live via SSH (identical content) — **taint+apply of
+  `module.pi_wxsat.null_resource.provision[0]` still owed** (autonomous apply
+  was permission-blocked; tree already rsync'd + validated on thebeast).
+  Watch item: first automatic yield around the 03:57 CDT M2-4 pass.
+
+- **rf-inventory ↔ physical USB reconcile (rev 11 live + `7221dd0`).** Passive
+  sysfs/`lsusb -t` sweep of all 4 SDR hosts vs the registry. Fixed: the **ex-GOES
+  PoE hub now lives on radio.srvr bus3** ("Attic SDR hub #2": dx-R2 p1, AIS001 p3,
+  RTL8153/PoE p4, uplink edge added); goes.srvr is **hub-less with the buses
+  swapped in the drawing** (Meteor 74111838 = bus1, GOES 47360874 = bus3, both
+  direct); two NEW burned SMArTee XTRs discovered and registered — **ISM001**
+  (attic hub p2) + **DAVIS1** (beelink bus1) → devices.json seats `rtl-ism` /
+  `rtl-davis` (present:false, inert); adsb serials updated to the 2026-07-12 burn
+  (ADSB1090/ADSB978); dx-r2/airspy-r2 `usb_controller` corrected. `.92`'s
+  devices.json checkout refreshed → drift = exactly the two intentional
+  unprovisioned chips. `terraform validate` on thebeast: PASS (tree rsync'd).
+- **433.92 hunt — the chatty LaCrosse went off-air.** Timeline: DAVIS1 (E4000,
+  indoor) 2h+ = 0 events; NWR001 (R820T, 5-min borrow; `indoor-sdr-watch.timer`
+  paused first, `/wx.mp3` dark ~5½ min, self-healed) = 0; ISM001 (E4000, attic,
+  the whip that logged **LaCrosse-TX141Bv3 id 10, 912 events @ −12 dB** on the
+  AIS001 mule that afternoon) = 0 at `-g 42` AND auto-gain; finally **AIS001
+  (R828D) itself = 0 in 3 min** → the sensor stopped transmitting; E4000
+  provisionally cleared. Standing discriminator: LaCrosse reappearing in the
+  ism433 log proves the E4000 at 433. (Auto-gain detour was moot — E4000 auto
+  gain lands uselessly low in rtl_433, `-g 42` is deliberate.) AIS borrow order
+  that works: stop .83 `ais-watch.timer` → `ais.service` → radio `rtltcp@`;
+  restore reverse; verify by AIS-catcher CPU (~6%), never "connected".
+- **Fleet roles returned to namesakes (sdr-fleet `f263cca`)**: ISM001@attic =
+  ism433, DAVIS1@sdr-indoor = davis (**rtldavis decoding the ISS indoors**,
+  packets every 2.56 s), NWR001 untouched. Deployed to all 4 agents + fleetd;
+  agent 0.2.0's reconcile handled both role restarts cleanly.
+- **ism433 is now a 4-band survey (sdr-fleet `e99a596`)**: profile default
+  **433.92 / 915 / 345 / 315 MHz, 60 s hop** (`RTL433_FREQS`/`RTL433_HOP`
+  overridable per host; one freq = no hop); host env carries only `-g 42`;
+  `conf/ism433-915hop.conf` deleted (superseded).
+- **STAGED: discone 4-way + ISM001-tee-powers-LaNA (`dfc4475` + rf-inventory
+  rev 13 + fleet.yaml `19996f5`).** Seat plan p1=R2 (gains back UP ~7 dB at
+  install), p2=ISM001 on the **power-pass** port, NO DC block — the always-hot
+  XTR tee powers the LaNA through the splitter LNB-style, freeing the PoE→USB
+  splitter; p3=incoming RTL v4 as the **dedicated VDL2 seat** (direct-drive
+  dumpvdl2 kills the vdl2_feed.py resampler); p4=term/ka9q. GATE: the 4-way must
+  be SINGLE-port power-pass (all-port-pass = 4.5 V into the 75 Ω terminators +
+  the R2, over the XTR's ~180 mA budget). DC blocks ordered for any other XTR
+  seat. Once live: pin ISM001 to radio — it becomes load-bearing for the whole
+  discone bank. Noted for later: the dx-R2 is the fleet's biggest
+  strength-mismatch (HF specialist on single-station FM) — revisit when the V4
+  lands.
+
 ## 2026-07-11 — rf-inventory USB/PoE; NOAA off discone; AIS→attic; HF+ AM
 
 Big attic-RF reorg day. All LIVE + merged to `main` (PRs #20–#23).
