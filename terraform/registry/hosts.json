@@ -1,0 +1,80 @@
+{
+  "_comment": "Pi HOST registry — the recreate-any-host source of truth for tools/pi-burn/. One entry per bare-metal Pi. devices.json maps dongles; this maps the HOSTS they plug into. net.mode wifi = NetworkManager profile for the 'servers' SSID (PSK from ~/.config/pi-burn/secrets.env, never git); eth = static wired profile AND wlan disabled (platform rule: wlan0 OFF on wired nodes — ARP flux). Network constants observed live 2026-07-15: gateway 192.168.6.1, DNS 192.168.6.53 + 192.168.6.52, search domain 'srvr'. NOTE: existing hosts historically got their fixed IPs via UniFi DHCP reservations (by MAC); pi-burn bakes the same IP statically so a replacement board (new MAC) comes up at the known address with no UniFi step. 'provisioning' = what to run AFTER first boot (runbook doc, not executed by pi-burn). 'handbuilt' = hand-built-from-source toolchains the terraform provisioners refuse to rebuild — the honest recreate gap per host.",
+  "net_defaults": {
+    "gateway": "192.168.6.1",
+    "dns": ["192.168.6.53", "192.168.6.52"],
+    "search": "srvr",
+    "wifi_ssid": "servers"
+  },
+  "hosts": {
+    "spot1": {
+      "fqdn": "spot1.srvr",
+      "model": "pi-zero2w",
+      "net": { "mode": "wifi", "ip": "192.168.6.60/24" },
+      "role": "spot-test",
+      "provisioning": [],
+      "handbuilt": [],
+      "notes": "Portable antenna-spotting host; generic rtl_tcp source. 512MB — keep it a source, not a decoder. IP .60 pinged free 2026-07-15; add a UniFi DNS entry for spot1.srvr or use the IP."
+    },
+    "cm4": {
+      "fqdn": "cm4.srvr",
+      "model": "cm4-emmc",
+      "net": { "mode": "wifi", "ip": "192.168.6.61/24" },
+      "role": "spot-test",
+      "provisioning": [],
+      "handbuilt": [],
+      "notes": "CM4 WITH eMMC — flash via rpiboot/usbboot (docs/pi-bootstrap.md), NOT an SD card. Needs a carrier board; switch net.mode to eth (and re-burn or nmcli) if deployed wired. Wireless requires a CM4 wireless variant — verify the module has the antenna option. IP .61 pinged free 2026-07-15."
+    },
+    "radio": {
+      "fqdn": "radio.srvr",
+      "model": "pi5",
+      "net": { "mode": "eth", "ip": "192.168.6.18/24" },
+      "role": "acquisition",
+      "provisioning": [
+        "module.pi_acquisition (terraform taint + apply on thebeast)",
+        "module.pi_wxsat (wxsat-rtltcp :1235 + scheduler; var.wxsat_host)",
+        "sdr-fleet/deploy/deploy-agent.sh radio.srvr"
+      ],
+      "handbuilt": ["SoapySDR", "SoapySDRPlay3", "SatDump"],
+      "notes": "THE live radio host (attic, PoE, 2 powered hubs, 5 SDRs). wlan0 must stay OFF (ARP flux). Recreate gap: SoapySDR + SoapySDRPlay3 must be source-built BEFORE module.pi_acquisition is useful (it install-if-absents only the Soapy plugins around them). Forced-command keys (r2-bounce, id_ais_bounce, id_wxsat) are MANUAL authorized_keys entries — re-add per docs/pi-bootstrap.md."
+    },
+    "goes": {
+      "fqdn": "goes.srvr",
+      "model": "pi5",
+      "net": { "mode": "eth", "ip": "192.168.6.134/24" },
+      "role": "goes-decode",
+      "provisioning": [
+        "module.pi_goes (goes.service keep-if-absent + SD prune)",
+        "module.pi_wxsat historically hosted here when Meteor is on this Pi",
+        "sdr-fleet/deploy/deploy-agent.sh goes.srvr",
+        "restart goes-pull.timer on .85 after the host returns"
+      ],
+      "handbuilt": ["SatDump"],
+      "notes": "Outside pool-side box on the Garage UDB (192.168.4.65 uplink — link flaps look like a dead Pi). Pi 5: usb_max_current_enable=1 in /boot/firmware/config.txt when running two dongles on the PoE HAT. Recreate gap: SatDump v1.2.2 source build (see satdump-version-drift — pin one commit when rebuilding)."
+    },
+    "p24": {
+      "fqdn": "p24.srvr",
+      "model": "pi4",
+      "net": { "mode": "eth", "ip": "192.168.6.141/24" },
+      "role": "adsb-decode",
+      "provisioning": [
+        "module.pi_adsb (readsb 1090 + dump978-fa; serial-strict)",
+        "sdr-fleet/deploy/deploy-agent.sh p24 (fleet-managed host)"
+      ],
+      "handbuilt": [],
+      "notes": "Attic, PoE. Decode-only; ships Beast/UAT to adsb-feeder LXC .86. Was Raspbian 11 (Python 3.9 floor) — a recreate-burn upgrades it to current RPi OS; module.pi_adsb should cope but re-verify readsb/dump978 packaging. scoreboard.srvr still pulls p24:30003."
+    },
+    "weather2": {
+      "fqdn": "weather2.srvr",
+      "model": "pi-zero",
+      "net": { "mode": "wifi", "ip": "192.168.6.32/24" },
+      "role": "weather-collector",
+      "provisioning": [
+        "module.pi_weather (weewx collector + Litestream WAL push to .87)",
+        "re-pair the Davis Vantage BT serial (rfcomm) — hardware step"
+      ],
+      "handbuilt": [],
+      "notes": "Original Pi Zero W (armhf ONLY — pi-burn's arm64 default image will NOT boot it; use --os-image with an armhf RPi OS Lite image). Wifi on wlan0 .32 confirmed live 2026-07-15. Collection must stay on this node: Vantage DMPAFT only works over local BT serial."
+    }
+  }
+}

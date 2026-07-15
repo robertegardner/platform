@@ -203,6 +203,10 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   namespace + domain ownership)
 - `tools/capture-iq.py` — remote-IQ capture/measure helper (the transport-proof
   harness)
+- `tools/pi-burn/` — burn an SD card (or CM4 eMMC via rpiboot) that bootstraps
+  a fresh Pi into the platform's SSH/provisioning contract; host identities in
+  `terraform/registry/hosts.json` (recreate-any-host registry); runbook
+  `docs/pi-bootstrap.md`; secrets in untracked `~/.config/pi-burn/secrets.env`
 - container resource + Proxmox provider: copy the pattern from homelab-monitor's
   `module.monitoring` — do not re-derive the provider/token wiring
 
