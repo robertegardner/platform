@@ -4,6 +4,45 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-15 — pi-burn: SD-card bootstrap workflow (branch open, awaiting first burn)
+
+Branch **`feat/pi-burn-bootstrap`** (9c88a6c, UNMERGED — merge after the first
+hardware burn passes). Fills the imaging gap: nothing could turn a blank SD
+card into a platform-ready host, and no host was recreatable if its card died.
+
+- **`tools/pi-burn/pi-burn.sh <host> --device /dev/sdX | --img-out f.img`** —
+  customizes ONLY the FAT boot partition of the official RPi OS Lite arm64
+  image (rpi-imager firstrun mechanism: `systemd.run=/boot/firstrun.sh`
+  cmdline hook + `/usr/lib/userconf-pi/userconf`). First boot → `rgardner` +
+  NOPASSWD sudo, deploy+codeserver keys, static IP (wifi = **servers** SSID /
+  eth = wired + wifi radio parked), TZ+locale; then `platform-bootstrap`
+  oneshot (re-runs each boot until done-marker) apt-installs the SDR baseline
+  (rtl-sdr, DVB blacklist, usbfs) and pings ntfy.bobgardner.org/`platform-bootstrap`.
+  Image cached+sha256-verified in `~/.cache/pi-burn/`.
+- **`terraform/registry/hosts.json`** — recreate-any-host registry: radio/goes/
+  p24/weather2 seeded (+ per-host `provisioning` lists and `handbuilt` gaps —
+  a burn does NOT restore radio's SoapySDR/SDRPlay3 or goes' SatDump), plus NEW
+  **spot1=192.168.6.60** (Zero 2 W, wifi) and **cm4=192.168.6.61** (eMMC).
+  Net facts baked: gw .1, DNS .53/.52, search `srvr`. NOTE: legacy hosts got
+  fixed IPs via UniFi DHCP reservations; pi-burn bakes them STATIC instead
+  (replacement board = new MAC, zero UniFi steps).
+- **`docs/pi-bootstrap.md`** — runbook: blank-card, CM4-with-eMMC (nRPIBOOT
+  jumper → `rpiboot` → eMMC as USB disk → same `--device` path),
+  recreate-dead-host (incl. radio.srvr's manual forced-command keys).
+- Verified: shellcheck-clean; dry-run built spot1 (wifi) + radio (eth) images
+  from the real Trixie 2026-06-18 release and inspected the boot partitions.
+
+**RESUME (user burns a card in the next days):**
+1. `~/.config/pi-burn/secrets.env` with `WIFI_PSK='...'` — **QUOTE values**
+   (bash-sourced; an unquoted `$6$` hash dies under set -u).
+2. Pass SD reader to codeserver → `tools/pi-burn/pi-burn.sh spot1 --device /dev/sdX`.
+3. Acceptance: ntfy ping on topic `platform-bootstrap` →
+   `ssh rgardner@192.168.6.60 'hostname && sudo -n true'` →
+   `/var/lib/platform-bootstrap.done` → `rtl_test -d 99` with a dongle.
+4. Pass → merge `feat/pi-burn-bootstrap` to main. Fail → journalctl -u
+   platform-bootstrap on the host (SSH comes up even when apt failed).
+5. User owes: UniFi DNS for spot1/cm4.srvr (IPs work regardless).
+
 ## 2026-07-13 — wx-page: unified weather page LIVE (wx.rg2.io pending NPM)
 
 New `modules/wx-page` LXC (vmid 912, 192.168.6.96 — INITIALLY 192.168.6.95, which collided with authentik-vm; that IP lives in homelab-monitor's docs/inventory.md, not this repo's variables. IP picks must check that inventory. Operator moved the container; tf reconciled): wx.py aggregator (MQTT sdr/davis
