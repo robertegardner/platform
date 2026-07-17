@@ -4,6 +4,47 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-17 — HD Radio (nrsc5) phase 0: NO HD in the Cape market — feature SHELVED
+
+Goal was HD Radio on the FM tuner (user believed KRCU 90.9 = HD). Phase 0
+capture proof + full-band survey says **no station receivable from the attic
+transmits IBOC at all** — shelved before any build. Bank of record:
+
+- **Evidence (3 independent):** (1) 25 s dx-R2 captures of 90.9 at two gains —
+  the IBOC sideband region (±129.4–198.4 kHz) is within 0.4 dB of the empty
+  adjacent spectrum; (2) KGMO 100.7 (strong, ~26 dB visible dynamic range,
+  would show even legacy −20 dBc HD plainly) equally flat; (3) the Xperi
+  directory returns "no stations found" for 63701. Full-band survey
+  (**NEW `tools/hd-band-survey.py`**, run from .84): 11 receivable stations
+  88.5–106.1, every IBOC step < 1 dB → all analog. nrsc5 file-mode ran our
+  resampled cs16 without complaint but had nothing to sync to (68-byte WAV).
+- **Survey metric lesson:** "sideband level above floor" false-positives on
+  every strong analog station (own-skirt energy + a floor estimate dragged
+  low by the passband-edge rolloff — first survey pass flagged 96.5's skirt
+  as HD). The discriminator is the **cliff edge**: IBOC OFDM plateaus stop
+  dead at 198.4 kHz (10–20 dB step into 215–285 kHz); analog skirts decay
+  smoothly (step ≈ 0). Require the step on BOTH sidebands.
+- **Pipeline facts proven for whenever HD appears:** clean 2 Msps CS16 borrow
+  captures off the served dx-R2 (capture-iq.py, 0 overflow, prot=tcp); scipy
+  `resample_poly(iq, 11907, 16000)` → exactly nrsc5's 1,488,375 sps (the
+  vdl2_feed pattern; 25 s resamples in seconds on .84, scipy 1.11.4 already
+  there); `nrsc5 -r <f> --iq-input-format cs16 <program>` — file mode takes
+  program ONLY (adding a frequency arg = usage error). nrsc5 already built on
+  .84. Device borrow procedure = stop `fm-watch.timer`+`sdr-fm@active`,
+  capture, **fresh `sdr-source@dx-r2` bounce on the Pi**, reset-failed+start.
+- **Shelved design (approved, unbuilt) — "Approach A"** if HD ever lights up:
+  wbfm_stream.py stays the single SoapySDR client + gains a non-blocking
+  drop-on-overrun raw-IQ tee (FIFO); sidecar `hd_feed.py` resamples 2M→
+  1.488375M → nrsc5 stdin, parses lock/SIG/PSD into
+  `/run/sdr-streams/hd_status.json`; small audio mux ahead of the existing
+  ffmpeg→Icecast crossfades analog↔HD (analog-first, blend on lock, fall back
+  on loss); auto on every tune, full subchannel picker in app.py
+  (`/api/hd/*`; subchannel switch = bounce nrsc5 with a new program number).
+  Rejected: monolith in wbfm_stream (HD bug risks live FM), rtltcp-bridge +
+  `nrsc5 -H` (rtl_tcp single-client too, CU8 throws away 14-bit SNR, still
+  needs the resampler).
+- Live `/fm.mp3` verified restored after each borrow window (200 audio/mpeg).
+
 ## 2026-07-13 — wx-page: unified weather page LIVE (wx.rg2.io pending NPM)
 
 New `modules/wx-page` LXC (vmid 912, 192.168.6.96 — INITIALLY 192.168.6.95, which collided with authentik-vm; that IP lives in homelab-monitor's docs/inventory.md, not this repo's variables. IP picks must check that inventory. Operator moved the container; tf reconciled): wx.py aggregator (MQTT sdr/davis
