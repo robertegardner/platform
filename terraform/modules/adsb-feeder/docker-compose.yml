@@ -64,7 +64,7 @@ services:
     image: ghcr.io/sdr-enthusiasts/docker-flightradar24:latest
     container_name: fr24feed
     restart: unless-stopped
-    env_file: /etc/adsb-feeder/feeders.env   # FR24KEY, FR24_SHARING_KEY_UAT, UATHOST, UATPORT
+    env_file: /etc/adsb-feeder/feeders.env   # FR24KEY, FR24KEY_UAT, UATHOST, UATPORT
     environment:
       - TZ=America/Chicago
       - BEASTHOST=ultrafeeder

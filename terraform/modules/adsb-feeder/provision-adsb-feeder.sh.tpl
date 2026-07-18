@@ -82,10 +82,12 @@ UAT_RECEIVER_HOST=${p24_host}
 #
 # --- FlightRadar24 (fr24 sidecar) — dual keys: 1090 + UAT direct from the
 # dongle host. NOTE: fr24 needs raw UAT and ultrafeeder does not re-serve it,
-# so UATHOST still names the host carrying ADSB978 — the ONE remaining
-# dongle-location reference; update it if that dongle migrates. ---
+# so UATHOST names the host carrying ADSB978 (same caveat as UAT_RECEIVER_HOST
+# above; update both if that dongle migrates). The var MUST be FR24KEY_UAT —
+# the image's fr24uat-feed gates on exactly that name (the earlier
+# FR24_SHARING_KEY_UAT was never read, so UAT silently never fed). ---
 FR24KEY=__FR24_KEY__
-FR24_SHARING_KEY_UAT=__FR24_KEY_UAT__
+FR24KEY_UAT=__FR24_KEY_UAT__
 UATHOST=${p24_host}
 UATPORT=30978
 EOF
