@@ -1,5 +1,12 @@
 # AIS Multi-Service Feeding (docker-shipfeeder) Implementation Plan
 
+> **ERRATA (post-execution):** two code blocks below are superseded — the
+> templates in git are canonical. (1) Tasks 3/5: the `-u` relay clause must come
+> LAST, after `STATION` (LAT/LON/STATION are `-N` sub-settings; the order shown
+> below crash-loops AIS-catcher) — fixed in commit 0a9348c. (2) Tasks 2/4:
+> `AISCATCHER_SHAREDATA=false` is a no-op in the shipfeeder image (AIS-catcher
+> shares by default); use `AISCATCHER_EXTRA_OPTIONS=-X off` — commit e76fbd6.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Fan the platform's AIS decode out to multiple aggregators (MarineTraffic, VesselFinder, AISHub, ShipXplorer, ...) via a shipfeeder container on .86, fed by a UDP NMEA relay from the existing AIS-catcher on .83.

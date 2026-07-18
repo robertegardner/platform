@@ -57,8 +57,9 @@ docker) and docker-on-.83 (new surface area in a hand-tuned LXC).
 - New env vars in `ais.env`: `AIS_RELAY_HOST` (default `192.168.6.86`) and
   `AIS_RELAY_PORT` (default `10110`). `ais.sh` appends
   `-u $AIS_RELAY_HOST $AIS_RELAY_PORT` when `AIS_RELAY_HOST` is non-empty;
-  empty disables the relay. Defaults live in `ais.sh` (`:-` expansion) so the
-  relay works even on boxes whose live `ais.env` predates the vars.
+  empty disables the relay. Defaults live in `ais.sh` (bare-`-` expansion, so
+  explicit-empty disables while unset defaults on) and the relay works even on
+  boxes whose live `ais.env` predates the vars.
 - Both files are keep-if-absent and exist live on .83, so implementation
   updates `provision-scanner.sh.tpl` AND applies the same edit live on .83
   (same drill as the 2026-07-17 UAT fixes), then `systemctl restart

@@ -1,4 +1,4 @@
-# adsb-feeder — the aircraft-data hub: a 4-container sdr-enthusiasts stack.
+# adsb-feeder — the aircraft-data hub: a 5-container sdr-enthusiasts stack.
 #   ultrafeeder : readsb (aggregator) + tar1090 + MLAT + ADSB-Exchange (native,
 #                 via ULTRAFEEDER_CONFIG). Ingests p24's 1090 Beast + 978 UAT.
 #   piaware     : FlightAware feeder (proprietary → its own container), reads
