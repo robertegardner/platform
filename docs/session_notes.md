@@ -36,9 +36,21 @@ deployed live (monitor_stream.py + monitor-tune.sh are keep-if-absent):
   without re-tuning does nothing. Icecast burst-on-connect is ~256 KB — don't
   mistake a first-6-seconds curl rate for stream overproduction.
 
-Open: adaptive noise-floor squelch (would kill per-channel hand-tuning);
-consider the same accumulate-reads pattern for wbfm_stream on .84 if its CPU
-ever matters.
+**Adaptive noise-floor squelch — BUILT same session** (branch
+`feat/adaptive-squelch` + scanner repo commit 257271b, live on .83):
+`MON_SQUELCH_DB` = dB above a minimum-statistics floor (min carrier over a
+30 s ring of 12 x 2.5 s sub-window minima; immune to <30 s
+transmissions/bursts, re-tracks gain steps in <=30 s, force-closes stuck
+carriers ~30 s). GUI slider is now the margin: 0-150 -> 0-18 dB (shown in
+dB; applies on tune POST as before); scanner-api writes BOTH vars so either
+monitor_stream generation works, absolute MON_SQUELCH = legacy/rollback.
+Floor/thresh logged every 60 s. Measured on 133.650: true min-floor 0.0038
+(the earlier "0.004-0.007" was mid-decay); burst immunity matching the 0.019
+hand-tune = 14 dB = slider ~117 (95/11.4 dB let 0.015+ bursts through).
+Caveat: a gain step-up bigger than the margin opens the gate for <=30 s
+until re-track (level-only ambiguity). Sim `adaptive_sim.py` pattern in
+scratchpad; consider the accumulate-reads fix for wbfm_stream on .84 if its
+CPU ever matters.
 
 ## 2026-07-17 — HD Radio (nrsc5) phase 0: NO HD in the Cape market — feature SHELVED
 
