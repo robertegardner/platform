@@ -108,6 +108,10 @@ AISHUB_UDP_PORT=
 MYSHIPTRACKING_UDP_PORT=
 SHIPXPLORER_SHARING_KEY=
 SHIPXPLORER_SERIAL_NUMBER=
+# ShipXplorer alternative to key/serial (AirNav refuses container keygen —
+# apply at shipxplorer.com/addcoverage instead): bare port = hub.shipxplorer.com.
+# Set EITHER this OR key+serial, never both (duplicate feed).
+SHIPXPLORER_UDP_PORT=
 APRSFI_FEEDER_KEY=
 APRSFI_STATION_ID=
 SHIPFINDER_SHAREDATA=
