@@ -95,11 +95,13 @@ UATPORT=30978
 # For the *_UDP_PORT services the service-assigned port number IS the station
 # credential (register the station on each site to get it). Priority: the big
 # three (MarineTraffic / VesselFinder / AISHub). aiscatcher.org sharing stays
-# on scanner-compute (.83) — leave AISCATCHER_SHAREDATA false (no double-feed).
+# on scanner-compute (.83) — AISCATCHER_EXTRA_OPTIONS=-X off is REQUIRED to
+# prevent double-feed (AIS-catcher defaults sharing ON, and the image's
+# AISCATCHER_SHAREDATA=false is a no-op that never emits -X off).
 STATION_NAME=RG-KCGI-AIS
 FEEDER_LAT=__LAT__
 FEEDER_LONG=__LON__
-AISCATCHER_SHAREDATA=false
+AISCATCHER_EXTRA_OPTIONS=-X off
 MARINETRAFFIC_UDP_PORT=
 VESSELFINDER_UDP_PORT=
 AISHUB_UDP_PORT=
