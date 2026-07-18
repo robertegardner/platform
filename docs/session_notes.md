@@ -4,6 +4,51 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-17 PM — AIS multi-service fan-out via docker-shipfeeder — LIVE (branch `feat/ais-shipfeeder`)
+
+`shipfeeder` container (5th service in the .86 adsb-feeder compose): ingests
+UDP NMEA on **:10110**, diagnostic UI on **:8101** (no NPM host — `ais.rg2.io`
+stays the canonical UI/decode, on .83). All feed slots (MarineTraffic,
+VesselFinder, AISHub, ShipXplorer, …) are **blank in
+`/etc/adsb-feeder/feeders.env`** pending station registrations — operator
+follow-up, priority **MarineTraffic → VesselFinder → AISHub**: register on
+each site, fill the slot, then `cd /opt/adsb-feeder && docker compose up -d
+--force-recreate shipfeeder`.
+
+On .83, `ais.sh`/`ais.env` gained a live-edited + templated NMEA relay:
+`AIS_RELAY_HOST`/`AIS_RELAY_PORT` (empty host disables), rendered as a `-u`
+clause on the AIS-catcher command line. **Ordering matters** — the `-u`
+clause must come **LAST**, after the `-N` block (LAT/LON/STATION are `-N`
+sub-settings, not standalone flags); the plan's original placement
+crash-looped `ais.service` (recovered safely, fixed in `0a9348c`). Decode /
+UI / watchdog / aiscatcher.org community share on .83 are untouched.
+
+Three fixes found during build/verification, all applied live + committed:
+- **`e76fbd6`** — `.86` shipfeeder needs `AISCATCHER_EXTRA_OPTIONS=-X off`.
+  `AISCATCHER_SHAREDATA=false` is a **no-op** in this image; AIS-catcher
+  shares to aiscatcher.org **by default**, so without `-X off` the container
+  held a live hub connection (double-feed risk alongside .83's own share).
+- **`0a9348c`** — the relay's `-u` clause ordering bug above.
+- **`ca7618c`** — `rtltcp@` on radio.srvr gained `TimeoutStopSec=5`. A wedged
+  `rtl_tcp` ignores SIGTERM, so a restart could block **90 s** — starving
+  `ais-watch`'s 15 s bounce window. **The watchdog's auto-recovery had NEVER
+  actually worked** ("WARN source bounce failed" in the journal, previously
+  unnoticed), and AIS was **silently dark ~12h** (Jul 17 from ~10:48 CDT).
+  Fix applied live on radio.srvr; the bounce path was re-tested from .83 and
+  now exits 0.
+
+**Verification nuance:** end-to-end relay was proven with **one injected
+AIVDM test frame** (`.83 /dev/udp` → shipfeeder counter 0→1) — the river was
+organically quiet right after the outage recovery. Decoder health was proven
+separately (~7% CPU @1536k). Organic vessel decode through the relay is
+still pending real traffic — **spot-check `ais.rg2.io` + the shipfeeder
+counter in the morning.**
+
+**Known quirk:** the shipfeeder container's builtin healthcheck reports
+"unhealthy" whenever no data has arrived for 60 s — this is expected/by
+design in relay-fed mode during sparse river traffic; nothing consumes that
+health status today, so it is not actionable on its own.
+
 ## 2026-07-17 — HD Radio (nrsc5) phase 0: NO HD in the Cape market — feature SHELVED
 
 Goal was HD Radio on the FM tuner (user believed KRCU 90.9 = HD). Phase 0
