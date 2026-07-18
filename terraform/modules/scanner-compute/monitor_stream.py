@@ -5,10 +5,13 @@ Generalizes atc_stream.py to the V1 "monitor" tuner: tune any VHF/UHF channel in
 NFM or AM (NOAA WX / Marine / EMS = NFM, aviation = AM), preempting P25. Reads the
 R2 via SoapySDR (remote:prot=tcp STREAM arg, the wbfm_stream pattern — rx_fm
 mangles SoapyRemote partial reads), demods, emits s16le mono @ 12.5 kHz on stdout
-for ffmpeg -> rack Icecast. Phase-continuous across reads; carrier squelch.
+for ffmpeg -> rack Icecast. Phase-continuous across reads; carrier squelch with
+hysteresis + hang (open at MON_SQUELCH, close at /1.5 after a 250 ms hang, ~8 ms
+gate ramp — a hard per-block zero chopped word endings and fluttered on fades).
 Per-sample IIR loops run post-decimation (12.5k) to stay cheap. numpy-only.
 
-Env: MON_FREQ (Hz), MON_MODE (am|nfm), MON_GAINS, MON_SQUELCH (carrier-level gate).
+Env: MON_FREQ (Hz), MON_MODE (am|nfm), MON_GAINS, MON_SQUELCH (carrier-level gate;
+0 disables).
 """
 import os
 import signal
@@ -27,6 +30,9 @@ STAGE1_CUT = 40_000.0
 AUDIO_CUT = 3_400.0
 OFFSET = 100_000.0                   # tune this far below the channel (off DC)
 DEEMPH_US = 75.0
+SQ_HYST = 1.5                        # close threshold = MON_SQUELCH / SQ_HYST
+SQ_HANG_SEC = 0.25                   # stay open this long after the carrier drops
+GATE_TAU_SEC = 0.008                 # gate open/close ramp (vs a hard zero)
 
 
 def lowpass(taps, cutoff, fs, dtype):
@@ -88,6 +94,12 @@ def main():
     deemph_z = np.float32(0)     # NFM de-emphasis
     out = sys.stdout.buffer
 
+    sq_close = squelch / SQ_HYST
+    gate_open = squelch <= 0.0   # squelch 0 = gate pinned open
+    gate_g = np.float32(1.0 if gate_open else 0.0)
+    gate_a = np.float32(np.exp(-1.0 / (AUDIO_RATE * GATE_TAU_SEC)))
+    hang_left = 0.0
+
     running = [True]
     def stop(*_):
         running[0] = False
@@ -107,6 +119,20 @@ def main():
         if len(ch) == 0:
             continue
         carrier = float(np.abs(ch).mean())
+        if squelch > 0.0:
+            if carrier >= squelch:
+                if not gate_open:
+                    sys.stderr.write(f"monitor: squelch OPEN carrier={carrier:.4f}\n")
+                gate_open = True
+                hang_left = SQ_HANG_SEC
+            elif gate_open:
+                if carrier >= sq_close:
+                    hang_left = SQ_HANG_SEC
+                else:
+                    hang_left -= len(ch) / RC
+                    if hang_left <= 0.0:
+                        gate_open = False
+                        sys.stderr.write(f"monitor: squelch close carrier={carrier:.4f}\n")
         if mode == "nfm":
             d = np.empty(len(ch), np.complex64)
             d[0] = ch[0] * np.conj(prev)
@@ -121,7 +147,13 @@ def main():
             voice = audio * 4.0
         else:  # am
             env = s3(np.abs(ch).astype(np.float32))       # 100k env -> 12.5k (carrier+voice)
-            agc = np.float32(0.9 * agc + 0.1 * max(carrier, 1e-4))
+            # AGC: fast attack, slow decay, FROZEN below the close threshold —
+            # tracking the between-calls noise floor made each call's first
+            # syllable blast until the loop re-settled.
+            if squelch <= 0.0 or carrier >= sq_close:
+                c = np.float32(max(carrier, 1e-4))
+                agc = np.float32(0.5 * agc + 0.5 * c) if c > agc \
+                    else np.float32(0.98 * agc + 0.02 * c)
             d = dc
             voice = np.empty(len(env), np.float32)
             for i in range(len(env)):                     # DC-block @ 12.5k
@@ -129,8 +161,13 @@ def main():
                 voice[i] = env[i] - d
             dc = d
             voice = voice / agc
-        if carrier < squelch:
-            voice = voice * 0.0
+        if squelch > 0.0 and len(voice):
+            # smoothed gate envelope toward 0/1 (closed-form one-pole ramp)
+            target = np.float32(1.0 if gate_open else 0.0)
+            genv = target + (gate_g - target) * gate_a ** np.arange(
+                1, len(voice) + 1, dtype=np.float32)
+            gate_g = genv[-1]
+            voice = voice * genv
         s16 = np.clip(voice * 9000.0, -32767, 32767).astype('<i2')
         out.write(s16.tobytes())
 
