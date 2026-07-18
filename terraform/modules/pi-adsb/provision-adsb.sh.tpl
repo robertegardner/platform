@@ -90,6 +90,15 @@ fi
 # skyaware978 stays too (re-enabled 2026-07-07): the rack's tar1090 merges 978
 # into the 1090 traffic, so this is the only UAT-only view (:8978). It's just a
 # second client on dump978's multi-client raw port — not an SDR consumer.
+# Restart=always drop-in (2026-07-17): dump978 now runs under sdr@ADSB978
+# (hotplug), so the vendor After=dump978-fa ordering is moot — at boot
+# skyaware978 can race dump978, fail its connect, and exit cleanly, leaving the
+# :8978 page serving with no data (AJAX 404). Keep retrying instead.
+install -d -m 0755 /etc/systemd/system/skyaware978.service.d
+if [ ! -f /etc/systemd/system/skyaware978.service.d/restart.conf ]; then
+  printf '[Service]\nRestart=always\nRestartSec=30\n' > /etc/systemd/system/skyaware978.service.d/restart.conf
+  systemctl daemon-reload
+fi
 systemctl enable skyaware978 >/dev/null 2>&1 || true
 systemctl restart skyaware978 2>/dev/null || true
 echo "    skyaware978: $(systemctl is-active skyaware978 2>/dev/null)"
