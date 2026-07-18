@@ -42,16 +42,27 @@ def lowpass(taps, cutoff, fs, dtype):
 
 
 class DecimFIR:
+    """Streaming polyphase FIR decimator. Computes ONLY the kept outputs
+    (sliding_window_view + matmul) and carries the decimation phase across
+    blocks — the old np.convolve path computed all D-1 discarded outputs per
+    stage and, with the per-sample np.exp NCO, saturated a core at 2.5 Msps
+    (SoapyRemote overflows -> audible glitches)."""
+
     def __init__(self, taps, decim, dtype):
-        self.h = taps
+        self.hrev = np.ascontiguousarray(taps[::-1])
         self.decim = decim
         self.hist = np.zeros(len(taps) - 1, dtype=dtype)
+        self.phase = 0
 
     def __call__(self, x):
+        if len(x) == 0:
+            return x
         buf = np.concatenate([self.hist, x])
-        y = np.convolve(buf, self.h, mode="valid")
-        self.hist = buf[-(len(self.h) - 1):]
-        return y[:: self.decim]
+        wins = np.lib.stride_tricks.sliding_window_view(buf, len(self.hrev))
+        y = wins[self.phase::self.decim] @ self.hrev
+        self.hist = buf[len(x):]
+        self.phase = (self.phase - len(x)) % self.decim
+        return y
 
 
 def main():
@@ -88,6 +99,9 @@ def main():
     raw = np.empty(2 * chunk, np.int16)
     nco_phase = 0.0
     nco_step = -2 * np.pi * OFFSET / HW_RATE
+    # one precomputed rotation table + a scalar phase per block, NOT a
+    # per-sample np.exp at 2.5 Msps (that alone ate most of a core)
+    nco_rot = np.exp(1j * nco_step * np.arange(chunk)).astype(np.complex64)
     prev = np.complex64(1)       # NFM discriminator continuity
     dc = np.float32(0)           # AM carrier DC estimate
     agc = np.float32(0.02)       # AM AGC
@@ -98,6 +112,7 @@ def main():
     gate_open = squelch <= 0.0   # squelch 0 = gate pinned open
     gate_g = np.float32(1.0 if gate_open else 0.0)
     gate_a = np.float32(np.exp(-1.0 / (AUDIO_RATE * GATE_TAU_SEC)))
+    gate_ramp = gate_a ** np.arange(1, 4096, dtype=np.float32)
     hang_left = 0.0
 
     running = [True]
@@ -112,9 +127,9 @@ def main():
             continue
         n = sr.ret
         iq = (raw[:2 * n:2].astype(np.float32) + 1j * raw[1:2 * n:2].astype(np.float32)) / 32768.0
-        ph = nco_phase + nco_step * np.arange(1, n + 1)
-        iq = (iq * np.exp(1j * ph)).astype(np.complex64)
-        nco_phase = float(ph[-1])
+        iq = iq.astype(np.complex64)
+        iq *= np.complex64(np.exp(1j * nco_phase)) * nco_rot[:n]
+        nco_phase = (nco_phase + nco_step * n) % (2 * np.pi)
         ch = s2(s1(iq))                       # 2.5M -> 100k channel
         if len(ch) == 0:
             continue
@@ -164,8 +179,7 @@ def main():
         if squelch > 0.0 and len(voice):
             # smoothed gate envelope toward 0/1 (closed-form one-pole ramp)
             target = np.float32(1.0 if gate_open else 0.0)
-            genv = target + (gate_g - target) * gate_a ** np.arange(
-                1, len(voice) + 1, dtype=np.float32)
+            genv = target + (gate_g - target) * gate_ramp[:len(voice)]
             gate_g = genv[-1]
             voice = voice * genv
         s16 = np.clip(voice * 9000.0, -32767, 32767).astype('<i2')
