@@ -90,6 +90,35 @@ FR24KEY=__FR24_KEY__
 FR24KEY_UAT=__FR24_KEY_UAT__
 UATHOST=${p24_host}
 UATPORT=30978
+#
+# --- shipfeeder (AIS multi-service fan-out) — blank slot = that feed is OFF.
+# For the *_UDP_PORT services the service-assigned port number IS the station
+# credential (register the station on each site to get it). Priority: the big
+# three (MarineTraffic / VesselFinder / AISHub). aiscatcher.org sharing stays
+# on scanner-compute (.83) — leave AISCATCHER_SHAREDATA false (no double-feed).
+STATION_NAME=RG-KCGI-AIS
+FEEDER_LAT=__LAT__
+FEEDER_LONG=__LON__
+AISCATCHER_SHAREDATA=false
+MARINETRAFFIC_UDP_PORT=
+VESSELFINDER_UDP_PORT=
+AISHUB_UDP_PORT=
+MYSHIPTRACKING_UDP_PORT=
+SHIPXPLORER_SHARING_KEY=
+SHIPXPLORER_SERIAL_NUMBER=
+APRSFI_FEEDER_KEY=
+APRSFI_STATION_ID=
+SHIPFINDER_SHAREDATA=
+VESSELTRACKER_UDP_PORT=
+SHIPPINGEXPLORER_UDP_PORT=
+AISFRIENDS_UDP_PORT=
+BOATBEACON_SHAREDATA=
+HPRADAR_UDP_PORT=
+RADARVIRTUEL_FEEDER_KEY=
+RADARVIRTUEL_STATION_ID=
+SDRMAP_STATION_ID=
+SDRMAP_PASSWORD=
+AIRFRAMES_STATION_ID=
 EOF
   chmod 0600 /etc/adsb-feeder/feeders.env
   echo "    wrote feeders.env TEMPLATE — FILL THE SECRETS before the stack will feed"
