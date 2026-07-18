@@ -13,6 +13,11 @@
 #                 (FEED=true) — acarsdec has a single net output, so the hub
 #                 is what makes local-display + feeding coexist. Correlates
 #                 with ultrafeeder's tar1090 aircraft (ADSB_URL in-compose).
+#   shipfeeder  : AIS multi-service fan-out (AIS-catcher inside). Ingests the
+#                 UDP NMEA relay from scanner-compute's (.83) ais.service and
+#                 feeds MarineTraffic/VesselFinder/AISHub/ShipXplorer/... —
+#                 blank env slot = feed off. ais.rg2.io (.83) stays the
+#                 canonical UI; :8101 here is diagnostics only.
 # All secrets + receiver location ride in /etc/adsb-feeder/feeders.env (keep-if-
 # absent, never committed). No USB — network ingest only. The sidecars reach the
 # aggregator by the compose service name `ultrafeeder`.
@@ -101,3 +106,21 @@ services:
       - /var/log
     depends_on:
       - ultrafeeder
+
+  shipfeeder:
+    image: ghcr.io/sdr-enthusiasts/docker-shipfeeder:latest
+    container_name: shipfeeder
+    hostname: shipfeeder
+    restart: unless-stopped
+    env_file: /etc/adsb-feeder/feeders.env   # STATION_NAME, FEEDER_LAT/LONG, per-service feed slots
+    ports:
+      - 8101:80          # AIS-catcher diagnostic web UI (no NPM host; ais.rg2.io on .83 is canonical)
+      - 10110:10110/udp  # NMEA in — ais.service on scanner-compute (.83) -u relay
+    environment:
+      - TZ=America/Chicago
+      # Listen-only ingest: the .83 AIS-catcher owns the rtl_tcp source (one
+      # client per device); no RTLSDR_DEVICE_SERIAL here => no local dongle.
+      - AISCATCHER_UDP_INPUTS=0.0.0.0:10110
+    tmpfs:
+      - /run:exec,size=64M
+      - /var/log
