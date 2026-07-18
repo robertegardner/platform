@@ -479,11 +479,13 @@ fi
 # explicitly EMPTY AIS_RELAY_HOST disables the relay, while a live ais.env
 # that predates the var still relays.
 RELAY_HOST="$${AIS_RELAY_HOST-192.168.6.86}"
+# NB: the -u relay clause must come LAST — LAT/LON/STATION are -N block
+# sub-settings, and an interposed -u swallows them ("unknown option: lat").
 exec AIS-catcher "$${IN[@]}" \
   -X "$${AIS_COMMUNITY_SHARE:-off}" -N "$AIS_WEB_PORT" \
-  $${RELAY_HOST:+-u "$RELAY_HOST" "$${AIS_RELAY_PORT:-10110}"} \
   $${AIS_LAT:+LAT $AIS_LAT} $${AIS_LON:+LON $AIS_LON} \
-  STATION "$${AIS_STATION_NAME:-Cape Girardeau}"
+  STATION "$${AIS_STATION_NAME:-Cape Girardeau}" \
+  $${RELAY_HOST:+-u "$RELAY_HOST" "$${AIS_RELAY_PORT:-10110}"}
 E
   chmod +x /opt/scanner-compute/ais.sh
 fi
