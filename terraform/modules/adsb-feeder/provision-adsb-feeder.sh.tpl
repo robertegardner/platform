@@ -75,6 +75,10 @@ READSB_EXTRA_ARGS=--net-uat-in-port=30978
 #
 # --- FlightAware (piaware sidecar) ---
 FEEDER_ID=__FEEDER_ID__
+# faup978 (UAT -> FA) reads raw UAT DIRECT from the dongle host — ultrafeeder
+# does not re-serve raw UAT. Same dongle-location caveat as UATHOST below:
+# update BOTH if the ADSB978 dongle migrates. (Port defaults to 30978.)
+UAT_RECEIVER_HOST=${p24_host}
 #
 # --- FlightRadar24 (fr24 sidecar) — dual keys: 1090 + UAT direct from the
 # dongle host. NOTE: fr24 needs raw UAT and ultrafeeder does not re-serve it,
