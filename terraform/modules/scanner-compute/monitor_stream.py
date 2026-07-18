@@ -121,11 +121,21 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
 
+    # SoapyRemote hands back ONE ~1006-element datagram per readStream call, so
+    # process per-read and the Python/numpy per-call overhead runs ~2500x/s and
+    # saturates the core. Accumulate to >=PROC_MIN (13 ms) before running DSP.
+    PROC_MIN = 32_768
+    fill = 0
     while running[0]:
-        sr = dev.readStream(st, [raw], chunk, timeoutUs=1_000_000)
-        if sr.ret <= 0:
+        sr = dev.readStream(st, [raw[2 * fill:]], chunk - fill, timeoutUs=1_000_000)
+        if sr.ret > 0:
+            fill += sr.ret
+            if fill < PROC_MIN:
+                continue
+        if fill == 0:
             continue
-        n = sr.ret
+        n = fill
+        fill = 0
         iq = (raw[:2 * n:2].astype(np.float32) + 1j * raw[1:2 * n:2].astype(np.float32)) / 32768.0
         iq = iq.astype(np.complex64)
         iq *= np.complex64(np.exp(1j * nco_phase)) * nco_rot[:n]
