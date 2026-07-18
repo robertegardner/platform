@@ -4,6 +4,42 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-18 — ATC monitor audio quality + monitor_stream perf (branch `feat/atc-audio-quality`, live on .83)
+
+User asked for ATC reception/voice-quality software tweaks, then "fix the
+overflow issue too" when the new logging exposed it. Three commits, all
+deployed live (monitor_stream.py + monitor-tune.sh are keep-if-absent):
+
+- **Squelch rework (`monitor_stream.py`):** hard per-block `voice*=0` →
+  hysteresis (close = open/1.5) + 250 ms hang + ~8 ms gate ramp; AM AGC now
+  fast-attack/slow-decay and FROZEN below the close threshold (it used to
+  track the between-calls noise floor → ~5x first-syllable blast). Gate
+  transitions log carrier to stderr — this is how you hand-tune per channel.
+- **ffmpeg voice chain (`monitor-tune.sh`):** demod fed lame raw before; now
+  highpass 250 / lowpass 2600, `afftdn` denoise, 4:1 compressor (+6 dB
+  makeup — levels near/far aircraft), 24k→32k mp3.
+- **Overflow root-cause (the "OOOO…" glued to journal lines = SoapyRemote
+  overflow markers, invisible pre-change because nothing ever wrote a
+  newline):** demod saturated a core at 2.5 Msps. Fixes: (1) polyphase
+  DecimFIR (sliding_window_view+matmul, only kept outputs, decim phase
+  carried across blocks) + precomputed NCO rotation table instead of
+  per-sample np.exp — 11.3x on .83; (2) **accumulate readStream to 32k
+  samples before DSP** — SoapyRemote returns ONE ~1006-element datagram per
+  call, so per-call Python overhead at ~2500 calls/s dominated everything.
+  Result: ~40% avg CPU (was pegged 90%+), 8 overflow chars/10 min (was
+  ~100/min). NB: `ps pcpu` is lifetime-avg and startup drains the 43 MB
+  socket window flat-out — use `top -bn3` for the real number.
+- **Hand-tune findings (133.650):** noise floor 0.004–0.007 but attic
+  RFI/impulse bursts hit 0.012–0.017 (spectral-flatness classifier on a 145 s
+  capture: every gate-open segment was static, zero voice) → MON_SQUELCH
+  0.019 ≈ GUI slider 95. GUI slider only applies on a tune POST — moving it
+  without re-tuning does nothing. Icecast burst-on-connect is ~256 KB — don't
+  mistake a first-6-seconds curl rate for stream overproduction.
+
+Open: adaptive noise-floor squelch (would kill per-channel hand-tuning);
+consider the same accumulate-reads pattern for wbfm_stream on .84 if its CPU
+ever matters.
+
 ## 2026-07-17 — HD Radio (nrsc5) phase 0: NO HD in the Cape market — feature SHELVED
 
 Goal was HD Radio on the FM tuner (user believed KRCU 90.9 = HD). Phase 0
