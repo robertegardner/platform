@@ -4,6 +4,34 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-07-19 — 978 UAT triage: skyaware978 boot fix + FR24 UAT re-signup (live on p24/.86, no repo code)
+
+"Why is 978uat not working again" → three separate findings, all resolved:
+
+- **The chain itself was healthy** — dump978 under `sdr@ADSB978` decoding,
+  both transport legs (ultrafeeder `uat_in` pull + p24 socat push) up, piaware
+  relaying to FA (sparse msgs are normal here; the ~65-min connect/close cycle
+  on p24:30978 is just readsb idling out between UAT traffic).
+- **skyaware978 dead after the 07-18 reboot:** vendor unit is
+  `WantedBy=dump978-fa.service`, a RETIRED unit since the sdr-fleet cutover —
+  nothing pulled it in at boot; the 07-17 manual start had masked it. The
+  `Restart=always` drop-in can't start a never-started unit. FIX (live
+  hand-state on p24): `systemctl add-wants multi-user.target
+  skyaware978.service` + start; verified aircraft.json serving on :8978.
+- **FR24 UAT had NEVER fed:** the fold-era `FR24KEY_UAT` was invalid (174
+  straight "Not found, check your key!" — UAT keys can't reuse the ADSB key;
+  the 07-17 rename fix only unmasked this). Ran the signup wizard **headless
+  on .86** (no Pi needed): one-shot container `--entrypoint /usr/bin/fr24feed
+  <image> --signup --uat`, answers piped through `script -qec` because the
+  wizard reads **/dev/tty not stdin**, stdin held open the whole run (on EOF
+  it spin-loops re-prompting — 19M lines in one probe; `timeout` kills the
+  docker client but NOT the container, `docker rm -f` the strays). Prompt
+  flow: email → key blank → lat/lon/alt-ft → yes → `2` (DUMP978-FA RAW TCP)
+  → 30978. New feeder **T-KCGI8** / key in feeders.env; recreated fr24 alone
+  (`compose up -d --no-deps --force-recreate fr24` — ultrafeeder untouched so
+  no `sdr@ADSB978` restart owed); verified config fetch OK, connected to
+  p24:30978, feed up, container healthy. FR24 account now 2/3 feeders.
+
 ## 2026-07-18 — ATC monitor audio quality + monitor_stream perf (branch `feat/atc-audio-quality`, live on .83)
 
 User asked for ATC reception/voice-quality software tweaks, then "fix the
