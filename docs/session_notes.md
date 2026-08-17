@@ -4,6 +4,46 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-08-16 — HA weather dashboard dark: EMQX RAM retainer wiped davis discovery (fixed + hardened; commits in sdr-fleet/hass-ai, no platform-repo code)
+
+Two-part investigation ("weewx not publishing mqtt" → "HA dashboard empty"),
+then the fix trio the user requested. All verified live.
+
+- **weewx was fine.** The Zero rebooted ~12:04 CDT (storm-era power blip),
+  weewxd crashed once on a not-yet-bound `/dev/rfcomm0`, BT to the Vantage
+  took until 12:44 to relink → ~40 min MQTT silence, self-healed. Verified
+  every layer: loop packets every ~2 s on `emqx2.srvr:1883` `weather/#`, AND
+  the Belchertown browser path (wss://me.bobgardner.org:8443/mqtt through
+  Cloudflare — HTTP/1.1 upgrade 101s; curl's h2 GET-upgrade 426 is a curl
+  artifact, not a fault). Console datalogger backfilled the archive (no gap).
+- **HA dashboard root cause:** the EMQX LXC (.39) rebooted **2026-08-12
+  20:40 CDT** and its retainer was the **default RAM store → every retained
+  message wiped**. Active publishers repopulated; the one-shot retained davis
+  HA-discovery configs (hass-ai `ha/weather/discovery.py`) did not. HA masked
+  it until ITS restart 08-16 09:33 CDT, then every `sensor.davis_*` came back
+  a `restored:true` unavailable ghost (templates → unknown) while
+  `sensor.weewx_*` (static MQTT yaml) stayed live. Diagnosis path: HA states
+  via the **wx-page (.96) `/etc/wx-page/wx.env` HA token** (NOT
+  supervisor-admin — /api/hassio 401s); broker had 300 retained discovery
+  configs, zero davis.
+- **Fixes (all three, user-directed):** (1) re-ran `discovery.py` — 14
+  configs retained, all 21 davis entities live in seconds; (2)
+  `/etc/emqx/emqx.conf` + `retainer.backend.storage_type = disc` (backup
+  `.bak-20260816`), broker restarted, verified disc + ~354 retained; (3)
+  **discovery-at-startup**: hass-ai `discovery.py --export` renders
+  `sdr-fleet/profiles/davis/discovery_configs.json`; `davis_mqtt.py`
+  publishes it retained qos 1 from **on_connect** (heals broker wipes with no
+  manual step; sensor_map.py stays canonical). TDD (3 new tests; 101 sdr-fleet
+  + 19 hass-ai green), deployed via `deploy-agent.sh radio.srvr`, journal
+  shows "republished 14 retained HA discovery configs". Pushed: sdr-fleet
+  `33c9588`, hass-ai `1f6dbc0`.
+- **Collateral catch:** the emqx restart re-wiped zigbee2mqtt's ~273
+  discovery configs (z2m subscribes to NO HA-status topic here — a birth-
+  message poke does nothing). Bounced it via MQTT
+  `zigbee/bridge/request/restart` → all republished, retained set back to
+  ~300 pre-incident level, now disc-backed. Memory:
+  [[emqx-ram-retainer-wipes-on-reboot]].
+
 ## 2026-07-19 — 978 UAT triage: skyaware978 boot fix + FR24 UAT re-signup (live on p24/.86, no repo code)
 
 "Why is 978uat not working again" → three separate findings, all resolved:
