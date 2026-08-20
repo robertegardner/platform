@@ -4,6 +4,43 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-08-20 — /wx.mp3 dark 16 DAYS (NWR001 USB wedge) → recovered + wx-watch escalation (PR #39 merged)
+
+"NOAA SDR isn't streaming" → the mount had been gone since **Aug 4 06:47
+UTC** and nothing alerted. Layer walk: `/wx.mp3` absent from .82 Icecast →
+`.84 wx-test-stream` in a 10 s crash loop (`rtlsdr_get_index_by_serial
+(NWR001) - -3`) → NWR001 absent from the .90 USB bus → beelink host dmesg:
+port 1-3 disconnect storm ending in the classic `-110`/`-62` never-
+enumerates wedge, first .84 failure the SAME MINUTE.
+
+- **Software revival is impossible for this wedge class** (all tried): sysfs
+  `usb1-port3/disable` toggle from the beelink HOST (root@.142 accepts
+  thebeast's `id_rsa_homelab`; sysfs is ro inside the LXC) restarts
+  enumeration but **VBUS never drops** — dongle keeps its wedged state at 5 s
+  and 30 s off; uhubctl: N100 root hub has **no PPPS**; usbreset needs a
+  device node (this wedge has none — unlike the 2026-07-05 hang-at-sampling
+  wedge usbreset cured). **USER CORRECTION (memory'd): wedges are NOT heat
+  death — every wedged dongle recovers on mains hard reset**; NWR001 lives in
+  the cool basement. Fix was physical: first replug missed (reseated the
+  DAVIS1 XTR on 1-1 twice — the two Nooelecs are hard to tell apart in situ;
+  NWR001 = NESDR SMArt v5 @ 1-3, whip coax), beelink cold boot + full reseat
+  landed it. Chain self-healed exactly as designed: mount back <1 min,
+  wx-alert SAME decoder reattached itself, DAVIS1/lora915 unharmed.
+- **Why 16 days silent = a wx-watch BUG, not just a missing tier:** the old
+  `is-active --quiet` gate saw the crash-looping unit as "activating" ≠
+  active → treated it as maintenance and reset the miss counters every
+  minute. **PR #39 (merged):** count active/activating/failed (only a clean
+  stop is maintenance); escalate after 3 failed restart cycles (~10 min) →
+  high-prio ntfy `weather-cape` (notes SAME/EAS is blind + points at the
+  usual USB-wedge suspect), remind ~6 h, recovery push with cycle count;
+  keep-if-absent `/etc/radio-compute/wx-watch.env`; 21-case PATH-shim
+  harness (`tests/test_wx_watch.sh`) incl. the 16-day-shape regression.
+  Deployed live on .84 + test push delivered.
+- **WATCH: SAME decode unproven since the outage** — decoder is attached but
+  hasn't heard a tone in 16 days; the KXI93 weekly test (Wed ~11:00 CDT) is
+  the end-to-end proof. Memories updated: [[indoor-sdr-datalink-stack]],
+  new [[dongle-wedge-recovery-not-heat]].
+
 ## 2026-08-16 — HA weather dashboard dark: EMQX RAM retainer wiped davis discovery (fixed + hardened; commits in sdr-fleet/hass-ai, no platform-repo code)
 
 Two-part investigation ("weewx not publishing mqtt" → "HA dashboard empty"),
