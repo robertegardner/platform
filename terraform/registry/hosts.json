@@ -25,6 +25,15 @@
       "handbuilt": [],
       "notes": "CM4 WITH eMMC — flash via rpiboot/usbboot (docs/pi-bootstrap.md), NOT an SD card. Needs a carrier board; switch net.mode to eth (and re-burn or nmcli) if deployed wired. Wireless requires a CM4 wireless variant — verify the module has the antenna option. IP .61 pinged free 2026-07-15."
     },
+    "poolpi": {
+      "fqdn": "poolpi.srvr",
+      "model": "pi4",
+      "net": { "mode": "eth", "ip": "192.168.6.63/24" },
+      "role": "pool-side",
+      "provisioning": [],
+      "handbuilt": [],
+      "notes": "Fresh Pi 4, first pi-burn hardware validation host (2026-08-23). Wired — wlan0 stays OFF per platform rule. IP .63 pinged free 2026-08-23 (.62 was taken). Add a UniFi DNS entry for poolpi.srvr."
+    },
     "radio": {
       "fqdn": "radio.srvr",
       "model": "pi5",
