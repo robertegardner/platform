@@ -535,6 +535,14 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   `/etc/adsb-feeder/feeders.env` (NEVER committed; needs a global `UUID=` or
   ultrafeeder's MLAT stays disabled). darthsideous's old FR24 Docker retired;
   scoreboard.srvr (LED matrix, `flightradar.rg2.io`) still pulls p24:30003.
+  **978 UAT gotchas (2026-07-19):** p24's `skyaware978.service` is
+  `WantedBy=dump978-fa.service` (RETIRED unit) so reboots leave it dead —
+  fixed live via `add-wants multi-user.target` (hand-state, not provisioned).
+  FR24 UAT feeds under its OWN key (`FR24KEY_UAT`, can't reuse the ADSB key;
+  radar id T-KCGI8); regenerate headless on .86 — `--signup --uat` one-shot
+  container, but the wizard reads /dev/tty (pipe answers through
+  `script -qec` and hold stdin open: EOF = infinite re-prompt spin). Scope
+  feeders.env-change restarts with `compose up -d --no-deps <svc>`.
   Details: [[adsb-p24-platform-fold]] memory.)
 - `ems.rg2.io` now serves the **V1-style amber-LCD tuner** at `/` (NFM/AM presets
   NOAA WX/Marine/EMS/KCGI-Tower-125.525/Memphis-Center, squelch, direct tune) →

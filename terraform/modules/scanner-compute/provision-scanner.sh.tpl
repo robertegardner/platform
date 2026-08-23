@@ -278,13 +278,17 @@ if [ -f /opt/scanner-compute/monitor-tune.sh ]; then
 else
   cat > /opt/scanner-compute/monitor-tune.sh <<'EOF'
 #!/usr/bin/env bash
-# On-demand FM/AM monitor: monitor_stream.py (R2) -> mp3 -> rack Icecast
-# /scanner-atc.mp3. MON_* (from monitor.env) + ICECAST_* (root-only icecast.env)
-# are injected by the unit's EnvironmentFiles — do NOT source them here.
+# On-demand FM/AM monitor: monitor_stream.py (R2) -> voice-band filter + denoise
+# + compressor -> mp3 -> rack Icecast /scanner-atc.mp3. The compressor levels
+# near/far aircraft (tens of dB apart on airband AM); threshold/makeup are
+# linear (0.04 ~ -28 dB, 2 ~ +6 dB). MON_* (from monitor.env) + ICECAST_*
+# (root-only icecast.env) are injected by the unit's EnvironmentFiles — do NOT
+# source them here.
 set -euo pipefail
 exec bash -c "LD_LIBRARY_PATH=/usr/local/lib python3 /opt/scanner-compute/monitor_stream.py | \
   ffmpeg -hide_banner -loglevel error -f s16le -ar 12500 -ac 1 -i - \
-    -codec:a libmp3lame -b:a 24k -content_type audio/mpeg -ice_name 'Monitor' -f mp3 \
+    -af 'highpass=f=250,lowpass=f=2600,afftdn=nr=12:nf=-38,acompressor=threshold=0.04:ratio=4:attack=5:release=200:makeup=2' \
+    -codec:a libmp3lame -b:a 32k -content_type audio/mpeg -ice_name 'Monitor' -f mp3 \
     icecast://source:$${ICECAST_SOURCE_PASSWORD}@$${ICECAST_HOST}:$${ICECAST_PORT}/scanner-atc.mp3"
 EOF
   chmod +x /opt/scanner-compute/monitor-tune.sh

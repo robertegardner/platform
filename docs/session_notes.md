@@ -4,6 +4,200 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-08-20 — /wx.mp3 dark 16 DAYS (NWR001 USB wedge) → recovered + wx-watch escalation (PR #39 merged)
+
+"NOAA SDR isn't streaming" → the mount had been gone since **Aug 4 06:47
+UTC** and nothing alerted. Layer walk: `/wx.mp3` absent from .82 Icecast →
+`.84 wx-test-stream` in a 10 s crash loop (`rtlsdr_get_index_by_serial
+(NWR001) - -3`) → NWR001 absent from the .90 USB bus → beelink host dmesg:
+port 1-3 disconnect storm ending in the classic `-110`/`-62` never-
+enumerates wedge, first .84 failure the SAME MINUTE.
+
+- **Software revival is impossible for this wedge class** (all tried): sysfs
+  `usb1-port3/disable` toggle from the beelink HOST (root@.142 accepts
+  thebeast's `id_rsa_homelab`; sysfs is ro inside the LXC) restarts
+  enumeration but **VBUS never drops** — dongle keeps its wedged state at 5 s
+  and 30 s off; uhubctl: N100 root hub has **no PPPS**; usbreset needs a
+  device node (this wedge has none — unlike the 2026-07-05 hang-at-sampling
+  wedge usbreset cured). **USER CORRECTION (memory'd): wedges are NOT heat
+  death — every wedged dongle recovers on mains hard reset**; NWR001 lives in
+  the cool basement. Fix was physical: first replug missed (reseated the
+  DAVIS1 XTR on 1-1 twice — the two Nooelecs are hard to tell apart in situ;
+  NWR001 = NESDR SMArt v5 @ 1-3, whip coax), beelink cold boot + full reseat
+  landed it. Chain self-healed exactly as designed: mount back <1 min,
+  wx-alert SAME decoder reattached itself, DAVIS1/lora915 unharmed.
+- **Why 16 days silent = a wx-watch BUG, not just a missing tier:** the old
+  `is-active --quiet` gate saw the crash-looping unit as "activating" ≠
+  active → treated it as maintenance and reset the miss counters every
+  minute. **PR #39 (merged):** count active/activating/failed (only a clean
+  stop is maintenance); escalate after 3 failed restart cycles (~10 min) →
+  high-prio ntfy `weather-cape` (notes SAME/EAS is blind + points at the
+  usual USB-wedge suspect), remind ~6 h, recovery push with cycle count;
+  keep-if-absent `/etc/radio-compute/wx-watch.env`; 21-case PATH-shim
+  harness (`tests/test_wx_watch.sh`) incl. the 16-day-shape regression.
+  Deployed live on .84 + test push delivered.
+- **WATCH: SAME decode unproven since the outage** — decoder is attached but
+  hasn't heard a tone in 16 days; the KXI93 weekly test (Wed ~11:00 CDT) is
+  the end-to-end proof. Memories updated: [[indoor-sdr-datalink-stack]],
+  new [[dongle-wedge-recovery-not-heat]].
+
+## 2026-08-16 — HA weather dashboard dark: EMQX RAM retainer wiped davis discovery (fixed + hardened; commits in sdr-fleet/hass-ai, no platform-repo code)
+
+Two-part investigation ("weewx not publishing mqtt" → "HA dashboard empty"),
+then the fix trio the user requested. All verified live.
+
+- **weewx was fine.** The Zero rebooted ~12:04 CDT (storm-era power blip),
+  weewxd crashed once on a not-yet-bound `/dev/rfcomm0`, BT to the Vantage
+  took until 12:44 to relink → ~40 min MQTT silence, self-healed. Verified
+  every layer: loop packets every ~2 s on `emqx2.srvr:1883` `weather/#`, AND
+  the Belchertown browser path (wss://me.bobgardner.org:8443/mqtt through
+  Cloudflare — HTTP/1.1 upgrade 101s; curl's h2 GET-upgrade 426 is a curl
+  artifact, not a fault). Console datalogger backfilled the archive (no gap).
+- **HA dashboard root cause:** the EMQX LXC (.39) rebooted **2026-08-12
+  20:40 CDT** and its retainer was the **default RAM store → every retained
+  message wiped**. Active publishers repopulated; the one-shot retained davis
+  HA-discovery configs (hass-ai `ha/weather/discovery.py`) did not. HA masked
+  it until ITS restart 08-16 09:33 CDT, then every `sensor.davis_*` came back
+  a `restored:true` unavailable ghost (templates → unknown) while
+  `sensor.weewx_*` (static MQTT yaml) stayed live. Diagnosis path: HA states
+  via the **wx-page (.96) `/etc/wx-page/wx.env` HA token** (NOT
+  supervisor-admin — /api/hassio 401s); broker had 300 retained discovery
+  configs, zero davis.
+- **Fixes (all three, user-directed):** (1) re-ran `discovery.py` — 14
+  configs retained, all 21 davis entities live in seconds; (2)
+  `/etc/emqx/emqx.conf` + `retainer.backend.storage_type = disc` (backup
+  `.bak-20260816`), broker restarted, verified disc + ~354 retained; (3)
+  **discovery-at-startup**: hass-ai `discovery.py --export` renders
+  `sdr-fleet/profiles/davis/discovery_configs.json`; `davis_mqtt.py`
+  publishes it retained qos 1 from **on_connect** (heals broker wipes with no
+  manual step; sensor_map.py stays canonical). TDD (3 new tests; 101 sdr-fleet
+  + 19 hass-ai green), deployed via `deploy-agent.sh radio.srvr`, journal
+  shows "republished 14 retained HA discovery configs". Pushed: sdr-fleet
+  `33c9588`, hass-ai `1f6dbc0`.
+- **Collateral catch:** the emqx restart re-wiped zigbee2mqtt's ~273
+  discovery configs (z2m subscribes to NO HA-status topic here — a birth-
+  message poke does nothing). Bounced it via MQTT
+  `zigbee/bridge/request/restart` → all republished, retained set back to
+  ~300 pre-incident level, now disc-backed. Memory:
+  [[emqx-ram-retainer-wipes-on-reboot]].
+
+## 2026-07-19 — 978 UAT triage: skyaware978 boot fix + FR24 UAT re-signup (live on p24/.86, no repo code)
+
+"Why is 978uat not working again" → three separate findings, all resolved:
+
+- **The chain itself was healthy** — dump978 under `sdr@ADSB978` decoding,
+  both transport legs (ultrafeeder `uat_in` pull + p24 socat push) up, piaware
+  relaying to FA (sparse msgs are normal here; the ~65-min connect/close cycle
+  on p24:30978 is just readsb idling out between UAT traffic).
+- **skyaware978 dead after the 07-18 reboot:** vendor unit is
+  `WantedBy=dump978-fa.service`, a RETIRED unit since the sdr-fleet cutover —
+  nothing pulled it in at boot; the 07-17 manual start had masked it. The
+  `Restart=always` drop-in can't start a never-started unit. FIX (live
+  hand-state on p24): `systemctl add-wants multi-user.target
+  skyaware978.service` + start; verified aircraft.json serving on :8978.
+- **FR24 UAT had NEVER fed:** the fold-era `FR24KEY_UAT` was invalid (174
+  straight "Not found, check your key!" — UAT keys can't reuse the ADSB key;
+  the 07-17 rename fix only unmasked this). Ran the signup wizard **headless
+  on .86** (no Pi needed): one-shot container `--entrypoint /usr/bin/fr24feed
+  <image> --signup --uat`, answers piped through `script -qec` because the
+  wizard reads **/dev/tty not stdin**, stdin held open the whole run (on EOF
+  it spin-loops re-prompting — 19M lines in one probe; `timeout` kills the
+  docker client but NOT the container, `docker rm -f` the strays). Prompt
+  flow: email → key blank → lat/lon/alt-ft → yes → `2` (DUMP978-FA RAW TCP)
+  → 30978. New feeder **T-KCGI8** / key in feeders.env; recreated fr24 alone
+  (`compose up -d --no-deps --force-recreate fr24` — ultrafeeder untouched so
+  no `sdr@ADSB978` restart owed); verified config fetch OK, connected to
+  p24:30978, feed up, container healthy. FR24 account now 2/3 feeders.
+
+## 2026-07-18 — ATC monitor audio quality + monitor_stream perf (branch `feat/atc-audio-quality`, live on .83)
+
+User asked for ATC reception/voice-quality software tweaks, then "fix the
+overflow issue too" when the new logging exposed it. Three commits, all
+deployed live (monitor_stream.py + monitor-tune.sh are keep-if-absent):
+
+- **Squelch rework (`monitor_stream.py`):** hard per-block `voice*=0` →
+  hysteresis (close = open/1.5) + 250 ms hang + ~8 ms gate ramp; AM AGC now
+  fast-attack/slow-decay and FROZEN below the close threshold (it used to
+  track the between-calls noise floor → ~5x first-syllable blast). Gate
+  transitions log carrier to stderr — this is how you hand-tune per channel.
+- **ffmpeg voice chain (`monitor-tune.sh`):** demod fed lame raw before; now
+  highpass 250 / lowpass 2600, `afftdn` denoise, 4:1 compressor (+6 dB
+  makeup — levels near/far aircraft), 24k→32k mp3.
+- **Overflow root-cause (the "OOOO…" glued to journal lines = SoapyRemote
+  overflow markers, invisible pre-change because nothing ever wrote a
+  newline):** demod saturated a core at 2.5 Msps. Fixes: (1) polyphase
+  DecimFIR (sliding_window_view+matmul, only kept outputs, decim phase
+  carried across blocks) + precomputed NCO rotation table instead of
+  per-sample np.exp — 11.3x on .83; (2) **accumulate readStream to 32k
+  samples before DSP** — SoapyRemote returns ONE ~1006-element datagram per
+  call, so per-call Python overhead at ~2500 calls/s dominated everything.
+  Result: ~40% avg CPU (was pegged 90%+), 8 overflow chars/10 min (was
+  ~100/min). NB: `ps pcpu` is lifetime-avg and startup drains the 43 MB
+  socket window flat-out — use `top -bn3` for the real number.
+- **Hand-tune findings (133.650):** noise floor 0.004–0.007 but attic
+  RFI/impulse bursts hit 0.012–0.017 (spectral-flatness classifier on a 145 s
+  capture: every gate-open segment was static, zero voice) → MON_SQUELCH
+  0.019 ≈ GUI slider 95. GUI slider only applies on a tune POST — moving it
+  without re-tuning does nothing. Icecast burst-on-connect is ~256 KB — don't
+  mistake a first-6-seconds curl rate for stream overproduction.
+
+**Adaptive noise-floor squelch — BUILT same session** (branch
+`feat/adaptive-squelch` + scanner repo commit 257271b, live on .83):
+`MON_SQUELCH_DB` = dB above a minimum-statistics floor (min carrier over a
+30 s ring of 12 x 2.5 s sub-window minima; immune to <30 s
+transmissions/bursts, re-tracks gain steps in <=30 s, force-closes stuck
+carriers ~30 s). GUI slider is now the margin: 0-150 -> 0-18 dB (shown in
+dB; applies on tune POST as before); scanner-api writes BOTH vars so either
+monitor_stream generation works, absolute MON_SQUELCH = legacy/rollback.
+Floor/thresh logged every 60 s. Measured on 133.650: true min-floor 0.0038
+(the earlier "0.004-0.007" was mid-decay); burst immunity matching the 0.019
+hand-tune = 14 dB = slider ~117 (95/11.4 dB let 0.015+ bursts through).
+Caveat: a gain step-up bigger than the margin opens the gate for <=30 s
+until re-track (level-only ambiguity). Sim `adaptive_sim.py` pattern in
+scratchpad; consider the accumulate-reads fix for wbfm_stream on .84 if its
+CPU ever matters.
+
+## 2026-07-17 — HD Radio (nrsc5) phase 0: NO HD in the Cape market — feature SHELVED
+
+Goal was HD Radio on the FM tuner (user believed KRCU 90.9 = HD). Phase 0
+capture proof + full-band survey says **no station receivable from the attic
+transmits IBOC at all** — shelved before any build. Bank of record:
+
+- **Evidence (3 independent):** (1) 25 s dx-R2 captures of 90.9 at two gains —
+  the IBOC sideband region (±129.4–198.4 kHz) is within 0.4 dB of the empty
+  adjacent spectrum; (2) KGMO 100.7 (strong, ~26 dB visible dynamic range,
+  would show even legacy −20 dBc HD plainly) equally flat; (3) the Xperi
+  directory returns "no stations found" for 63701. Full-band survey
+  (**NEW `tools/hd-band-survey.py`**, run from .84): 11 receivable stations
+  88.5–106.1, every IBOC step < 1 dB → all analog. nrsc5 file-mode ran our
+  resampled cs16 without complaint but had nothing to sync to (68-byte WAV).
+- **Survey metric lesson:** "sideband level above floor" false-positives on
+  every strong analog station (own-skirt energy + a floor estimate dragged
+  low by the passband-edge rolloff — first survey pass flagged 96.5's skirt
+  as HD). The discriminator is the **cliff edge**: IBOC OFDM plateaus stop
+  dead at 198.4 kHz (10–20 dB step into 215–285 kHz); analog skirts decay
+  smoothly (step ≈ 0). Require the step on BOTH sidebands.
+- **Pipeline facts proven for whenever HD appears:** clean 2 Msps CS16 borrow
+  captures off the served dx-R2 (capture-iq.py, 0 overflow, prot=tcp); scipy
+  `resample_poly(iq, 11907, 16000)` → exactly nrsc5's 1,488,375 sps (the
+  vdl2_feed pattern; 25 s resamples in seconds on .84, scipy 1.11.4 already
+  there); `nrsc5 -r <f> --iq-input-format cs16 <program>` — file mode takes
+  program ONLY (adding a frequency arg = usage error). nrsc5 already built on
+  .84. Device borrow procedure = stop `fm-watch.timer`+`sdr-fm@active`,
+  capture, **fresh `sdr-source@dx-r2` bounce on the Pi**, reset-failed+start.
+- **Shelved design (approved, unbuilt) — "Approach A"** if HD ever lights up:
+  wbfm_stream.py stays the single SoapySDR client + gains a non-blocking
+  drop-on-overrun raw-IQ tee (FIFO); sidecar `hd_feed.py` resamples 2M→
+  1.488375M → nrsc5 stdin, parses lock/SIG/PSD into
+  `/run/sdr-streams/hd_status.json`; small audio mux ahead of the existing
+  ffmpeg→Icecast crossfades analog↔HD (analog-first, blend on lock, fall back
+  on loss); auto on every tune, full subchannel picker in app.py
+  (`/api/hd/*`; subchannel switch = bounce nrsc5 with a new program number).
+  Rejected: monolith in wbfm_stream (HD bug risks live FM), rtltcp-bridge +
+  `nrsc5 -H` (rtl_tcp single-client too, CU8 throws away 14-bit SNR, still
+  needs the resampler).
+- Live `/fm.mp3` verified restored after each borrow window (200 audio/mpeg).
+
 ## 2026-07-15 — pi-burn: SD-card bootstrap workflow (branch open, awaiting first burn)
 
 Branch **`feat/pi-burn-bootstrap`** (9c88a6c, UNMERGED — merge after the first

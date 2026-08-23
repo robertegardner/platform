@@ -2,7 +2,9 @@
 #   ultrafeeder : readsb (aggregator) + tar1090 + MLAT + ADSB-Exchange (native,
 #                 via ULTRAFEEDER_CONFIG). Ingests p24's 1090 Beast + 978 UAT.
 #   piaware     : FlightAware feeder (proprietary → its own container), reads
-#                 ultrafeeder's Beast, pushes MLAT results back.
+#                 ultrafeeder's Beast (1090) + the dongle host's dump978 raw
+#                 (UAT — faup978 must read raw UAT direct; ultrafeeder does not
+#                 re-serve it), pushes MLAT results back.
 #   fr24        : FlightRadar24 feeder (proprietary), reads ultrafeeder's Beast
 #                 for 1090 + p24's dump978 raw for UAT (dual sharing keys).
 #   acarshub    : LOCAL ACARS display + history DB (acars.rg2.io). Ingests the
@@ -48,6 +50,7 @@ services:
       - RECEIVER_TYPE=relay
       - BEASTHOST=ultrafeeder
       - BEASTPORT=30005
+      - UAT_RECEIVER_TYPE=relay  # UAT_RECEIVER_HOST rides in feeders.env (dongle host, port 30978 default)
       - MLAT_RESULTS=yes
       - MLAT_RESULTS_BEASTHOST=ultrafeeder
       - MLAT_RESULTS_BEASTPORT=31004
@@ -61,7 +64,7 @@ services:
     image: ghcr.io/sdr-enthusiasts/docker-flightradar24:latest
     container_name: fr24feed
     restart: unless-stopped
-    env_file: /etc/adsb-feeder/feeders.env   # FR24KEY, FR24_SHARING_KEY_UAT, UATHOST, UATPORT
+    env_file: /etc/adsb-feeder/feeders.env   # FR24KEY, FR24KEY_UAT, UATHOST, UATPORT
     environment:
       - TZ=America/Chicago
       - BEASTHOST=ultrafeeder

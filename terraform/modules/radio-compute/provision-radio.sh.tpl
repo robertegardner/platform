@@ -696,16 +696,32 @@ systemctl restart wx-test-stream.service || true
 # wx-alert-test (old /wx-test.mp3 chain) is redundant — disable it if present.
 systemctl disable --now wx-alert-test.service >/dev/null 2>&1 || true
 
-echo "==> wx-watch (NWR mount-presence watchdog)"
+echo "==> wx-watch (NWR mount-presence watchdog + ntfy escalation)"
 # noaa_stream can stall with the unit active — including a spin INSIDE the
 # SoapyRemote client library (readStream never returns; no in-process guard
 # can catch it; bit us 2026-07-05 for 15 h). The mount vanishing from
 # Icecast covers every failure shape: absent 3 checks with the unit running
-# -> restart. Covers wx-stream and (when present) the wx-test chain.
+# (active/activating/failed — a crash loop is "activating", which the old
+# gate skipped as maintenance; that blind spot cost 16 days in Aug 2026)
+# -> restart. Restarts that don't cure it escalate to ntfy after 3 cycles
+# (self-hosted ntfy.bobgardner.org, topic weather-cape) + recovery push.
 cat > /usr/local/sbin/wx-watch.sh <<'WXWATCHEOF'
 ${wx_watch_sh}
 WXWATCHEOF
 chmod +x /usr/local/sbin/wx-watch.sh
+
+if [ -f /etc/radio-compute/wx-watch.env ]; then
+  echo "    wx-watch.env exists - keeping it"
+else
+  cat > /etc/radio-compute/wx-watch.env <<'EOF'
+# keep-if-absent: wx-watch overrides (bash-sourced — QUOTE every value)
+# WX_WATCH_NTFY_TOPIC="weather-cape"    # empty = journal-only, no push
+# WX_WATCH_NTFY_URL="https://ntfy.bobgardner.org"
+# WX_WATCH_THRESHOLD="3"                # missed checks -> restart
+# WX_WATCH_ESCALATE_RESTARTS="3"        # failed restart cycles -> ntfy
+# WX_WATCH_REMIND_RESTARTS="120"        # cycles between reminders (~6 h)
+EOF
+fi
 
 cat > /etc/systemd/system/wx-watch.service <<'EOF'
 [Unit]
