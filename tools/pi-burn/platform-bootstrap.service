@@ -1,0 +1,17 @@
+# platform-bootstrap — first networked boot of a pi-burn'ed host.
+# Enabled by firstrun.sh; the Condition gate makes it a no-op forever once the
+# done-marker exists, and re-runs it on the next boot if the first attempt
+# failed (e.g. apt before NTP settled).
+[Unit]
+Description=Platform first-boot bootstrap (apt baseline + ntfy ready ping)
+Wants=network-online.target
+After=network-online.target time-sync.target
+ConditionPathExists=!/var/lib/platform-bootstrap.done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/platform-bootstrap.sh
+TimeoutStartSec=45min
+
+[Install]
+WantedBy=multi-user.target

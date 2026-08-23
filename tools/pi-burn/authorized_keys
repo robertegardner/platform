@@ -1,0 +1,6 @@
+# platform pi-burn baseline authorized_keys (PUBLIC keys only — safe in git).
+# Installed for the primary user on every burned host so terraform (thebeast
+# deploy user), sdr-fleet deploys, and codeserver reach the host on first boot.
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH/AC3u4YTvYckL8l5BkdzeBswAmQ38ps8N1bMcOqd2C robertegardner@gmail.com
+ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC7l+BkqFiIvTgDpBNJJG0/LBU4ZP25jRaOHOCrbH3W6fEBvF9r5+X+8Ypshue02T90kvnHO0vnaLC/wsEtFXTuT4Y7aMUTF7XC2Z11pGMpR2XIfFpztVy1ofMDFx+xksGH984MVYcVeOkPb1cCTON2od4kOXgVUGxN5o6JInRVYSCCU1Ia1LAP1OMgU1Nsfa06A85m8YkBoPVAUl5pgD8KCN1rtRAWRIzUNijyxWL6r5pbyR4W2tu5v/y+xMJ6OKYH1fHuIQFgM9Q1wORZCMYBpQbTyC13pXEzl0OJrWa+EyhjpAM8D2O4A6F/9tMIouLBRh8oAjSqN5Jd/omKurYBT/ZeQua2XXuPnNyFWzMZ6YSoW3v73aiBbBcBHY0KJXhVnjBn+9f0Sv2HyGUJFEA/l1OkHrwDRBmI0Od3+autKciPOeTHkL6SWBRkQi+3MgOQRzducQYxsPPRKKVWVuNLTzGy2ZAiEd1fXLkYWXtlQGFDoA8iZZfVsH2+rNPQPAk= rgardner@penguin
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6cLW3HSmFjCKsvKoaHm77i7ynXagquvY5sOz2Yly8a rgardner@codeserver-radio-android
