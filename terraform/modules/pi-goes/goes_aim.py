@@ -30,6 +30,7 @@ SAT_LON = float(os.environ.get("GOES_AIM_SAT_LON", "-75.2"))
 DECL = float(os.environ.get("GOES_AIM_DECL", "-1.2"))      # east-positive degrees
 SAT_NAME = os.environ.get("GOES_AIM_SAT_NAME", "GOES-19")
 SATDUMP_API = os.environ.get("SATDUMP_API", "http://127.0.0.1:8080/api")
+RTL_SERIAL = os.environ.get("GOES_AIM_RTL_SERIAL", "47360874")
 
 R_EARTH = 6378.137          # km
 R_GEO = 42164.0             # km (geostationary orbit radius)
@@ -104,6 +105,32 @@ def read_satdump():
     }
 
 
+def sdr_on_bus(serial, sysfs_root="/sys/bus/usb/devices"):
+    """True if a USB device with this serial is enumerated. sysfs only — never
+    opens the device (rtl_test would claim it out from under SatDump)."""
+    try:
+        entries = os.listdir(sysfs_root)
+    except OSError:
+        return False
+    for entry in entries:
+        try:
+            with open(os.path.join(sysfs_root, entry, "serial")) as f:
+                if f.read().strip() == serial:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def classify_receiver(sig, sdr_present):
+    """Why the meter is dark: 'decoding' (SatDump answering), 'receiver-down'
+    (SatDump dead but the dongle is on the bus), 'no-sdr' (dongle missing —
+    aiming feedback is impossible until the hardware is fixed)."""
+    if sig.get("ok"):
+        return "decoding"
+    return "receiver-down" if sdr_present else "no-sdr"
+
+
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>GOES Dish Aim</title><style>
@@ -119,6 +146,9 @@ h1{font-size:1rem;font-weight:650;margin-bottom:.6rem;display:flex;align-items:c
 .pt .v{font-size:1.9rem;font-weight:700;line-height:1.1}
 .pt .l{font-size:.68rem;color:var(--dim);text-transform:uppercase;letter-spacing:.05em}
 .pt .s{font-size:.78rem;color:var(--accent);margin-top:.15rem}
+.alert{border-radius:12px;padding:.7rem 1rem;margin-bottom:.7rem;font-weight:650;display:none}
+.alert.red{display:block;background:#33141a;border:1px solid var(--r);color:#ffb4b4}
+.alert.amber{display:block;background:#33260f;border:1px solid var(--y);color:#ffd79a}
 .snrwrap{text-align:center;margin:.2rem 0 .5rem}
 .snr{font-size:4.2rem;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
 .snr small{font-size:1.1rem;color:var(--dim);font-weight:600}
@@ -144,6 +174,7 @@ button.on{background:var(--accent);color:#08111d;border-color:var(--accent)}
   </div>
   <div class="hint" id="ptn"></div>
 </div>
+<div class="alert" id="rcvr"></div>
 <div class="card">
   <div class="snrwrap"><div class="snr" id="snr">--<small>dB SNR</small></div>
   <div class="peak">peak (since reset): <b id="pk">--</b> dB</div></div>
@@ -172,6 +203,10 @@ function render(d){
   $('el').textContent=p.elevation.toFixed(0)+'°';
   $('ptn').textContent='Point '+p.az_compass+' — magnetic compass '+p.az_mag.toFixed(0)+'° (true '+p.az_true.toFixed(0)+'°, decl '+p.declination+'°), tilt up '+p.elevation.toFixed(0)+'°.';
   var ok=s.ok, snr=(s.snr==null?null:s.snr);
+  var rc=$('rcvr');
+  if(s.receiver==='no-sdr'){rc.className='alert red';rc.textContent='⚠ SDR NOT DETECTED on the host — the meter is dead no matter where the dish points. Fix the receiver (reseat/replug the dongle) before aiming.';}
+  else if(s.receiver==='receiver-down'){rc.className='alert amber';rc.textContent='Receiver not running (SDR is present) — SatDump is down; check goes.service on goes.srvr.';}
+  else{rc.className='alert';}
   $('dot').className='dot'+(s.locked?' lock':'');
   if(snr==null){$('snr').innerHTML='--<small>dB SNR</small>';}
   else{
@@ -213,7 +248,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif self.path.startswith("/api/aim"):
-            out = json.dumps({"pointing": POINTING, "signal": read_satdump()}).encode()
+            sig = read_satdump()
+            sig["receiver"] = classify_receiver(
+                sig, sig.get("ok") or sdr_on_bus(RTL_SERIAL))
+            out = json.dumps({"pointing": POINTING, "signal": sig}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(out)))

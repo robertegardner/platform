@@ -202,6 +202,7 @@ cat > /etc/systemd/system/goes-aim.service <<'EOF'
 Description=GOES dish-aiming tool (look angles + live SatDump peaking)
 After=network-online.target
 [Service]
+Environment=GOES_AIM_RTL_SERIAL=${goes_serial}
 ExecStart=/usr/bin/python3 /opt/goes-aim/goes_aim.py
 Restart=always
 RestartSec=5
