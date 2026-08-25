@@ -91,33 +91,54 @@ run_watch; run_watch; run_watch
 check "inactive unit never restarted" '[ "$(restarts)" = 0 ]'
 rm -rf "$T"
 
-echo "# escalation: 3 failed restart cycles -> exactly one high-prio push"
+echo "# escalation: 3 failed restart cycles -> one push to BOTH topics"
 setup; mount_absent
 for i in 1 2 3 4 5 6 7 8 9; do run_watch; done   # 3 restart cycles
 check "3 restarts happened" '[ "$(restarts)" = 3 ]'
-check "escalation push fired once" '[ "$(pushes)" = 1 ]'
+check "escalation pushed to both topics" '[ "$(pushes)" = 2 ]'
 check "push mentions the mount" 'grep -q "wx.mp3" "$T/calls/ntfy.log"'
+check "domain topic got it" 'grep -q "weather-cape" "$T/calls/ntfy.log"'
+check "sdr-critical got it" 'grep -q "sdr-critical" "$T/calls/ntfy.log"'
 for i in 1 2 3; do run_watch; done               # 4th cycle: no re-push yet
-check "no duplicate push next cycle" '[ "$(pushes)" = 1 ]'
+check "no duplicate push next cycle" '[ "$(pushes)" = 2 ]'
 rm -rf "$T"
 
-echo "# reminder: after WX_WATCH_REMIND_RESTARTS more cycles, push again"
+echo "# reminder: after WX_WATCH_REMIND_RESTARTS more cycles, push again (both topics)"
 setup; mount_absent; export WX_WATCH_REMIND_RESTARTS=2
 for i in 1 2 3 4 5 6 7 8 9; do run_watch; done   # escalate at 3rd restart
 for i in 1 2 3 4 5 6; do run_watch; done         # 2 more restart cycles
-check "reminder push fired" '[ "$(pushes)" = 2 ]'
+check "reminder push fired to both topics" '[ "$(pushes)" = 4 ]'
+check "reminder is high priority before the urgent threshold" \
+  'grep "still DOWN" "$T/calls/ntfy.log" | grep -q "Priority: high"'
+check "reminder logged to journal" 'grep -q "reminder (high)" "$T/calls/out.log"'
 rm -rf "$T"
 
-echo "# recovery: mount returns after escalation -> recovery push + clean state"
+echo "# priority ladder: reminders past URGENT_AFTER cycles go max priority"
+setup; mount_absent; export WX_WATCH_REMIND_RESTARTS=2 WX_WATCH_URGENT_AFTER_RESTARTS=5
+for i in 1 2 3 4 5 6 7 8 9; do run_watch; done   # escalate at restarts=3 (high)
+for i in 1 2 3 4 5 6; do run_watch; done         # restarts=5 -> urgent reminder
+check "urgent reminder fired" 'grep "still DOWN" "$T/calls/ntfy.log" | grep -q "Priority: urgent"'
+check "escalation itself stayed high" 'grep "not helping" "$T/calls/ntfy.log" | grep -q "Priority: high"'
+rm -rf "$T"
+
+echo "# recovery: mount returns after escalation -> recovery push (both) + clean state"
 setup; mount_absent
 for i in 1 2 3 4 5 6 7 8 9; do run_watch; done
 mount_present
 run_watch
-check "recovery push fired" '[ "$(pushes)" = 2 ]'
+check "recovery pushed to both topics" '[ "$(pushes)" = 4 ]'
 check "recovery push says recovered" 'grep -qi "recover" "$T/calls/ntfy.log"'
+check "recovery reached sdr-critical" 'grep "recovered" "$T/calls/ntfy.log" | grep -q "sdr-critical"'
 check "state dir cleared" '[ -z "$(ls "$T/state")" ]'
 run_watch
-check "no further pushes when healthy" '[ "$(pushes)" = 2 ]'
+check "no further pushes when healthy" '[ "$(pushes)" = 4 ]'
+rm -rf "$T"
+
+echo "# empty CRIT topic: critical pushes degrade to the domain topic only"
+setup; mount_absent; export WX_WATCH_CRIT_TOPIC=""
+for i in 1 2 3 4 5 6 7 8 9; do run_watch; done
+check "single push without crit topic" '[ "$(pushes)" = 1 ]'
+unset WX_WATCH_CRIT_TOPIC
 rm -rf "$T"
 
 echo "# recovery without escalation: silent (no push ever)"

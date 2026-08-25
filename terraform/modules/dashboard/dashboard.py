@@ -71,6 +71,8 @@ OPEN_ICECAST = os.environ.get("DASH_OPEN_ICECAST", "https://icecast.rg2.io")
 # comics-display has no public NPM host yet — open the LAN UI directly.
 OPEN_COMICS = os.environ.get("DASH_OPEN_COMICS", COMICS_BASE.rstrip("/") + "/")
 OPEN_AIS = os.environ.get("DASH_OPEN_AIS", "https://ais.rg2.io")
+# Fleet tile dive-in: the RF-chain registry, where every receiver lives.
+OPEN_FLEET = os.environ.get("DASH_OPEN_FLEET", "https://rf.rg2.io")
 # Public audio mount for the radio tile's inline player (already TLS).
 FM_AUDIO_URL = os.environ.get("DASH_FM_AUDIO_URL", "https://icecast.rg2.io/fm.mp3")
 # Public Icecast base — the radio tile plays the live mount (FM or AM) from here.
@@ -762,6 +764,115 @@ def poll_comics():
     return tile
 
 
+def _dur(sec):
+    sec = int(sec)
+    if sec < 90:
+        return f"{sec}s"
+    if sec < 5400:
+        return f"{sec // 60}m"
+    if sec < 172800:
+        return f"{sec // 3600}h"
+    return f"{sec // 86400}d"
+
+
+# First-seen-unhealthy timestamps per fleet row, so a red row can say how long
+# it has been dark. In-memory only: survives poll cycles, resets with the
+# service (the ntfy escalation trail carries the long-term record).
+_FLEET_SINCE = {}
+
+
+def build_fleet(domains, now=None):
+    """Per-receiver hardware health, derived from the domain tiles already
+    polled this cycle — zero extra HTTP. Born from the NWR001 wedges (16 days
+    Aug 4-20, then 5 more Aug 20-25): a dead dongle must be a red row staring
+    from the top of the page, not a detail inside one domain tile. DAVIS1 /
+    ISM433 (sdr-fleet) and the HF+ (on-demand AM) have no always-on HTTP
+    signal and are deliberately absent."""
+    now = int(time.time() if now is None else now)
+    d = {k: (domains.get(k) or {}) for k in
+         ("distribution", "radio", "scanner", "ais", "meteor", "satellite", "adsb")}
+    dist_ok = d["distribution"].get("state") not in (None, "down", "unknown")
+    mounts = {m.get("name") for m in d["distribution"].get("mounts") or []}
+    rows = []
+
+    def row(name, role, state, detail):
+        rows.append({"name": name, "role": role, "state": state, "detail": detail})
+
+    def mount_row(name, role, mount, tile, ok_detail):
+        # A served chain's one honest liveness signal is its Icecast mount
+        # (the wx-watch lesson: unit state lies, the mount doesn't).
+        if tile.get("state") == "down":
+            row(name, role, "down", tile.get("detail") or "backend unreachable")
+        elif not dist_ok:
+            row(name, role, "unknown", "icecast unreachable")
+        elif mount in mounts:
+            row(name, role, "ok", ok_detail)
+        else:
+            row(name, role, "down", f"{mount} off air — wedge? check ntfy sdr-critical")
+
+    mount_row("NWR001", "NOAA whip · indoor", "/wx.mp3", {},
+              "162.550 → /wx.mp3")
+    mount_row("dx-R2", "FM · attic Pi", "/fm.mp3", d["radio"],
+              d["radio"].get("headline") or "FM live")
+
+    sc = d["scanner"]
+    if sc.get("state") == "down":
+        row("Airspy R2", "discone · attic Pi", "down",
+            sc.get("detail") or "scanner-api unreachable")
+    else:
+        active = next((m.get("name") for m in sc.get("modes") or [] if m.get("active")), None)
+        row("Airspy R2", "discone · attic Pi", "ok",
+            f"mode: {active}" if active else "idle")
+
+    ais = d["ais"]
+    if ais.get("state") == "down":
+        row("AIS001", "AIS · attic Pi", "down", ais.get("detail") or "AIS-catcher unreachable")
+    else:
+        rate = next((m.get("value") for m in ais.get("metrics") or []
+                     if m.get("label") == "msg/min"), None)
+        if rate in ("0", 0):
+            # AIS lore: decoder up + zero messages = stalled rtl_tcp handle.
+            row("AIS001", "AIS · attic Pi", "warn", "0 msg/min — possible rtl_tcp stall")
+        else:
+            row("AIS001", "AIS · attic Pi", "ok",
+                f"{rate} msg/min" if rate is not None else ais.get("headline") or "decoding")
+
+    met = d["meteor"]
+    row("SmarTee 74111838", "Meteor LRPT · poolpi",
+        "down" if met.get("state") == "down" else "ok",
+        met.get("headline") or ("wxsat unreachable" if met.get("state") == "down" else "scheduled"))
+
+    goes = d["satellite"]
+    row("GOES XTR", "GOES-19 HRIT · goes.srvr",
+        goes.get("state") if goes.get("state") in ("ok", "warn", "down") else "unknown",
+        goes.get("detail") or goes.get("headline") or "no imagery")
+
+    adsb = d["adsb"]
+    if adsb.get("state") == "down":
+        row("RTL 1090+978", "ADS-B · p24", "down", adsb.get("detail") or "ultrafeeder unreachable")
+    else:
+        row("RTL 1090+978", "ADS-B · p24", "ok", adsb.get("headline") or "feeding")
+
+    for r in rows:
+        if r["state"] == "ok":
+            _FLEET_SINCE.pop(r["name"], None)
+        else:
+            since = _FLEET_SINCE.setdefault(r["name"], now)
+            if now - since >= 120:
+                r["detail"] += f" · dark {_dur(now - since)}"
+
+    bad = [r for r in rows if r["state"] != "ok"]
+    healthy = len(rows) - len(bad)
+    state = ("down" if any(r["state"] == "down" for r in rows)
+             else "warn" if bad else "ok")
+    return {"title": "SDR Fleet", "icon": "\U0001F4E1", "open_url": OPEN_FLEET,
+            "state": state,
+            "headline": f"{healthy}/{len(rows)} receivers healthy",
+            "detail": ("all receivers healthy" if not bad
+                       else "needs attention: " + ", ".join(r["name"] for r in bad)),
+            "rows": rows}
+
+
 POLLERS = {
     "radio": poll_radio,
     "scanner": poll_scanner,
@@ -782,6 +893,11 @@ def poll_once():
             domains[key] = fn()
         except Exception as e:  # noqa: BLE001 — never let one tile break the snapshot
             domains[key] = {"title": key.title(), "state": "unknown",
+                            "headline": "Error", "detail": str(e)}
+    try:
+        domains["fleet"] = build_fleet(domains)
+    except Exception as e:  # noqa: BLE001
+        domains["fleet"] = {"title": "SDR Fleet", "state": "unknown",
                             "headline": "Error", "detail": str(e)}
     with _LOCK:
         SNAPSHOT["domains"] = domains
@@ -981,6 +1097,13 @@ body{
 .dot.warn{background:var(--amber);box-shadow:0 0 10px var(--amber)}
 .dot.down{background:var(--red);box-shadow:0 0 10px var(--red)}
 .dot.unknown{background:var(--grey)}
+.frows{display:flex;flex-direction:column;gap:7px}
+.frow{display:flex;align-items:center;gap:8px;font-size:.84rem;min-width:0}
+.frow .dot{width:9px;height:9px}
+.frow b{white-space:nowrap}
+.frow .ck{color:var(--on-v);font-size:.74rem;white-space:nowrap}
+.frow .fd{margin-left:auto;color:var(--on-v);font-size:.78rem;text-align:right;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .detail{font-size:.88rem;color:var(--on);min-height:1.2em}
 .detail .muted{color:var(--on-v)}
 /* preview area */
@@ -1099,12 +1222,18 @@ canvas.radar{display:block;width:100%;height:100%;border-radius:50%;
 "use strict";
 var $=function(id){return document.getElementById(id)};
 var STATES={ok:"online",warn:"active",down:"offline",unknown:"—"};
-var ORDER=["radio","scanner","satellite","meteor","weather","adsb","ais","comics","distribution"];
+var ORDER=["fleet","radio","scanner","satellite","meteor","weather","adsb","ais","comics","distribution"];
 
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){
   return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
 
 function preview(key,d){
+  if(key==="fleet"&&d.rows&&d.rows.length)
+    return '<div class="preview"><div class="frows">'+d.rows.map(function(r){
+      return '<div class="frow"><span class="dot '+esc(r.state||"unknown")+'"></span>'+
+        '<b>'+esc(r.name)+'</b><span class="ck">'+esc(r.role||"")+'</span>'+
+        '<span class="fd">'+esc(r.detail||"")+'</span></div>'}).join("")+
+      '</div></div>';
   if(key==="radio"&&d.audio_url&&d.state!=="down")
     return '<div class="preview"><audio controls preload="none" src="'+esc(d.audio_url)+'"></audio></div>';
   if(key==="satellite"&&d.image_url)

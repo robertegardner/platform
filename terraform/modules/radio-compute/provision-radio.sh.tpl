@@ -720,6 +720,8 @@ else
 # WX_WATCH_THRESHOLD="3"                # missed checks -> restart
 # WX_WATCH_ESCALATE_RESTARTS="3"        # failed restart cycles -> ntfy
 # WX_WATCH_REMIND_RESTARTS="120"        # cycles between reminders (~6 h)
+# WX_WATCH_CRIT_TOPIC="sdr-critical"    # hardware-needs-hands channel; empty = off
+# WX_WATCH_URGENT_AFTER_RESTARTS="480"  # cycles (~24 h) before reminders go max priority
 EOF
 fi
 

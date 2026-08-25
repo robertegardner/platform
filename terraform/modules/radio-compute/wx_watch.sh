@@ -37,15 +37,27 @@ THRESHOLD="${WX_WATCH_THRESHOLD:-3}"                       # missed checks -> re
 ESCALATE_RESTARTS="${WX_WATCH_ESCALATE_RESTARTS:-3}"       # failed restart cycles -> ntfy
 REMIND_RESTARTS="${WX_WATCH_REMIND_RESTARTS:-120}"         # cycles between reminders (~6 h)
 NTFY_URL="${WX_WATCH_NTFY_URL:-https://ntfy.bobgardner.org}"
-NTFY_TOPIC="${WX_WATCH_NTFY_TOPIC:-weather-cape}"          # empty = journal-only
+NTFY_TOPIC="${WX_WATCH_NTFY_TOPIC-weather-cape}"           # empty = journal-only
+# Hardware-needs-hands channel (2026-08-25, after a 5-day NWR001 wedge whose ~20
+# weather-cape reminders drowned among weewx-stale flaps): anything a restart
+# provably can't fix ALSO pushes here. Keep this topic quiet enough to never
+# tune out. Empty = off.
+CRIT_TOPIC="${WX_WATCH_CRIT_TOPIC-sdr-critical}"
+# Reminders start at "high"; once the outage has run this many failed restart
+# cycles (~3 min each; 480 ~ 24 h) they step up to ntfy max priority.
+URGENT_AFTER="${WX_WATCH_URGENT_AFTER_RESTARTS:-480}"
 
 json="$(curl -sf -m 8 "$ICECAST_STATUS")" || exit 0
 
-push() { # <title> <tags> <priority> <body>
-  [ -n "$NTFY_TOPIC" ] || return 0
-  curl -fsS -m 8 -H "Title: $1" -H "Tags: $2" -H "Priority: $3" \
-    -d "$4" "$NTFY_URL/$NTFY_TOPIC" >/dev/null 2>&1 || true
+push_to() { # <topic> <title> <tags> <priority> <body>
+  [ -n "$1" ] || return 0
+  curl -fsS -m 8 -H "Title: $2" -H "Tags: $3" -H "Priority: $4" \
+    -d "$5" "$NTFY_URL/$1" >/dev/null 2>&1 || true
 }
+push()      { push_to "$NTFY_TOPIC" "$@"; }
+push_crit() { push_to "$NTFY_TOPIC" "$@"; push_to "$CRIT_TOPIC" "$@"; }
+# ~3 min per restart cycle -> human-readable outage age for message bodies.
+cycles_age() { local h=$(( $1 * 3 / 60 )); [ "$h" -ge 1 ] && echo "~${h}h" || echo "~$(( $1 * 3 ))min"; }
 
 check() {
   local mount="$1" unit="$2"
@@ -69,7 +81,7 @@ check() {
       local failed=0
       [ -f "$rfile" ] && failed="$(cat "$rfile")"
       echo "WX-WATCH: $mount recovered after $failed failed restart cycles"
-      push "NWR $mount recovered" "white_check_mark,radio" "default" \
+      push_crit "NWR $mount recovered" "white_check_mark,radio" "default" \
         "$mount is back on Icecast after $failed failed restart cycles of $unit."
     fi
     rm -f "$cfile" "$rfile" "$nfile"
@@ -93,7 +105,7 @@ check() {
   if [ ! -f "$nfile" ]; then
     if [ "$restarts" -ge "$ESCALATE_RESTARTS" ]; then
       echo "WX-WATCH: ESCALATING — $restarts restart cycles have not restored $mount"
-      push "NWR $mount DOWN — restarts not helping" "rotating_light,radio" "high" \
+      push_crit "NWR $mount DOWN — restarts not helping" "rotating_light,radio" "high" \
         "$mount has been missing from Icecast through $restarts restart cycles of $unit (unit state: $state). SAME/EAS house alerting is blind until this recovers. Check the NWR001 dongle on the beelink (USB wedge -> physical replug)."
       echo "$restarts" > "$nfile"
     fi
@@ -101,8 +113,14 @@ check() {
     local last_notified
     last_notified="$(cat "$nfile")"
     if [ $((restarts - last_notified)) -ge "$REMIND_RESTARTS" ]; then
-      push "NWR $mount still DOWN" "rotating_light,radio" "high" \
-        "$mount is still missing after $restarts failed restart cycles of $unit. SAME/EAS house alerting remains blind."
+      local prio="high" age
+      [ "$restarts" -ge "$URGENT_AFTER" ] && prio="urgent"
+      age="$(cycles_age "$restarts")"
+      # Log every reminder — the Aug 20-25 postmortem had to prove delivery
+      # from the ntfy cache because these were journal-silent.
+      echo "WX-WATCH: reminder ($prio) — $mount still missing after $restarts cycles ($age)"
+      push_crit "NWR $mount still DOWN ($age)" "rotating_light,radio" "$prio" \
+        "$mount is still missing after $restarts failed restart cycles of $unit ($age dark). SAME/EAS house alerting remains blind. This needs hands: replug the NWR001 dongle on the beelink (try a DIFFERENT port)."
       echo "$restarts" > "$nfile"
     fi
   fi
