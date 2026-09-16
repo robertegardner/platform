@@ -966,7 +966,14 @@ Description=wxsat sync every 5 min
 [Timer]
 OnBootSec=2min
 OnUnitInactiveSec=5min
-Persistent=true
+# NO Persistent=true here (removed 2026-09-15). Persistent only matters for
+# OnCalendar timers, but it restores last-trigger from the stamp file — and in
+# an LXC the monotonic clock is the HOST's, so after a thebeast reboot the
+# OnBootSec deadline is already in the past when this unit activates; with a
+# restored last-trigger systemd disables it as a spent one-shot, and
+# OnUnitInactiveSec never arms because the service hasn't run this boot. The
+# timer then sits "elapsed" forever (2026-09-13 → 15: two days of Meteor passes
+# never pulled). Same monotonic-only shape as fm-watch/wx-watch, which survive.
 
 [Install]
 WantedBy=timers.target
