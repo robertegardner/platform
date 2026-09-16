@@ -4,6 +4,66 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-09-15/16 — Meteor "not capturing" (rack timer dead) → radio.srvr 26 h dark (VLAN) → NWS back (beelink xhci) — branch `feat/indoor-sdr-watch-usb-nodes`
+
+Three separate outages untangled in one evening; two commits (b18ddc2, 14206ba).
+
+- **Meteor: poolpi captured every pass; the RACK stopped pulling.** `.84
+  wxsat-sync.timer` sat `active (elapsed)`, NextElapse=infinity, since the
+  thebeast reboot 2026-09-13 16:35 UTC. Root cause = `Persistent=true` +
+  `OnBootSec` + `OnUnitInactiveSec` in an LXC: the container's monotonic clock
+  is the HOST's, so OnBootSec was already past at activation; a restored
+  last-trigger makes systemd 255 discard it as a spent one-shot, and
+  OnUnitInactiveSec never arms without a first run. fm-watch/wx-watch (same
+  shape, no Persistent=) survived. FIX: dropped `Persistent=true`
+  (provision-radio.sh.tpl + live) and ONE manual `systemctl start
+  wxsat-sync.service` to re-chain (timer restart alone re-derives the dead
+  state). LOST: every pass 09-13 16:24 → 09-15 20:31 UTC — poolpi's 8 GB SD is
+  permanently under its 5 GB floor and reclaims each baseband when the next
+  capture starts, so the rack has ≤1 pass interval to pull. Memory
+  [[lxc-timer-persistent-onbootsec-dies-after-host-reboot]].
+  - Also found: decode success is CHRONICALLY marginal since ≥09-06 — retained
+    IQ of 70–80° passes shows only +4…+8 dB LRPT hump over noise, 0 Viterbi
+    lock; last image 09-12 20:17 UTC and even that was 89 kB CADU. RF chain /
+    placement problem at poolpi (memory: multipath lobing), not software; the
+    downtime survey also sees a 12 dB spur at 137.9055 MHz in-channel.
+  - User-directed cleanup: deleted 193 failed + 82 night captures via the
+    tuner's `/api/wxsat/delete` (index rewritten; 77 daytime images kept);
+    .84 disk 93% → 23%. Today's 59° post-mortem IQ went with them.
+- **radio.srvr "unreachable, P25 down" = wrong VLAN, not a dead Pi.** FM+AIS
+  lost it 2026-09-14 21:15 CDT (same minute); the 22:00 ATC click just
+  surfaced it (coordinator's Pi bounce failed). Four Server-VLAN hosts on three
+  switches got `No route to host` (no ARP) while the UniFi controller pinged
+  "radio.srvr" fine — it was pinging **192.168.85.18**: eth0 (DHCP) had taken
+  a Default-LAN lease. Attic Flex **port 2 showed the Pi's MAC and a Server-
+  VLAN config but SERVED the Default LAN** (DHCP-discover probes per NIC were
+  the decisive test; the multi-subnet ARP flood seen on allow-all trunks was a
+  red herring). User deactivated/reconfigured port 2 → Pi back on .18.
+  Hardened on the Pi (hosts.json 14206ba): eth0 STATIC 192.168.6.18/24; the
+  two PoE USB hubs' RTL8153 NICs (eth1/eth2) had NM auto-connections and
+  addresses (eth2 = 192.168.6.230 on the Server VLAN = ARP flux) → both
+  autoconnect=no + down. Restored: `r2-mode.sh p25` + `ais.service` restart on
+  .83; FM self-healed. Wire-vs-config lesson: the UniFi event log for the
+  Flex around 09-14 21:15 CDT is where the "why" lives.
+- **NWS (/wx.mp3) dark since 2026-09-13 19:17 CDT — NWR001 off the beelink
+  bus** (agent triage: -71/-110/-62 wedge on usb 1-3, bind mount intact,
+  wx-test-stream crash-looping 52 h; the fleet tile's "dark 87 min" counter
+  under-reports long outages — open). After the user's first reseat (same
+  port) the host saw NO USB event and port 3 read sysfs `state=default` — that
+  was STALE xHCI state ("Timeout while waiting for setup device command" on
+  09-13); sysfs port disable/enable did nothing. User ran the xhci
+  unbind/bind + `pct reboot 908` (the auto-mode classifier blocks these — hand
+  them over with `!`): clean controller → port "not attached" (nothing
+  electrically present). Moving NWR001 to another port enumerated it at once;
+  /wx.mp3 back 04:13 UTC, wx-alert live (Heat Advisory). SIDE EFFECT: the
+  rebind drops the beelink's USB 2.5G NIC out of the `backhaul` bridge
+  (pve-ups 118 / librespeed 168) — `ip link set enx803f5dfd63c5 master
+  backhaul` restores it. Memory addendum in [[lxc-908-usb-bind-mount-orphaned-by-xhci-rebind]].
+- Side notes: poolpi rebooted 09-15 16:32 CDT on a kernel upgrade (6.18.50,
+  manual); its throttle flags show past thermal capping, no under-voltage.
+  Working-tree leftovers NOT committed: the sdr-fm CPUWeight drop-in hunk in
+  provision-radio.sh.tpl and the wx-radar UI changes.
+
 ## 2026-08-20 — /wx.mp3 dark 16 DAYS (NWR001 USB wedge) → recovered + wx-watch escalation (PR #39 merged)
 
 "NOAA SDR isn't streaming" → the mount had been gone since **Aug 4 06:47
