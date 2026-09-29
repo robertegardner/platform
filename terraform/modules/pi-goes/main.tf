@@ -26,6 +26,10 @@ locals {
     # watch_grace_min suppresses action right after a (re)start to avoid loops.
     watch_stale_min = 10
     watch_grace_min = 5
+    # ...and push ntfy sdr-critical once the newest product is older than this
+    # with goes.service not cleanly stopped (crash loops included).
+    watch_alert_min = 30
+    goes_watch_sh   = file("${path.module}/goes_watch.sh")
     # AIS (interim): present-gated AIS-catcher decode + NMEA forward to the rack.
     ais_present   = local.ais_dev != null
     ais_serial    = try(local.ais_dev.serial, "AIS001")

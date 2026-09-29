@@ -214,48 +214,41 @@ systemctl enable goes-aim >/dev/null 2>&1 || true
 systemctl restart goes-aim || echo "    WARN: goes-aim did not start"
 echo "    goes-aim: $(systemctl is-active goes-aim 2>/dev/null) on :8091"
 
-# --- 6) goes-watch watchdog (self-heal a SILENT SatDump stall) --------------
-# SatDump can keep its process alive (systemd 'active', Restart=always never
-# fires) while the RTL-SDR sample stream has stalled — no new products land for
-# many minutes (seen live 2026-06-29: dark ~50 min). If nothing under the output
-# tree changed in $${STALE_MIN} minutes, restart the decoder. A $${GRACE_MIN}-minute
-# grace window after each (re)start prevents restart loops. Same pattern as the
-# FM fm-watch.timer. Mirrors goes-prune (write-then-enable+restart).
-cat > /usr/local/sbin/goes-watch.sh <<EOF
-#!/usr/bin/env bash
-# platform-managed (pi-goes): restart goes.service on a silent SatDump stall.
-set -uo pipefail
-OUT="${output_dir}"
-STALE_MIN=${watch_stale_min}
-GRACE_MIN=${watch_grace_min}
-
-# Only police a service that's meant to be running (leave failed/stopped alone).
-[ "\$(systemctl is-active goes.service)" = "active" ] || exit 0
-
-# Grace: skip if goes.service (re)started within the grace window.
-ae=\$(systemctl show goes.service -p ActiveEnterTimestamp --value 2>/dev/null)
-if [ -n "\$ae" ]; then
-  st=\$(date -d "\$ae" +%s 2>/dev/null || echo 0)
-  [ "\$st" -gt 0 ] && [ \$(( \$(date +%s) - st )) -lt \$(( GRACE_MIN * 60 )) ] && exit 0
-fi
-
-# Healthy if ANY product changed within the stale window (stops at first hit).
-# Dotfiles are excluded: the rack's pull touches \$OUT/.last-pull-ok every
-# minute, which is NOT evidence SatDump is alive (it blinded the watchdog
-# through the 2026-07-03 dongle-wedge stall).
-[ -n "\$(find "\$OUT" -type f ! -name '.*' -mmin -\$STALE_MIN -print -quit 2>/dev/null)" ] && exit 0
-
-echo "goes-watch: no new products in \$STALE_MIN min — SatDump stalled; restarting goes.service"
-systemctl restart goes.service
-EOF
+# --- 6) goes-watch watchdog (self-heal a SILENT stall + ALERT when stuck) ----
+# goes_watch.sh (module file, embedded verbatim): no new product in
+# ${watch_stale_min} min with goes.service active -> restart it (grace
+# ${watch_grace_min} min after a start). Newest product older than
+# ${watch_alert_min} min with the unit active/activating/failed (a crash loop is
+# "activating" — that blind spot cost ~14.5 h dark 2026-09-28/29) -> push ntfy
+# sdr-critical (self-hosted ntfy.bobgardner.org), reminders every 6 h (urgent
+# after 24 h), recovery push. Overrides: /etc/goes-watch.env (keep-if-absent,
+# bash-sourced — QUOTE values).
+cat > /usr/local/sbin/goes-watch.sh <<'GOESWATCHEOF'
+${goes_watch_sh}
+GOESWATCHEOF
 chmod +x /usr/local/sbin/goes-watch.sh
+
+if [ ! -f /etc/goes-watch.env ]; then
+  cat > /etc/goes-watch.env <<'EOF'
+# goes-watch overrides (bash-sourced — QUOTE every value). Defaults shown.
+# GOES_WATCH_ALERT_MIN="30"          # no product this long -> push sdr-critical
+# GOES_WATCH_REMIND_MIN="360"        # between reminders
+# GOES_WATCH_URGENT_MIN="1440"       # dark this long -> reminders go urgent
+# GOES_WATCH_NTFY_URL="https://ntfy.bobgardner.org"   # self-hosted — NEVER ntfy.sh
+# GOES_WATCH_CRIT_TOPIC="sdr-critical"                # empty = journal-only
+EOF
+fi
 
 cat > /etc/systemd/system/goes-watch.service <<'EOF'
 [Unit]
-Description=Watchdog — restart SatDump if GOES products go silent
+Description=Watchdog — restart SatDump on a silent stall, alert when GOES stays dark
 After=goes.service
 [Service]
 Type=oneshot
+Environment=GOES_WATCH_OUT=${output_dir}
+Environment=GOES_WATCH_STALE_MIN=${watch_stale_min}
+Environment=GOES_WATCH_GRACE_MIN=${watch_grace_min}
+Environment=GOES_WATCH_ALERT_MIN=${watch_alert_min}
 ExecStart=/usr/local/sbin/goes-watch.sh
 EOF
 
@@ -273,7 +266,7 @@ EOF
 systemctl daemon-reload
 systemctl enable goes-watch.timer >/dev/null 2>&1 || true
 systemctl restart goes-watch.timer || true
-echo "    goes-watch.timer: $(systemctl is-active goes-watch.timer 2>/dev/null) (stale ${watch_stale_min}m, grace ${watch_grace_min}m)"
+echo "    goes-watch.timer: $(systemctl is-active goes-watch.timer 2>/dev/null) (stale ${watch_stale_min}m, grace ${watch_grace_min}m, alert ${watch_alert_min}m)"
 
 # --- 7) AIS decode (interim 2026-07: AIS001 relocated outdoors onto this Pi) -
 %{ if ais_present ~}
