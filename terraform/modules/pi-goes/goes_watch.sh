@@ -30,7 +30,9 @@ REMIND_MIN="${GOES_WATCH_REMIND_MIN:-360}"       # between reminders (6 h)
 URGENT_MIN="${GOES_WATCH_URGENT_MIN:-1440}"      # dark this long -> urgent (24 h)
 NTFY_URL="${GOES_WATCH_NTFY_URL:-https://ntfy.bobgardner.org}"
 CRIT_TOPIC="${GOES_WATCH_CRIT_TOPIC-sdr-critical}"   # empty = journal-only
-STATE_DIR="${GOES_WATCH_STATE_DIR:-/run/goes-watch}"
+# /var/lib, NOT /run: a reboot is a common cure for a wedge, and a tmpfs state
+# dir lost the "notified" marker -> no recovery push (2026-09-29).
+STATE_DIR="${GOES_WATCH_STATE_DIR:-/var/lib/goes-watch}"
 mkdir -p "$STATE_DIR"
 NFILE="$STATE_DIR/notified"      # epoch of the last alert/reminder push
 SFILE="$STATE_DIR/dark-since"    # newest-product epoch when the alert fired
