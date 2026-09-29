@@ -423,6 +423,16 @@ RestartPreventExitStatus=78
 WantedBy=multi-user.target
 EOF
 
+# Priority for the FM DSP (2026-08-24): wbfm_stream must sustain 2 Msps; when it
+# loses the CPU to the Flask UI / captions / a crash-looping sibling it drops IQ
+# (audible clicks). 4x cgroup share + negative nice for the whole pipeline.
+mkdir -p /etc/systemd/system/sdr-fm@.service.d
+cat > /etc/systemd/system/sdr-fm@.service.d/cpu.conf <<'EOF'
+[Service]
+CPUWeight=400
+Nice=-5
+EOF
+
 cat > /etc/systemd/system/sdr-tuner.service <<'EOF'
 [Unit]
 Description=SDR Tuner Web UI (Flask, rack)
