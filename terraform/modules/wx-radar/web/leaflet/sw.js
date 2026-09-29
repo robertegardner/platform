@@ -7,7 +7,7 @@
  * VERSION whenever a shell file changes; the provisioner re-pushes the web
  * root and the new worker retires the old cache on activate.
  */
-const VERSION = "wxr-shell-v1";
+const VERSION = "wxr-shell-v2";
 const SHELL = [
   "/leaflet/",
   "/leaflet/app.js",

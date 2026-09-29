@@ -17,15 +17,17 @@ const EMBED = new URLSearchParams(location.search).has("embed");
 if (EMBED) document.body.classList.add("embed");
 
 // ---- base maps --------------------------------------------------------------
+// CARTO basemaps require a key since 2026-09 (watermarked without one).
+const CARTO_KEY = "cb1_2xl8_1_d4f92c2f7a58fa2ca3198ad5";
 const BASES = {
-  dark: () => L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+  dark: () => L.tileLayer(`https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`,
     { subdomains: "abcd", maxZoom: 19, attribution: "© OSM © CARTO" }),
-  light: () => L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
+  light: () => L.tileLayer(`https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`,
     { subdomains: "abcd", maxZoom: 19, attribution: "© OSM © CARTO" }),
   sat: () => L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     { maxZoom: 19, attribution: "© Esri" }),
 };
-const labels = () => L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png",
+const labels = () => L.tileLayer(`https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`,
   { subdomains: "abcd", pane: "labels" });
 
 const map = L.map("map", { zoomControl: false, attributionControl: true, minZoom: 2 })
