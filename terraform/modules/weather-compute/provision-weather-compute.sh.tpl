@@ -266,39 +266,58 @@ cat > /usr/local/sbin/weewx-freshness.sh <<'EOF'
 # goes stale. The Zero's litestream can wedge SILENTLY (2026-07-12: 20 h dark
 # after a 'checkpoint: database is locked' error — process stays active, just
 # stops syncing), and nothing else watches replica freshness.
+# 2026-09-23..30: it wedged again, the WAL grew to 414 MB, and ~1.5 days later
+# weewxd on the Zero itself crash-looped 'database is locked' (collection +
+# MQTT dead) — 7 days dark. This watchdog DID fire the whole time, but only to
+# the weather-cape topic nobody receives. Now pushes the sdr-critical topic
+# (the one that reaches the phone) + weather-cape, escalates to urgent after
+# 24 h, and keeps its marker in /var/lib so a reboot can't eat the recovery push.
 set -u
 . /etc/weather-compute/freshness.env 2>/dev/null || true
 DB="$${WEEWX_DB:-/var/lib/weewx/weewx.sdb}"
 MAX_AGE="$${FRESH_MAX_AGE_SEC:-1800}"       # stale threshold: 30 min
 REALERT="$${FRESH_REALERT_SEC:-21600}"      # re-alert while stale: 6 h
-STATE=/run/weewx-freshness.stale
-NTFY_URL="$${NTFY_URL:-https://ntfy.bobgardner.org}"
-NTFY_TOPIC="$${NTFY_TOPIC:-weather-cape}"
+URGENT="$${FRESH_URGENT_SEC:-86400}"        # stale this long -> urgent: 24 h
+STATE_DIR="$${FRESH_STATE_DIR:-/var/lib/weewx-freshness}"
+STATE="$STATE_DIR/stale"
+NTFY_URL="$${NTFY_URL:-https://ntfy.bobgardner.org}"   # self-hosted — NEVER ntfy.sh
+CRIT_TOPIC="$${CRIT_TOPIC-sdr-critical}"    # the topic that reaches the phone
+NTFY_TOPIC="$${NTFY_TOPIC-weather-cape}"    # secondary copy; empty = skip
+mkdir -p "$STATE_DIR"
+rm -f /run/weewx-freshness.stale            # pre-2026-09-30 marker location
 
 latest=$(sqlite3 "file:$${DB}?mode=ro" 'SELECT MAX(dateTime) FROM archive;' 2>/dev/null)
 case "$latest" in ''|*[!0-9]*) latest=0;; esac
 now=$(date +%s)
 age=$(( now - latest ))
 
-notify() { # $1=title $2=body $3=priority
+notify() { # $1=title $2=body $3=priority $4=tags — best-effort, never fails the check
+  local t
   [ -n "$NTFY_URL" ] || return 0
-  curl -m 10 -s -o /dev/null -H "Title: $1" -H "Priority: $3" \
-    -d "$2" "$NTFY_URL/$NTFY_TOPIC" || true
+  for t in "$CRIT_TOPIC" "$NTFY_TOPIC"; do
+    [ -n "$t" ] || continue
+    curl -fsS -m 10 -o /dev/null -H "Title: $1" -H "Priority: $3" -H "Tags: $4" \
+      -d "$2" "$NTFY_URL/$t" 2>/dev/null \
+      || echo "weewx-freshness: ntfy push to $t FAILED"
+  done
 }
+human() { local m=$(( $1 / 60 )); [ "$m" -ge 60 ] && echo "$(( m / 60 ))h$(( m % 60 ))m" || echo "$${m}m"; }
 
 if [ "$age" -gt "$MAX_AGE" ]; then
   last=0; [ -f "$STATE" ] && last=$(cat "$STATE" 2>/dev/null || echo 0)
+  case "$last" in ''|*[!0-9]*) last=0;; esac
   if [ $(( now - last )) -ge "$REALERT" ]; then
-    notify "weewx archive STALE" \
-      "weather-compute (.87) newest record is $((age/60)) min old (threshold $((MAX_AGE/60))). Likely litestream-replicate wedged on weather2.srvr — restart it; if 'cannot determine replica position: unexpected EOF' follows, do the full replica reset (shadow dir on the Zero + generations dir on .87)." \
-      high
+    prio=high; [ "$age" -ge "$URGENT" ] && prio=urgent
+    notify "weather site STALE ($(human "$age"))" \
+      "weather-compute (.87) newest weewx record is $(human "$age") old (threshold $(human "$MAX_AGE")); weather.bobgardner.org is frozen. On weather2.srvr check: (1) weewx journal for 'database is locked' crash-loop / Zero DB MAX(dateTime) — if the Zero itself is stale, stop litestream-replicate so weewx can write; (2) litestream-replicate wedged (silent, or huge weewx.sdb-wal). Cure = full replica reset: stop litestream-replicate, move /var/lib/weewx/.weewx.sdb-litestream aside on the Zero + /srv/weather-replica/generations on .87, start it (fresh snapshot)." \
+      "$prio" "warning,partly_sunny"
     echo "$now" > "$STATE"
   fi
   echo "weewx-freshness: STALE age=$${age}s"
 else
   if [ -f "$STATE" ]; then
     rm -f "$STATE"
-    notify "weewx archive recovered" "Replica fresh again (newest record $((age/60)) min old)." default
+    notify "weather site recovered" "weewx replica fresh again (newest record $(human "$age") old)." default "white_check_mark,partly_sunny"
   fi
   echo "weewx-freshness: ok age=$${age}s"
 fi
@@ -326,13 +345,13 @@ WantedBy=timers.target
 EOF
 if [ ! -f /etc/weather-compute/freshness.env ]; then
   install -d /etc/weather-compute
-  printf '# keep-if-absent: weewx-freshness overrides\n# NTFY_URL=https://ntfy.bobgardner.org\n# NTFY_TOPIC=weather-cape\n# FRESH_MAX_AGE_SEC=1800\n' \
+  printf '# keep-if-absent: weewx-freshness overrides (bash-sourced)\n# NTFY_URL=https://ntfy.bobgardner.org\n# CRIT_TOPIC=sdr-critical\n# NTFY_TOPIC=weather-cape\n# FRESH_MAX_AGE_SEC=1800\n' \
     > /etc/weather-compute/freshness.env
 fi
 systemctl daemon-reload
 systemctl enable weewx-freshness.timer >/dev/null 2>&1 || true
 systemctl restart weewx-freshness.timer || true
-echo "    weewx-freshness watchdog installed (10 min timer -> ntfy weather-cape)"
+echo "    weewx-freshness watchdog installed (10 min timer -> ntfy sdr-critical + weather-cape)"
 
 echo "==> weather-compute prepped. CUTOVER (manual/coordinated): migrate /etc/weewx"
 echo "    (conf + skins + bin/user) from the Zero IF not already staged, authorise the"
