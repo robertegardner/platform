@@ -78,9 +78,9 @@ variable "db_path" {
 }
 
 variable "litestream_version" {
-  description = "Litestream release to install (install-if-absent, arch-matched)"
+  description = "Litestream release to install (upgraded on mismatch, arch-matched). Zero + rack MUST match: v0.5 writes LTX, which v0.3 cannot restore."
   type        = string
-  default     = "0.3.13"
+  default     = "0.5.17"
 }
 
 variable "report_interval_min" {

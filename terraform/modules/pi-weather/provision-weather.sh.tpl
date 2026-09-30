@@ -42,22 +42,37 @@ EOF
 systemctl daemon-reload
 systemctl enable rfcomm-davis.service >/dev/null 2>&1 || true
 
-# --- 2) Litestream (install-if-absent; arch-matched static binary) -----------
-if command -v litestream >/dev/null 2>&1; then
-  echo "    litestream present: $(litestream version 2>/dev/null)"
+# --- 2) Litestream (pinned; arch-matched static binary) ----------
+# Pinned + UPGRADED on mismatch (was install-if-absent, which could never move
+# off the v0.3.13 that silently wedged twice: 2026-07-12, 2026-09-23). v0.5
+# release assets are named litestream-<ver>-linux-<arch> (no 'v', x86_64/armv7);
+# v0.3 used litestream-v<ver>-linux-<amd64|arm64|arm6|arm7>. The Zero's WiFi runs
+# ~60 KB/s, so the 12 MB tarball needs a long --max-time (180 s timed out 2026-09-30).
+LS_HAVE="$(litestream version 2>/dev/null | sed 's/^v//')"
+if [ "$LS_HAVE" = "$LS_VER" ]; then
+  echo "    litestream present: v$LS_HAVE"
 else
   case "$(uname -m)" in
-    aarch64) LS_ARCH=arm64 ;;
-    armv7l|armv6l) LS_ARCH=armhf ;;
-    x86_64) LS_ARCH=amd64 ;;
-    *) LS_ARCH=arm64 ;;
+    x86_64) LS_ARCH=x86_64; LS_ARCH3=amd64 ;;
+    aarch64) LS_ARCH=arm64; LS_ARCH3=arm64 ;;
+    armv7l) LS_ARCH=armv7; LS_ARCH3=arm7 ;;
+    armv6l) LS_ARCH=armv6; LS_ARCH3=arm6 ;;
+    *) LS_ARCH=x86_64; LS_ARCH3=amd64 ;;
   esac
-  URL="https://github.com/benbjohnson/litestream/releases/download/v$${LS_VER}/litestream-v$${LS_VER}-linux-$${LS_ARCH}.tar.gz"
-  if curl -fsSL --retry 4 --retry-delay 5 --max-time 180 "$URL" -o /tmp/litestream.tgz; then
-    tar xzf /tmp/litestream.tgz -C /usr/local/bin litestream && rm -f /tmp/litestream.tgz
-    echo "    installed litestream $(litestream version 2>/dev/null) ($${LS_ARCH})"
+  case "$LS_VER" in
+    0.3.*) LS_ASSET="litestream-v$${LS_VER}-linux-$${LS_ARCH3}.tar.gz" ;;
+    *)     LS_ASSET="litestream-$${LS_VER}-linux-$${LS_ARCH}.tar.gz" ;;
+  esac
+  URL="https://github.com/benbjohnson/litestream/releases/download/v$${LS_VER}/$${LS_ASSET}"
+  if curl -fsSL --retry 4 --retry-delay 5 --max-time 1200 "$URL" -o /tmp/litestream.tgz && tar xzf /tmp/litestream.tgz -C /tmp litestream; then
+    if install -m 0755 /tmp/litestream /usr/local/bin/litestream; then
+      echo "    installed litestream $(litestream version 2>/dev/null) (was: $${LS_HAVE:-none}, $${LS_ARCH})"
+    else
+      echo "    WARN: litestream install failed — keeping $${LS_HAVE:-none}"
+    fi
+    rm -f /tmp/litestream /tmp/litestream.tgz
   else
-    echo "    WARN: litestream download failed (flaky link?) — re-run the apply"
+    echo "    WARN: litestream $LS_VER download failed — keeping $${LS_HAVE:-none}; re-run the apply"
   fi
 fi
 
@@ -79,12 +94,13 @@ cat > /etc/litestream.yml <<EOF
 # platform-managed (pi-weather): replicate the weewx archive DB to weather-compute.
 dbs:
   - path: ${db_path}
-    replicas:
-      - type: sftp
-        host: ${rack_host}:22
-        user: root
-        path: ${replica_path}
-        key-path: /root/.ssh/id_litestream
+    # v0.5: a single `replica:` (the v0.3 `replicas:` list is legacy).
+    replica:
+      type: sftp
+      host: ${rack_host}:22
+      user: root
+      path: ${replica_path}
+      key-path: /root/.ssh/id_litestream
 EOF
 cat > /etc/systemd/system/litestream-replicate.service <<'EOF'
 [Unit]
