@@ -16,8 +16,7 @@ whole thing up.
   `docs/superpowers/plans/`). Off-LAN: `family` listens/views, `homelab-admin`
   controls; `scanner.rg2.io` admin-only; LAN + tailnet fully trusted (NPM access
   list `radio-lan` id 2, satisfy-any). **Gated:** rf, goes, home, ais, acars, adsb,
-  p25, scanner, radio, ems, wx, icecast. radio + ems gated 2026-10-01 17:55 UTC, wx + icecast 19:23 UTC, after the radio-android Authentik sign-in (PKCE phone / device-code Wear, per-host token exchange; `radio-android` OAuth2 client pk 94 federated into every host provider) was device-verified. via `radio-auth.py apply --npm-only --only <host>` (wx/icecast carry the
-  `/api/alert` + `/wx.mp3` public carve-outs). goes keeps
+  p25, scanner, radio, ems, wx, icecast. radio + ems gated 2026-10-01 17:55 UTC, wx + icecast 19:23 UTC, after the radio-android Authentik sign-in (PKCE phone / device-code Wear, per-host token exchange; `radio-android` OAuth2 client pk 94 federated into every host provider) was device-verified. Public carve-outs: wx `/api/alert`, icecast `/wx.mp3`; goes keeps
   `/api/goes/{latest,image/}` public for the weather.bobgardner.org embed. Source
   of truth `terraform/registry/auth.json` → `tools/radio-auth.py plan|apply|disable
   <host>` (creds `~/.config/{npm-proxy,radio-auth}.env`; Authentik API =
