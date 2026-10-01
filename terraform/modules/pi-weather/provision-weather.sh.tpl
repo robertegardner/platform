@@ -90,17 +90,41 @@ echo "      $(cat /root/.ssh/id_litestream.pub)"
 echo "    ===================================================================="
 
 # --- 4) litestream.yml (replicate the archive DB to the rack over SFTP) -------
+# Pin the rack's SSH host key (v0.5 otherwise logs "sftp host key not verified"
+# and would push to anything answering on that IP). KEEP-IF-ABSENT: captured once
+# (trust-on-first-provision) and never silently re-trusted by later applies. If
+# the rack LXC is rebuilt (new host keys) replication fails loudly + the .87
+# freshness watchdog fires: verify the new key, then
+#   rm /etc/litestream/rack-host-key  and re-apply.
+# Pin the ECDSA key, NOT ed25519: litestream's Go SSH client doesn't narrow
+# HostKeyAlgorithms to the pinned type and negotiates ecdsa-sha2-nistp256 with
+# OpenSSH first -> an ed25519 pin fails "ssh: host key mismatch" (2026-09-30).
+install -d -m 0755 /etc/litestream
+if [ ! -s /etc/litestream/rack-host-key ]; then
+  ssh-keyscan -t ecdsa -T 10 "$${RACK_HOST}" 2>/dev/null | awk '$2 ~ /^ecdsa-sha2-/{print $2" "$3; exit}' \
+    > /etc/litestream/rack-host-key.new
+  if [ -s /etc/litestream/rack-host-key.new ]; then
+    mv /etc/litestream/rack-host-key.new /etc/litestream/rack-host-key
+    echo "    pinned rack host key: $(cut -c1-40 /etc/litestream/rack-host-key)..."
+  else
+    rm -f /etc/litestream/rack-host-key.new
+    echo "    WARN: could not keyscan $${RACK_HOST} — replicating UNPINNED; re-run the apply"
+  fi
+fi
+LS_HOSTKEY_LINE=""
+[ -s /etc/litestream/rack-host-key ] && LS_HOSTKEY_LINE="      host-key: $(cat /etc/litestream/rack-host-key)"
 cat > /etc/litestream.yml <<EOF
 # platform-managed (pi-weather): replicate the weewx archive DB to weather-compute.
 dbs:
   - path: ${db_path}
-    # v0.5: a single `replica:` (the v0.3 `replicas:` list is legacy).
+    # v0.5: a single "replica:" block (the v0.3 "replicas:" list is legacy).
     replica:
       type: sftp
       host: ${rack_host}:22
       user: root
       path: ${replica_path}
       key-path: /root/.ssh/id_litestream
+$${LS_HOSTKEY_LINE}
 EOF
 cat > /etc/systemd/system/litestream-replicate.service <<'EOF'
 [Unit]
