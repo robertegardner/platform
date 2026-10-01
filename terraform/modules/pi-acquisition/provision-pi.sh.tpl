@@ -192,6 +192,20 @@ RestartSec=10s
 WantedBy=multi-user.target
 EOF
 
+# fm-source-bounce: forced-command target for radio-compute's id_fm_bounce key
+# (fm-watch). Always rewritten (platform-managed).
+cat > /usr/local/sbin/fm-source-bounce <<'EOF'
+#!/usr/bin/env bash
+# platform-managed: forced-command target for radio-compute's id_fm_bounce key
+# (fm-watch). Re-grabs a dx-R2 the SDRplay API service lost after a USB re-enumeration.
+set -u
+sudo /usr/bin/systemctl restart sdrplay
+sleep 3
+sudo /usr/bin/systemctl restart sdr-source@dx-r2
+EOF
+chown root:root /usr/local/sbin/fm-source-bounce
+chmod 0755 /usr/local/sbin/fm-source-bounce
+
 systemctl daemon-reload
 
 # Intentionally NOT enabling/starting any sdr-source@ instance: the dx-R2 is

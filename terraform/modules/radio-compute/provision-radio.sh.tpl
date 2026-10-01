@@ -463,29 +463,26 @@ EOF
 
 # Mount watchdog: ffmpeg can zombie in CLOSE-WAIT when icecast drops the
 # source during a restart race (mount 404 while the unit looks active,
-# observed 2026-06-10). Two consecutive missing-mount checks → unit restart.
-cat > /opt/radio-compute/fm-watch.sh <<'EOF'
-#!/usr/bin/env bash
-# platform-managed — do not hand-edit; terraform re-apply rewrites.
-set -u
-STRIKES=/run/fm-watch.strikes
-systemctl is-active --quiet sdr-fm@active || { rm -f "$STRIKES"; exit 0; }
-# NB: no `|| echo` — fetching an endless stream ALWAYS exits 28 (timeout)
-# after -w already printed 200; appending a fallback made "200000" and the
-# watchdog restart-looped a healthy stream (bit us 2026-06-10). curl's -w
-# prints 000 by itself when the connection truly fails.
-code=$(curl -s -m 5 -o /dev/null -w '%%{http_code}' http://${icecast_host}:${icecast_port}/fm.mp3)
-if [ "$code" = "200" ]; then rm -f "$STRIKES"; exit 0; fi
-n=$(($(cat "$STRIKES" 2>/dev/null || echo 0) + 1))
-if [ "$n" -ge 2 ]; then
-  echo "fm-watch: mount missing twice (last code $code) - restarting sdr-fm@active"
-  rm -f "$STRIKES"
-  systemctl restart sdr-fm@active
-else
-  echo "$n" > "$STRIKES"
-fi
-EOF
+# observed 2026-06-10). Two consecutive missing-mount checks -> unit restart.
+# 2026-10-01: also covers a crash-looping ("activating") unit and a stale
+# SDRplay driver on the Pi ("no available RSP devices") - the script then
+# bounces the Pi's sdrplay + sdr-source@dx-r2 over SSH (forced-command key
+# id_fm_bounce, authorised once on rgardner@radio.srvr) before the restart.
+# Source: modules/radio-compute/fm_watch.sh (platform-managed, always rewritten).
+cat > /opt/radio-compute/fm-watch.sh <<'FMWATCHEOF'
+${fm_watch_sh}
+FMWATCHEOF
 chmod +x /opt/radio-compute/fm-watch.sh
+
+# Scoped key for the Pi bounce (keep-if-absent). NEEDS a one-time
+# authorized_keys entry on rgardner@radio.srvr (printed on first run) locked to
+# /usr/local/sbin/fm-source-bounce (installed by the pi-acquisition module).
+if [ ! -f /root/.ssh/id_fm_bounce ]; then
+  install -d -m 0700 /root/.ssh
+  ssh-keygen -t ed25519 -N "" -C "fm-bounce@radio-compute" -f /root/.ssh/id_fm_bounce >/dev/null
+  echo "    ONE-TIME: on rgardner@radio.srvr add to ~/.ssh/authorized_keys (forced command):"
+  echo "      command=\"/usr/local/sbin/fm-source-bounce\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $(cat /root/.ssh/id_fm_bounce.pub)"
+fi
 
 cat > /etc/systemd/system/fm-watch.service <<'EOF'
 [Unit]
@@ -493,6 +490,7 @@ Description=FM mount watchdog (restart sdr-fm@active if the mount vanishes)
 
 [Service]
 Type=oneshot
+Environment=FM_WATCH_ICECAST_URL=http://${icecast_host}:${icecast_port}
 ExecStart=/opt/radio-compute/fm-watch.sh
 EOF
 
