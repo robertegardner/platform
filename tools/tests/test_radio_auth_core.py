@@ -195,5 +195,38 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertEqual(remove, [])
 
 
+class AndroidSigninTest(unittest.TestCase):
+    def test_registry_has_federation_and_client(self):
+        reg = core.load_registry(REGISTRY)
+        self.assertEqual(reg["federate"], ["radio-android"])
+        self.assertEqual(reg["oauth_clients"]["radio-android"]["access"], "listen")
+
+    def test_federate_must_name_an_oauth_client(self):
+        reg = json.load(open(REGISTRY))
+        reg["federate"] = ["nope"]
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+            json.dump(reg, fh)
+        with self.assertRaises(ValueError):
+            core.load_registry(fh.name)
+
+    def test_provider_patch_always_sends_mode(self):
+        self.assertEqual(core.provider_patch({"jwt_federation_providers": [94]}),
+                         {"jwt_federation_providers": [94], "mode": "forward_single"})
+
+    def test_federation_union_keeps_foreign(self):
+        self.assertEqual(core.outpost_union([12, 94], [94]), [12, 94])
+        self.assertEqual(core.outpost_union([12], [94]), [12, 94])
+
+    def test_oauth_client_patch_sets_missing_grants(self):
+        want = {"grant_types": ["authorization_code", "refresh_token"]}
+        self.assertEqual(core.oauth_client_patch({"grant_types": []}, want),
+                         {"grant_types": ["authorization_code", "refresh_token"]})
+
+    def test_oauth_client_patch_none_when_converged_in_any_order(self):
+        want = {"grant_types": ["authorization_code", "refresh_token"]}
+        self.assertIsNone(core.oauth_client_patch(
+            {"grant_types": ["refresh_token", "authorization_code"]}, want))
+
+
 if __name__ == "__main__":
     unittest.main()

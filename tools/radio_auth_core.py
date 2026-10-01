@@ -50,6 +50,19 @@ def binding_changes(have, desired, managed):
     return add, remove
 
 
+def provider_patch(fields):
+    """Authentik re-validates `mode` on any proxy-provider PATCH (400 without it)."""
+    return {**fields, "mode": "forward_single"}
+
+
+def oauth_client_patch(live, want):
+    """Grant types for an OAuth2 client. API-created clients start with [] and
+    then fail every grant with invalid_grant (2026-10-01 spike)."""
+    if set(live.get("grant_types") or []) == set(want["grant_types"]):
+        return None
+    return {"grant_types": list(want["grant_types"])}
+
+
 def load_registry(path):
     with open(path) as fh:
         reg = json.load(fh)
@@ -70,6 +83,15 @@ def load_registry(path):
         for p in entry.get("public_paths", []):
             if not p.startswith("/"):
                 raise ValueError(f"{host}: public path {p!r} must start with /")
+    clients = reg.setdefault("oauth_clients", {})
+    for name, c in clients.items():
+        if c.get("access") not in ACCESS_LEVELS:
+            raise ValueError(f"oauth client {name}: access must be one of {ACCESS_LEVELS}")
+        if not c.get("grant_types"):
+            raise ValueError(f"oauth client {name}: grant_types required")
+    for name in reg.setdefault("federate", []):
+        if name not in clients:
+            raise ValueError(f"federate {name!r} is not a registry oauth_client")
     return reg
 
 
