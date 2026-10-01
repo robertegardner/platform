@@ -136,11 +136,11 @@ class Authentik:
                     ak("policies/bindings/", "POST",
                        {"target": app["pk"], "group": self.groups[g], "order": desired.index(g),
                         "enabled": True, "negate": False, "timeout": 30})
-            for pk in remove:
-                gone = next(g for g, b in have.items() if b == pk)
+            for bpk in remove:
+                gone = next(g for g, b in have.items() if b == bpk)
                 print(f"  - binding {slug} -> group {gone}")
                 if not self.dry:
-                    ak(f"policies/bindings/{pk}/", "DELETE")
+                    ak(f"policies/bindings/{bpk}/", "DELETE")
         return pk
 
     def ensure_outposts(self, provider_pks):
