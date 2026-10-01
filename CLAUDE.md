@@ -11,14 +11,12 @@ whole thing up.
 
 ## Current state (2026-07-11: Meteor→attic radio.srvr + AIS watchdog; NOAA reorg; full V2 platform LIVE)
 
-- **2026-10-01: Authentik access control — 8 of 12 radio hosts LIVE** (spec
+- **2026-10-01: Authentik access control — all 12 radio hosts LIVE** (spec
   `docs/superpowers/specs/2026-10-01-radio-authentik-access-design.md`, plan in
   `docs/superpowers/plans/`). Off-LAN: `family` listens/views, `homelab-admin`
   controls; `scanner.rg2.io` admin-only; LAN + tailnet fully trusted (NPM access
   list `radio-lan` id 2, satisfy-any). **Gated:** rf, goes, home, ais, acars, adsb,
-  p25, scanner. **Still open (deliberately):** radio, ems, wx, icecast — flip only
-  after the radio-android auth update ships (no credential store/settings screen
-  yet), via `radio-auth.py apply --npm-only --only <host>` (wx/icecast carry the
+  p25, scanner, radio, ems, wx, icecast. radio + ems gated 2026-10-01 17:55 UTC, wx + icecast 19:23 UTC, after the radio-android Authentik sign-in (PKCE phone / device-code Wear, per-host token exchange; `radio-android` OAuth2 client pk 94 federated into every host provider) was device-verified. via `radio-auth.py apply --npm-only --only <host>` (wx/icecast carry the
   `/api/alert` + `/wx.mp3` public carve-outs). goes keeps
   `/api/goes/{latest,image/}` public for the weather.bobgardner.org embed. Source
   of truth `terraform/registry/auth.json` → `tools/radio-auth.py plan|apply|disable

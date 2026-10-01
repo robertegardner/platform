@@ -198,9 +198,7 @@ from `icecast.rg2.io`. Plan of record: `~/.claude/plans/snug-swimming-dusk.md`.
 Spec `docs/superpowers/specs/2026-10-01-radio-authentik-access-design.md`.
 Credentials: `set -a; . ~/.config/npm-proxy.env; . ~/.config/radio-auth.env; set +a`.
 
-- **State:** gated = rf, goes, home, ais, acars, adsb, p25, scanner. Pending the
-  radio-android auth update: radio, ems, wx, icecast (`apply --npm-only --only <host>`
-  each, then the checks below + an LTE check of the weather.bobgardner.org embeds).
+- **State (2026-10-01):** all 12 hosts gated.
 - **Add a host:** add it to `terraform/registry/auth.json` → `radio-auth.py plan` →
   `apply --only <host>` (Authentik objects + NPM flip; re-running is a no-op).
 - **App sign-in (radio-android, 2026-10-01):** OAuth2 public client `radio-android`
