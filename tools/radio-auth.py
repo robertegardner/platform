@@ -6,6 +6,7 @@ Spec: docs/superpowers/specs/2026-10-01-radio-authentik-access-design.md
 Usage:
   radio-auth.py plan  [--only HOST]
   radio-auth.py apply [--only HOST] [--authentik-only | --npm-only]
+  radio-auth.py harden [--only HOST]   strip client-forged X-authentik-* (no gating)
   radio-auth.py disable HOST           per-host rollback (NPM back to open)
   radio-auth.py test-exclude IP        deny IP in radio-lan (exercise off-LAN path from LAN)
   radio-auth.py test-exclude-clear
@@ -54,9 +55,9 @@ def ak(path, method="GET", body=None, params=None):
         return json.loads(raw) if raw else None
 
 
-def ak_one(path, **params):
-    res = ak(path, params=params)["results"]
-    return res[0] if res else None
+def ak_one(path, field, value, **params):
+    """Exact match on field — list filters can be silently ignored."""
+    return core.pick_exact(ak(path, params=params)["results"], field, value)
 
 
 def ak_app(slug):
@@ -80,7 +81,7 @@ class Authentik:
         for names in reg["groups"].values():
             for g in names:
                 if g not in self.groups:
-                    grp = ak_one("core/groups/", name=g)
+                    grp = ak_one("core/groups/", "name", g, name=g)
                     if not grp:
                         sys.exit(f"authentik group {g!r} not found")
                     self.groups[g] = grp["pk"]
@@ -88,7 +89,7 @@ class Authentik:
     def ensure_host(self, host, entry):
         """Returns the provider pk (None in dry-run when it would be created)."""
         name = core.provider_name(host)
-        prov = ak_one("providers/proxy/", name__iexact=name)
+        prov = ak_one("providers/proxy/", "name", name, name__iexact=name)
         want = core.provider_payload(host, self.template)
         if not prov:
             print(f"  + authentik provider {name}")
@@ -108,20 +109,28 @@ class Authentik:
             if not self.dry:
                 app = ak("core/applications/", "POST", core.app_payload(host, pk))
         if app:
-            have = {b["group"] for b in ak("policies/bindings/", params={"target": app["pk"]})["results"]
-                    if b.get("group")}
-            for order, g in enumerate(core.binding_groups(entry, self.reg["groups"])):
-                if self.groups[g] not in have:
-                    print(f"  + binding {slug} -> group {g}")
-                    if not self.dry:
-                        ak("policies/bindings/", "POST",
-                           {"target": app["pk"], "group": self.groups[g], "order": order,
-                            "enabled": True, "negate": False, "timeout": 30})
+            have = {b["group_obj"]["name"]: b["pk"]
+                    for b in ak("policies/bindings/", params={"target": app["pk"]})["results"]
+                    if b.get("group") and b.get("target") == app["pk"]}
+            desired = core.binding_groups(entry, self.reg["groups"])
+            managed = {g for names in self.reg["groups"].values() for g in names}
+            add, remove = core.binding_changes(have, desired, managed)
+            for g in add:
+                print(f"  + binding {slug} -> group {g}")
+                if not self.dry:
+                    ak("policies/bindings/", "POST",
+                       {"target": app["pk"], "group": self.groups[g], "order": desired.index(g),
+                        "enabled": True, "negate": False, "timeout": 30})
+            for pk in remove:
+                gone = next(g for g, b in have.items() if b == pk)
+                print(f"  - binding {slug} -> group {gone}")
+                if not self.dry:
+                    ak(f"policies/bindings/{pk}/", "DELETE")
         return pk
 
     def ensure_outposts(self, provider_pks):
         for oname in self.reg["outposts"]:
-            out = ak_one("outposts/instances/", name__iexact=oname)
+            out = ak_one("outposts/instances/", "name", oname, name__iexact=oname)
             if not out:
                 sys.exit(f"outpost {oname!r} not found")
             merged = core.outpost_union(out["providers"], [p for p in provider_pks if p])
@@ -152,6 +161,22 @@ class Npm:
                 npm.api(f"/api/nginx/access-lists/{cur['id']}", "PUT", want, cookie=self.cookie)
         return cur["id"]
 
+    def harden(self, host, entry):
+        """Strip client-forged X-authentik-* without gating the host."""
+        live = npm.api(f"/api/nginx/proxy-hosts/{entry['npm_id']}", cookie=self.cookie)
+        if host not in live["domain_names"]:
+            sys.exit(f"npm host #{entry['npm_id']} is {live['domain_names']}, not {host} — fix registry")
+        patch = core.npm_harden_patch(live)
+        if patch is None:
+            print(f"  = npm {host} hardened")
+            return
+        print(f"  ~ npm {host}: + strip X-authentik-* (advanced_config)")
+        if not self.dry:
+            npm.api(f"/api/nginx/proxy-hosts/{entry['npm_id']}", "PUT", patch, cookie=self.cookie)
+            after = npm.api(f"/api/nginx/proxy-hosts/{entry['npm_id']}", cookie=self.cookie)
+            if not after["meta"].get("nginx_online", True):
+                sys.exit(f"!! {host}: nginx_online=false: {after['meta'].get('nginx_err')}")
+
     def host(self, host, entry, acl_id, disable=False):
         live = npm.api(f"/api/nginx/proxy-hosts/{entry['npm_id']}", cookie=self.cookie)
         if host not in live["domain_names"]:
@@ -176,7 +201,8 @@ class Npm:
 
 def main():
     args = sys.argv[1:]
-    if not args or args[0] not in ("plan", "apply", "disable", "test-exclude", "test-exclude-clear"):
+    if not args or args[0] not in ("plan", "apply", "harden", "disable", "test-exclude",
+                                   "test-exclude-clear"):
         sys.exit(__doc__)
     cmd = args.pop(0)
     reg = core.load_registry(REGISTRY)
@@ -189,6 +215,11 @@ def main():
             sys.exit(f"{only} not in registry")
     hosts = {h: e for h, e in reg["hosts"].items() if only in (None, h)}
 
+    if cmd == "harden":
+        n = Npm(reg, dry=False)
+        for host, entry in hosts.items():
+            n.harden(host, entry)
+        return
     if cmd == "disable":
         host = args[0]
         Npm(reg, dry=False).host(host, reg["hosts"][host], None, disable=True)

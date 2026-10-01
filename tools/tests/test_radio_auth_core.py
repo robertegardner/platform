@@ -145,5 +145,55 @@ class NpmPatchTest(unittest.TestCase):
         self.assertIsNone(core.npm_disable_patch(live_host(), GOES))
 
 
+class ReviewFixesTest(unittest.TestCase):
+    # final-review #2: NPM must strip client-forged X-authentik-* on every host
+    def test_with_strip_appends_once_and_keeps_existing(self):
+        out = core.with_strip("client_max_body_size 0;")
+        self.assertTrue(out.startswith("client_max_body_size 0;"))
+        self.assertIn("more_clear_input_headers 'X-authentik-*';", out)
+        self.assertEqual(core.with_strip(out), out)
+
+    def test_with_strip_handles_empty_and_none(self):
+        self.assertIn("more_clear_input_headers", core.with_strip(""))
+        self.assertIn("more_clear_input_headers", core.with_strip(None))
+
+    def test_enable_patch_carries_strip(self):
+        p = core.npm_enable_patch(live_host(), GOES, 5)
+        self.assertIn("more_clear_input_headers", p["advanced_config"])
+
+    def test_enable_not_converged_without_strip(self):
+        first = core.npm_enable_patch(live_host(), GOES, 5)
+        stale = live_host(**{k: v for k, v in first.items() if k != "advanced_config"})
+        self.assertIsNotNone(core.npm_enable_patch(stale, GOES, 5))
+
+    def test_harden_patch_for_open_host(self):
+        p = core.npm_harden_patch(live_host())
+        self.assertEqual(set(p), {"advanced_config"})
+        self.assertIsNone(core.npm_harden_patch(live_host(**p)))
+
+    def test_disable_keeps_strip(self):
+        enabled = live_host(**core.npm_enable_patch(live_host(), GOES, 5))
+        self.assertNotIn("advanced_config", core.npm_disable_patch(enabled, GOES))
+
+    # final-review #4: never trust a list filter blindly
+    def test_pick_exact(self):
+        res = [{"name": "radio-auth: rf.rg2.io"}, {"name": "radio-auth: wx.rg2.io"}]
+        self.assertEqual(core.pick_exact(res, "name", "RADIO-AUTH: WX.rg2.io"), res[1])
+        self.assertIsNone(core.pick_exact(res, "name", "radio-auth: ems.rg2.io"))
+        self.assertIsNone(core.pick_exact([], "name", "x"))
+
+    # final-review #5: bindings converge both ways, only for managed groups
+    def test_binding_changes_add_and_remove(self):
+        have = {"family": "b1", "homelab-admin": "b2", "jellyfin": "b3"}
+        add, remove = core.binding_changes(have, ["homelab-admin"], {"family", "homelab-admin"})
+        self.assertEqual(add, [])
+        self.assertEqual(remove, ["b1"])
+
+    def test_binding_changes_adds_missing_in_order(self):
+        add, remove = core.binding_changes({}, ["family", "homelab-admin"], {"family", "homelab-admin"})
+        self.assertEqual(add, ["family", "homelab-admin"])
+        self.assertEqual(remove, [])
+
+
 if __name__ == "__main__":
     unittest.main()

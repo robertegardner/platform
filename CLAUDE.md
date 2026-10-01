@@ -32,6 +32,10 @@ whole thing up.
   outposts — NPMplus's auth upstream is the **embedded** one (192.168.6.95:9443).
   Gotcha: Authentik `core/applications/?slug=` list filter is unreliable — use the
   detail endpoint.
+  All 12 hosts also strip client-forged `X-authentik-*` at NPM (`radio-auth.py
+  harden`). p25.rg2.io's V1 UI forwards X-Real-IP/identity to .83 so the guard
+  covers its proxied control POSTs (scanner repo `files/opt/scanner/app.py`, live on
+  the Pi, `*.pre-authz` backup).
 - **2026-07-13/14 (branch `feat/meteor-back-to-goes`, UNMERGED): ORBCOMM STX
   decode LIVE + SDR role churn.** Meteor moved BACK to **goes.srvr** (137 chain;
   `var.wxsat_host` default→.134). **FIRST ORBCOMM decode 2026-07-13** — 137.7125

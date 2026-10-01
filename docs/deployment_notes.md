@@ -203,6 +203,13 @@ Credentials: `set -a; . ~/.config/npm-proxy.env; . ~/.config/radio-auth.env; set
   each, then the checks below + an LTE check of the weather.bobgardner.org embeds).
 - **Add a host:** add it to `terraform/registry/auth.json` → `radio-auth.py plan` →
   `apply --only <host>` (Authentik objects + NPM flip; re-running is a no-op).
+- **Header strip (all 12 hosts, incl. ungated):** `radio-auth.py harden` puts
+  `more_clear_input_headers 'X-authentik-*';` in each host's server-level
+  advanced_config, so a client can't forge identity on public carve-outs or ungated
+  hosts. `apply` also ensures it.
+- **Removing a public path:** run `radio-auth.py disable <host>` BEFORE deleting
+  the path from the registry, then `apply --only <host>`. Tool-owned locations are
+  recognized only by registry path, so a path removed first stays live and public.
 - **Roll back one host:** `radio-auth.py disable <host>` (NPM back to open; the inert
   Authentik objects stay).
 - **Debug 302/403:** `curl https://<host>/api/whoami` → real_ip, user, groups,

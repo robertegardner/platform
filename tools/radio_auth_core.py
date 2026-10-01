@@ -15,6 +15,41 @@ LOCATION_KEYS = ("path", "forward_scheme", "forward_host", "forward_port",
                  "npmplus_access_list_type")
 
 
+# Server-level nginx (NPMplus renders advanced_config inside server{}). Strips
+# any client-supplied X-authentik-* before any location runs, so a forged
+# identity can't reach a backend on public carve-outs or ungated hosts; gated
+# locations then set fresh values from auth_request (final-review #2).
+STRIP_MARK = "# radio-auth: strip client-forged identity headers"
+STRIP_BLOCK = STRIP_MARK + "\nmore_clear_input_headers 'X-authentik-*';"
+
+
+def with_strip(advanced_config):
+    cfg = advanced_config or ""
+    if STRIP_MARK in cfg:
+        return cfg
+    return (cfg.rstrip("\n") + "\n\n" if cfg.strip() else "") + STRIP_BLOCK + "\n"
+
+
+def npm_harden_patch(live):
+    cfg = with_strip(live.get("advanced_config"))
+    return None if cfg == (live.get("advanced_config") or "") else {"advanced_config": cfg}
+
+
+def pick_exact(results, field, value):
+    """First result whose field equals value (case-insensitive) — never trust
+    that the API honoured the filter (final-review #4)."""
+    want = value.casefold()
+    return next((r for r in results if str(r.get(field, "")).casefold() == want), None)
+
+
+def binding_changes(have, desired, managed):
+    """have: {group_name: binding_pk}. Returns (group names to add in order,
+    binding pks to remove) — removal limited to registry-managed groups."""
+    add = [g for g in desired if g not in have]
+    remove = [pk for g, pk in have.items() if g in managed and g not in desired]
+    return add, remove
+
+
 def load_registry(path):
     with open(path) as fh:
         reg = json.load(fh)
@@ -91,8 +126,10 @@ def npm_enable_patch(live, entry, acl_id):
     foreign = [loc for loc in existing if loc.get("path") not in public]
     locations = foreign + [_public_location(live, p) for p in public]
     patch = {"npmplus_auth_request": "authentik", "npmplus_access_list_ids": [acl_id],
-             "npmplus_access_list_type": "custom", "locations": locations}
+             "npmplus_access_list_type": "custom", "locations": locations,
+             "advanced_config": with_strip(live.get("advanced_config"))}
     converged = (live.get("npmplus_auth_request") == "authentik"
+                 and (live.get("advanced_config") or "") == patch["advanced_config"]
                  and live.get("npmplus_access_list_ids") == [acl_id]
                  and live.get("npmplus_access_list_type") == "custom"
                  and [_strip(l) for l in existing] == [_strip(l) for l in locations])
