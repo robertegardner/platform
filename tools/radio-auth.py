@@ -19,6 +19,7 @@ import json
 import os
 import ssl
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -58,6 +59,17 @@ def ak_one(path, **params):
     return res[0] if res else None
 
 
+def ak_app(slug):
+    """Application by slug via the detail endpoint. NB: the list filter
+    core/applications/?slug= is unreliable (returned radio-rf for radio-radio)."""
+    try:
+        return ak(f"core/applications/{slug}/")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
 class Authentik:
     def __init__(self, reg, dry):
         self.reg, self.dry = reg, dry
@@ -90,7 +102,7 @@ class Authentik:
         pk = prov["pk"] if prov else None
 
         slug = core.app_slug(host)
-        app = ak_one("core/applications/", slug=slug)
+        app = ak_app(slug)
         if not app:
             print(f"  + authentik application {slug}")
             if not self.dry:
