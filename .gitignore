@@ -33,3 +33,6 @@ __pycache__/
 
 # SDD scratch (ledger, task briefs/reports — may contain secrets)
 .superpowers/
+
+# local session data (MCP audit log, RF survey captures) — never committed
+logs/
