@@ -36,6 +36,11 @@ in the house changes.
   `forward_single` proxy providers with `intercept_header_auth: true` (accepts
   `Authorization: Basic user:app-password` without a redirect).
 - Groups: `family`, `homelab-admin` (and `users`).
+- NPMplus's Authentik `auth_request` upstream is the **embedded outpost** at
+  `192.168.6.95:9443`. Forwarded identity headers are `X-authentik-username`,
+  `-groups`, `-email`, `-name`, `-uid`, `-entitlements`. NPMplus access lists
+  render as `allow …; deny all; satisfy any;`. Authentik API from codeserver:
+  `https://authentik-vm.srvr:9443/api/v3/` (`auth.rg2.io` 404s from inside).
 - NPMplus proxy hosts carry `npmplus_auth_request: "authentik"`, per-location
   `npmplus_auth_request: "none"` overrides (perks uses these for `/api/v1/`,
   `/healthz`), and access lists (`npmplus_access_list_ids`/`_type`).
@@ -76,7 +81,7 @@ NPM — unaffected.
 {
   "lan_cidrs": ["192.168.0.0/16", "100.64.0.0/10"],
   "groups": { "listen": "family", "admin": "homelab-admin" },
-  "outpost": "NPM Forward",
+  "outposts": ["authentik Embedded Outpost", "NPM Forward"],
   "template_provider": "Provider for perktrack",
   "hosts": {
     "radio.rg2.io":   { "npm_id": 38, "access": "listen" },
@@ -109,8 +114,10 @@ Subcommands:
      flows and mappings from the template). Ensure an application with slug
      `radio-<host-prefix>`, group "Radio Platform", and policy mode `any`.
      Ensure group bindings matching `access`. Ensure the provider is in the
-     `NPM Forward` outpost's provider list; the outpost update must
-     *append*, never replace.
+     provider lists of **both** `authentik Embedded Outpost` and `NPM Forward`.
+     NPMplus's `auth_request` upstream is `192.168.6.95:9443`, the embedded
+     outpost; the existing forward-auth providers sit in both. Outpost updates
+     must *append*, never replace.
   2. **NPMplus.** Ensure an access list `radio-lan` that allows `lan_cidrs` with
      satisfy-any. For each host, set `npmplus_auth_request: "authentik"` and
      attach `radio-lan`. For each `public_paths` entry, ensure a location with
@@ -133,37 +140,61 @@ separate from the HTTP calls so they can be unit-tested against JSON fixtures.
 
 ### 3. Write guard — same rule in each write-capable app
 
-```python
-WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-ADMIN_GROUP = os.environ.get("ADMIN_GROUP", "homelab-admin")
+Revised 2026-10-01 after reading the live NPMplus templates: trust is keyed on
+**`X-Real-IP`**, not on whether identity headers are absent. NPMplus's
+`proxy-headers.conf` always sets `X-Real-IP $remote_addr`, overwriting any
+client value, and its `real_ip` config only honours `X-Forwarded-For` from
+private ranges. Keying on absent identity headers would wrongly downgrade a LAN
+browser that happens to hold an Authentik session, because whether the
+`auth_request` subrequest runs under `satisfy any` depends on nginx handler
+order.
 
-def is_forbidden_write(method, headers):
-    """Off-LAN (Authentik-identified) writes need homelab-admin.
-    No identity header = LAN/tailnet bypass or direct LAN call = trusted."""
-    if method.upper() not in WRITE_METHODS:
-        return False
-    if not headers.get("X-authentik-username"):
-        return False
-    groups = headers.get("X-authentik-groups", "").split("|")
-    return ADMIN_GROUP not in groups
+```python
+WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+ADMIN_GROUP = os.environ.get("ADMIN_GROUP", "homelab-admin")
+TRUSTED_NETS = <TRUSTED_CIDRS env, default 192.168.0.0/16,100.64.0.0/10,127.0.0.0/8>
+
+def auth_context(headers) -> dict:
+    # no X-Real-IP = a direct LAN call that never went through NPM = trusted
+    real_ip, user, groups (split on "|")
+    trusted = (not real_ip) or real_ip in TRUSTED_NETS
+    admin   = trusted or ADMIN_GROUP in groups
+
+def is_forbidden_write(method, headers) -> bool:
+    return method in WRITE_METHODS and not auth_context(headers)["admin"]
 ```
 
 On a forbidden write the app returns `403 {"ok": false, "error": "admin required"}`.
+Each app also serves **`GET /api/whoami`**, which returns `auth_context(headers)`.
+It is the pre-flight probe (what client IP and identity does the backend see,
+from LAN and from LTE) and a permanent debugging aid.
 
-- **radio** (`files/opt/sdr-tuner/app.py`, radio repo): add to the existing
-  `@app.before_request`. This also covers the `/api/scanner/*` proxy. The
-  .84→.83 hop carries no identity, so the scanner API trusts it; the decision
-  has already been made on .84.
-- **scanner** (`v2/scanner_api.py`, scanner repo): at the top of `do_POST`.
+If pre-flight shows LAN clients arriving with the WAN IP (hairpin NAT; the
+existing NPM "Local Access Only" list allows `153.53.195.196` for this reason),
+add that IP to the registry's `lan_cidrs` **and** to each app's `TRUSTED_CIDRS`
+env.
+
+- **radio** (radio repo): a new pure module `files/opt/sdr-tuner/authz.py`,
+  imported by `app.py` in a `@app.before_request` registered **before** the
+  wxsat upstream proxy, and added to `deploy.sh`'s install lists.
+- **scanner** (`v2/scanner_api.py`): guard at the top of `do_POST`, plus the
+  whoami route in `do_GET`.
 - **platform** (`modules/rf-inventory/rf_inventory.py`,
-  `modules/radio-compute/wx_alert.py`): at the top of `do_POST`.
+  `modules/radio-compute/wx_alert.py`): the same, inline.
 
-Each repo carries its own ~10-line copy plus tests. No cross-repo dependency.
-The header names and the `|` group delimiter must be confirmed against the
-headers NPMplus actually forwards (step 1 of rollout); adjust the guard if they
-differ.
+The .84 `/api/scanner/*` and `/api/wxsat/*` proxies forward client headers.
+The downstream guard therefore sees the same `X-Real-IP` and identity and
+reaches the same decision.
 
-### 4. Android app (`~/radio-android`)
+### 4. Android app (`~/radio-android`) — separate plan
+
+The app has no credential storage or settings screen yet; `RadioApp` uses
+`InMemoryRadioSettings()` with `authHeader = null`. This component therefore
+gets its **own implementation plan**: encrypted credential store, settings UI,
+and an OkHttp interceptor shared with ExoPlayer. The rollout step that flips
+radio, ems, wx and icecast waits for it, or for the user explicitly accepting
+off-LAN app breakage in the meantime.
+
 
 - Attach `authHeader` to **every** HTTP request: the API clients in
   `RadioApi.kt`/`ScannerApi.kt` and ExoPlayer's stream source via
@@ -174,10 +205,11 @@ differ.
 
 ## Data flow
 
-- **LAN or tailnet:** the client IP matches `radio-lan`, so satisfy-any
-  short-circuits and `auth_request` never runs. No `X-authentik-*` headers are
-  sent, the guard allows everything, and behavior matches today.
-- **Off-LAN browser:** `auth_request` goes to the outpost. Without a session
+- **LAN or tailnet:** the client IP matches `radio-lan`, so satisfy-any lets the
+  request through without a login. `X-Real-IP` is a LAN or tailnet address, so
+  the guard allows everything, even if identity headers also arrive. Behavior
+  matches today.
+- **Off-LAN browser:** `auth_request` goes to the embedded outpost (192.168.6.95:9443). Without a session
   the browser gets a 302 to `auth.rg2.io` for login, then the binding check runs
   (non-member: Authentik's access-denied page). With a session, NPM forwards
   `X-authentik-username/groups`, overwriting any client-sent values. GETs pass;
@@ -195,16 +227,18 @@ differ.
 | Client-IP assumption wrong (hairpin NAT or a Cloudflare proxy makes LAN look external, or external look LAN) | Bypass over-broad or never fires | **Pre-flight gate** (rollout step 1). Do not proceed if an off-LAN request is logged with a `192.168/16` or `100.64/10` source. |
 | Spoofed `X-authentik-*` from LAN | Treated as trusted | By design (LAN = full trust) |
 | Spoofed `X-authentik-*` from off-LAN | Overwritten by NPM after auth | Verified in the e2e matrix |
+| Spoofed `X-Real-IP` / `X-Forwarded-For` from off-LAN | NPM overwrites `X-Real-IP` with `$remote_addr`; `real_ip` only honours XFF from private ranges | Verified in pre-flight via `/api/whoami` |
 | Old app (Basic only on writes) off-LAN | Reads get the HTML login → app errors | Ship the app update before flipping radio/ems/icecast |
 | `home.rg2.io` `/fm.mp3` tile off-LAN | `<audio>` can't follow the login redirect until icecast has a session | Cosmetic. The tile links out instead of autoplaying when playback fails. |
 | Long Icecast streams | `auth_request` runs once at request start | No mid-stream drop |
 
 ## Rollout
 
-1. **Pre-flight (read-only).** Confirm the client IP NPMplus sees for a LAN
-   request and for an off-LAN request (phone on LTE), and confirm which
-   `X-authentik-*` headers NPMplus forwards (from perks.rg2.io).
-   Confirm the Headscale CIDR.
+1. **Pre-flight.** Ship the guard and `/api/whoami` first; it is inert until NPM
+   gates the host. Then read `https://rf.rg2.io/api/whoami` from LAN, from the
+   tailnet, and from a phone on LTE (also with a forged
+   `X-Forwarded-For: 192.168.1.1`). LAN and tailnet must be `trusted`; LTE must
+   not be. Confirm the Headscale CIDR.
 2. `radio-auth.py apply` for the Authentik side only. The objects are inert
    until NPM points at them.
 3. Ship the write guard to radio, scanner, rf-inventory, and wx-alert. It's a
