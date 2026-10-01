@@ -85,6 +85,13 @@ class Authentik:
                     if not grp:
                         sys.exit(f"authentik group {g!r} not found")
                     self.groups[g] = grp["pk"]
+        self.oauth = {}
+        for cname in reg.get("oauth_clients", {}):
+            p = ak_one("providers/oauth2/", "name", cname, search=cname)
+            if not p:
+                sys.exit(f"oauth2 provider {cname!r} not found (create it first; see spec)")
+            self.oauth[cname] = p
+        self.federate_pks = [self.oauth[n]["pk"] for n in reg.get("federate", [])]
 
     def ensure_host(self, host, entry):
         """Returns the provider pk (None in dry-run when it would be created)."""
@@ -99,8 +106,16 @@ class Authentik:
             if drift:
                 print(f"  ~ authentik provider {name}: {sorted(drift)}")
                 if not self.dry:
-                    ak(f"providers/proxy/{prov['pk']}/", "PATCH", drift)
+                    ak(f"providers/proxy/{prov['pk']}/", "PATCH", core.provider_patch(drift))
         pk = prov["pk"] if prov else None
+        if prov and self.federate_pks:
+            have = prov.get("jwt_federation_providers") or []
+            merged = core.outpost_union(have, self.federate_pks)
+            if merged != have:
+                print(f"  ~ federation {name}: +{[p for p in merged if p not in have]}")
+                if not self.dry:
+                    ak(f"providers/proxy/{prov['pk']}/", "PATCH",
+                       core.provider_patch({"jwt_federation_providers": merged}))
 
         slug = core.app_slug(host)
         app = ak_app(slug)
@@ -138,6 +153,35 @@ class Authentik:
                 print(f"  ~ outpost {oname}: +{[p for p in merged if p not in out['providers']]}")
                 if not self.dry:
                     ak(f"outposts/instances/{out['pk']}/", "PATCH", {"providers": merged})
+
+
+    def ensure_oauth_clients(self):
+        for cname, want in self.reg.get("oauth_clients", {}).items():
+            p = self.oauth[cname]
+            patch = core.oauth_client_patch(p, want)
+            if patch:
+                print(f"  ~ oauth client {cname}: grant_types -> {patch['grant_types']}")
+                if not self.dry:
+                    ak(f"providers/oauth2/{p['pk']}/", "PATCH", patch)
+            app = ak_app(cname)
+            if not app:
+                sys.exit(f"application {cname!r} missing for oauth client")
+            have = {b["group_obj"]["name"]: b["pk"]
+                    for b in ak("policies/bindings/", params={"target": app["pk"]})["results"]
+                    if b.get("group") and b.get("target") == app["pk"]}
+            desired = core.binding_groups(want, self.reg["groups"])
+            managed = {g for names in self.reg["groups"].values() for g in names}
+            add, remove = core.binding_changes(have, desired, managed)
+            for g in add:
+                print(f"  + binding {cname} -> group {g}")
+                if not self.dry:
+                    ak("policies/bindings/", "POST",
+                       {"target": app["pk"], "group": self.groups[g], "order": desired.index(g),
+                        "enabled": True, "negate": False, "timeout": 30})
+            for bpk in remove:
+                print(f"  - binding {cname} -> {next(g for g, b in have.items() if b == bpk)}")
+                if not self.dry:
+                    ak(f"policies/bindings/{bpk}/", "DELETE")
 
 
 class Npm:
@@ -232,6 +276,7 @@ def main():
     dry = cmd == "plan"
     if "--npm-only" not in args:
         a = Authentik(reg, dry)
+        a.ensure_oauth_clients()
         pks = []
         for host, entry in hosts.items():
             print(host)

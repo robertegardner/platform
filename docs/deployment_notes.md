@@ -203,6 +203,14 @@ Credentials: `set -a; . ~/.config/npm-proxy.env; . ~/.config/radio-auth.env; set
   each, then the checks below + an LTE check of the weather.bobgardner.org embeds).
 - **Add a host:** add it to `terraform/registry/auth.json` → `radio-auth.py plan` →
   `apply --only <host>` (Authentik objects + NPM flip; re-running is a no-op).
+- **App sign-in (radio-android, 2026-10-01):** OAuth2 public client `radio-android`
+  (pk 94) is federated into every registry host provider (`federate` in auth.json);
+  apps exchange their login token per host (client_assertion jwt-bearer, scopes
+  `openid profile email ak_proxy`). API-created OAuth2 clients start with
+  `grant_types: []` → registry `oauth_clients` converges them. Device-code login (Wear)
+  needs the default brand's `flow_device_code` = flow `default-device-code`
+  (designation stage_configuration, require_authenticated) — set 2026-10-01 via API,
+  not managed by radio-auth.py.
 - **Header strip (all 12 hosts, incl. ungated):** `radio-auth.py harden` puts
   `more_clear_input_headers 'X-authentik-*';` in each host's server-level
   advanced_config, so a client can't forge identity on public carve-outs or ungated
