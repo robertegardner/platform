@@ -189,8 +189,35 @@ from `icecast.rg2.io`. Plan of record: `~/.claude/plans/snug-swimming-dusk.md`.
   scanner.rg2.io (op25 console) has NO audio player by design — scanner
   listening is `icecast.rg2.io/ems.mp3` (the app does this itself).
 - **Backlog:** edge-recording in the bridge for tappable calls; aviation
-  monitor/squelch with the R2; NPM basic auth on control POSTs once the app
-  has a settings screen (it already sends an optional Authorization header).
+  monitor/squelch with the R2; control-POST auth → DONE via Authentik (see
+  "Radio access control runbook" below); the app still needs its settings screen
+  to send an Authentik app password.
+
+## Radio access control runbook (2026-10-01)
+
+Spec `docs/superpowers/specs/2026-10-01-radio-authentik-access-design.md`.
+Credentials: `set -a; . ~/.config/npm-proxy.env; . ~/.config/radio-auth.env; set +a`.
+
+- **State:** gated = rf, goes, home, ais, acars, adsb, p25, scanner. Pending the
+  radio-android auth update: radio, ems, wx, icecast (`apply --npm-only --only <host>`
+  each, then the checks below + an LTE check of the weather.bobgardner.org embeds).
+- **Add a host:** add it to `terraform/registry/auth.json` → `radio-auth.py plan` →
+  `apply --only <host>` (Authentik objects + NPM flip; re-running is a no-op).
+- **Roll back one host:** `radio-auth.py disable <host>` (NPM back to open; the inert
+  Authentik objects stay).
+- **Debug 302/403:** `curl https://<host>/api/whoami` → real_ip, user, groups,
+  trusted, admin.
+- **Simulate off-LAN from codeserver:** add `-H 'X-Forwarded-For: 203.0.113.9'`.
+  NPM's real_ip trusts XFF from 192.168/16, so `$remote_addr` becomes public: the
+  ACL denies, Authentik runs, and the app guard sees an untrusted IP. Real off-LAN
+  XFF is ignored (verified from LTE 2026-10-01). `radio-auth.py test-exclude <ip>`
+  only exercises the ACL; the app still sees the trusted IP.
+- **Test identities:** Authentik app passwords max out at ~30 min. Create them via
+  the API (intent `app_password`) and delete them after.
+- **LAN identity:** hairpinned LAN clients reach NPM as `192.168.6.1` (trusted). If
+  the WAN IP or tailnet range changes, update `lan_cidrs` **and** each app's
+  `TRUSTED_CIDRS` env.
+- **Authentik down:** off-LAN gets 5xx; LAN is unaffected.
 
 ## V2 radio RE-ROLLOUT runbook (planned 2026-06-11 morning, link healed)
 

@@ -11,6 +11,27 @@ whole thing up.
 
 ## Current state (2026-07-11: Meteor→attic radio.srvr + AIS watchdog; NOAA reorg; full V2 platform LIVE)
 
+- **2026-10-01: Authentik access control — 8 of 12 radio hosts LIVE** (spec
+  `docs/superpowers/specs/2026-10-01-radio-authentik-access-design.md`, plan in
+  `docs/superpowers/plans/`). Off-LAN: `family` listens/views, `homelab-admin`
+  controls; `scanner.rg2.io` admin-only; LAN + tailnet fully trusted (NPM access
+  list `radio-lan` id 2, satisfy-any). **Gated:** rf, goes, home, ais, acars, adsb,
+  p25, scanner. **Still open (deliberately):** radio, ems, wx, icecast — flip only
+  after the radio-android auth update ships (no credential store/settings screen
+  yet), via `radio-auth.py apply --npm-only --only <host>` (wx/icecast carry the
+  `/api/alert` + `/wx.mp3` public carve-outs). goes keeps
+  `/api/goes/{latest,image/}` public for the weather.bobgardner.org embed. Source
+  of truth `terraform/registry/auth.json` → `tools/radio-auth.py plan|apply|disable
+  <host>` (creds `~/.config/{npm-proxy,radio-auth}.env`; Authentik API =
+  `https://authentik-vm.srvr:9443`). Write guards are LIVE on all four write apps
+  (radio .84 `authz.py`, scanner_api .83, wx_alert .84, rf_inventory .92): an
+  off-LAN write needs `homelab-admin`, keyed on NPM's `X-Real-IP` (LAN reaches NPM
+  hairpinned as **192.168.6.1**, trusted) + `X-authentik-groups`. Every app serves
+  `GET /api/whoami`. .84 app.py was patched LIVE onto `stream-health-debug` (not
+  deployed from main); `*.pre-authz` backups on each host. Providers sit on BOTH
+  outposts — NPMplus's auth upstream is the **embedded** one (192.168.6.95:9443).
+  Gotcha: Authentik `core/applications/?slug=` list filter is unreliable — use the
+  detail endpoint.
 - **2026-07-13/14 (branch `feat/meteor-back-to-goes`, UNMERGED): ORBCOMM STX
   decode LIVE + SDR role churn.** Meteor moved BACK to **goes.srvr** (137 chain;
   `var.wxsat_host` default→.134). **FIRST ORBCOMM decode 2026-07-13** — 137.7125
