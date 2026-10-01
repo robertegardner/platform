@@ -96,9 +96,12 @@ echo "    ===================================================================="
 # the rack LXC is rebuilt (new host keys) replication fails loudly + the .87
 # freshness watchdog fires: verify the new key, then
 #   rm /etc/litestream/rack-host-key  and re-apply.
+# Pin the ECDSA key, NOT ed25519: litestream's Go SSH client doesn't narrow
+# HostKeyAlgorithms to the pinned type and negotiates ecdsa-sha2-nistp256 with
+# OpenSSH first -> an ed25519 pin fails "ssh: host key mismatch" (2026-09-30).
 install -d -m 0755 /etc/litestream
 if [ ! -s /etc/litestream/rack-host-key ]; then
-  ssh-keyscan -t ed25519 -T 10 "$${RACK_HOST}" 2>/dev/null | awk '$2=="ssh-ed25519"{print $2" "$3; exit}' \
+  ssh-keyscan -t ecdsa -T 10 "$${RACK_HOST}" 2>/dev/null | awk '$2 ~ /^ecdsa-sha2-/{print $2" "$3; exit}' \
     > /etc/litestream/rack-host-key.new
   if [ -s /etc/litestream/rack-host-key.new ]; then
     mv /etc/litestream/rack-host-key.new /etc/litestream/rack-host-key
