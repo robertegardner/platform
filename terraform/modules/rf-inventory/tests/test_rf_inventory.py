@@ -236,5 +236,68 @@ class SaveValidateTest(unittest.TestCase):
         self.assertIsNotNone(rf.validate_inventory(inv))
 
 
+
+from email.message import Message  # noqa: E402
+
+
+def _hdrs(**kw):
+    """HTTPMessage-like (case-insensitive .get) from kwargs; '_' -> '-'."""
+    m = Message()
+    for k, v in kw.items():
+        m[k.replace("_", "-")] = v
+    return m
+
+
+class AuthzTest(unittest.TestCase):
+    def test_direct_lan_call_without_real_ip_is_trusted(self):
+        self.assertFalse(rf.is_forbidden_write("POST", _hdrs()))
+
+    def test_get_never_forbidden(self):
+        h = _hdrs(X_Real_IP="203.0.113.9", X_authentik_username="kid",
+                  X_authentik_groups="family|users")
+        self.assertFalse(rf.is_forbidden_write("GET", h))
+
+    def test_offlan_family_post_forbidden(self):
+        h = _hdrs(X_Real_IP="203.0.113.9", X_authentik_username="kid",
+                  X_authentik_groups="family|users")
+        self.assertTrue(rf.is_forbidden_write("POST", h))
+
+    def test_offlan_admin_post_allowed(self):
+        h = _hdrs(X_Real_IP="203.0.113.9", X_authentik_username="rgardner",
+                  X_authentik_groups="family|homelab-admin")
+        self.assertFalse(rf.is_forbidden_write("POST", h))
+
+    def test_offlan_no_identity_post_forbidden(self):
+        # public carve-out path reached anonymously from the internet
+        self.assertTrue(rf.is_forbidden_write("POST", _hdrs(X_Real_IP="203.0.113.9")))
+
+    def test_lan_ip_with_family_session_is_admin(self):
+        h = _hdrs(X_Real_IP="192.168.6.50", X_authentik_username="kid",
+                  X_authentik_groups="family")
+        self.assertFalse(rf.is_forbidden_write("PUT", h))
+        self.assertTrue(rf.auth_context(h)["admin"])
+
+    def test_tailnet_ip_trusted(self):
+        self.assertTrue(rf.auth_context(_hdrs(X_Real_IP="100.64.0.7"))["trusted"])
+
+    def test_garbage_real_ip_is_untrusted(self):
+        for bad in ("unix:", "not-an-ip", "192.168.6"):
+            self.assertFalse(rf.auth_context(_hdrs(X_Real_IP=bad))["trusted"], bad)
+            self.assertTrue(rf.is_forbidden_write("POST", _hdrs(X_Real_IP=bad)), bad)
+
+    def test_ipv6_real_ip_parses(self):
+        self.assertFalse(rf.auth_context(_hdrs(X_Real_IP="2001:db8::1"))["trusted"])
+
+    def test_admin_substring_group_does_not_count(self):
+        h = _hdrs(X_Real_IP="203.0.113.9", X_authentik_groups="homelab-admins")
+        self.assertTrue(rf.is_forbidden_write("DELETE", h))
+
+    def test_context_shape(self):
+        ctx = rf.auth_context(_hdrs(X_Real_IP="203.0.113.9", X_authentik_username="u",
+                                    X_authentik_groups="a|b"))
+        self.assertEqual(ctx, {"real_ip": "203.0.113.9", "user": "u", "groups": ["a", "b"],
+                               "trusted": False, "admin": False})
+
+
 if __name__ == "__main__":
     unittest.main()
