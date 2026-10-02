@@ -20,7 +20,7 @@ ALL="wx-on-r2.service vdl2-on-r2.service acars-on-r2.service monitor.service op2
 
 case "$MODE" in
   noaa|p25|ais|atc|acars|vdl2) ;;
-  *) echo "usage: r2-mode.sh {noaa|p25|atc|acars|vdl2}" >&2; exit 2 ;;
+  *) echo "usage: r2-mode.sh {noaa|p25|ais|atc|acars|vdl2}" >&2; exit 2 ;;
 esac
 
 exec 9>"$LOCK"

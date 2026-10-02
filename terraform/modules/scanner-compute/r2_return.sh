@@ -15,7 +15,7 @@ STATE_DIR="${R2_RETURN_STATE_DIR:-/var/lib/scanner-compute}"
 R2_MODE="${R2_RETURN_R2_MODE:-/opt/scanner-compute/r2-mode.sh}"
 AFTER="${R2_RETURN_AFTER_SEC:-1800}"
 COOLDOWN="${R2_RETURN_COOLDOWN:-120}"
-MODES="p25:op25-ems.service atc:monitor.service acars:acars-on-r2.service vdl2:vdl2-on-r2.service"
+MODES="p25:op25-ems.service atc:monitor.service acars:acars-on-r2.service vdl2:vdl2-on-r2.service noaa:wx-on-r2.service ais:rtltcp-bridge.service"
 
 log() { echo "r2-return: $*"; }
 

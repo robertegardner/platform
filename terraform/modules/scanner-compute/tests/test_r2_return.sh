@@ -79,5 +79,13 @@ setup; export FAKE_ACTIVE="acars-on-r2.service"; state p25 99999; run
 check "no switch on mismatch" '! returned'
 check "adopted acars" 'grep -q "\"acars\"" "$T/state/r2-state.json"'; rm -rf "$T"
 
+echo "# ais mode (rtltcp-bridge only) detected, within 30 min -> nothing"
+setup; export FAKE_ACTIVE="rtltcp-bridge.service"; state ais 600; run
+check "ais detected" '! returned'; rm -rf "$T"
+
+echo "# p25 has both op25-ems and rtltcp-bridge, p25 detected first -> nothing"
+setup; export FAKE_ACTIVE="op25-ems.service rtltcp-bridge.service"; state p25 99999; run
+check "p25 detected (no switch)" '! returned'; rm -rf "$T"
+
 echo "# $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
