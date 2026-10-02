@@ -170,6 +170,7 @@ locals {
     vdl2_feed_py            = file("${path.module}/vdl2_feed.py")
     ais_watch_sh            = file("${path.module}/ais_watch.sh")
     op25_watch_sh           = file("${path.module}/op25_watch.sh")
+    r2_watch_sh             = file("${path.module}/r2_watch.sh")
   })
 }
 
