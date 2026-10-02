@@ -171,6 +171,12 @@ locals {
     ais_watch_sh            = file("${path.module}/ais_watch.sh")
     op25_watch_sh           = file("${path.module}/op25_watch.sh")
     r2_watch_sh             = file("${path.module}/r2_watch.sh")
+    r2_mode_sh              = file("${path.module}/r2_mode.sh")
+    r2_return_sh            = file("${path.module}/r2_return.sh")
+    p25_db_py               = file("${path.module}/p25_db.py")
+    p25_recorder_py         = file("${path.module}/p25_recorder.py")
+    p25_archive_py          = file("${path.module}/p25_archive.py")
+    p25_archive_html        = file("${path.module}/p25_archive.html")
   })
 }
 

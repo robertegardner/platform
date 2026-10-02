@@ -1829,3 +1829,40 @@ LXC.
   windows only, dead-man timer pattern in `deployment_notes.md`).
 - Live radio (`sdr-fm@active` / `icecast.rg2.io/fm.mp3`) restored and verified
   after every window.
+
+## 2026-10-02 — P25 archive + timeline; P25 = discone default (LIVE)
+
+Shipped via subagent-driven execution of `docs/superpowers/plans/2026-10-02-p25-archive-timeline.md`
+(platform + scanner + radio branches `feat/p25-archive-timeline`).
+
+- **Recorder tap** (`p25-recorder`): owns op25's audio ports 23456/23457 (op25 runs `-2` →
+  one UDP port per TDMA slot; datagrams = 320 B s16le mono frames or 2 B flags, 0 = drain),
+  forwards first to audio.py/liquidsoap on 23460/23461 (`ems.liq` migrated in place).
+  Archive DB/disk errors only stop recording, never forwarding.
+- **Archive** (`p25-archive`, 127.0.0.1:8083 behind scanner-api `/archive*` proxy +
+  write guard): per-call Whisper transcripts (rolling-window captions retired:
+  `TRANSCRIBE_ALWAYS=false`), 7 d clips / 48 h continuous / 4 GB cap, incidents forever.
+  Timeline at `https://ems.rg2.io/archive`.
+- **Discone default:** `r2-return.timer` → P25 at boot/idle and 30 min after any other
+  mode unless latched (ems.rg2.io checkbox → `r2-latch.json`); atc-rec sends `hold_until`
+  and returns to p25. `r2-mode.sh` is platform-owned now (state/history/flock).
+
+Live verification on .83 (17:00–17:15 UTC):
+- Port map correct (recorder 23456/7, audio.py 23460/1); `/ems.mp3` streaming normally.
+- Clips + talkgroup tags + transcripts flowing: 22 calls in the first ~15 min, 3 untagged
+  (~14% — short calls that end before scanner-api's 1 s poll sees the tgid), all transcribed.
+- `systemctl kill -s KILL p25-recorder` → active again < 3 s; continuous kept recording.
+- p25-continuous failed twice at first start (Icecast 404 while ems-stream restarted
+  during migration) and then recovered on its own (Restart=always).
+- Auto-return (override 120 s): unlatched ACARS → P25 after 2 min; latched ACARS held 5 min;
+  P25 switch cleared the latch; calls resumed.
+- UI via ems.rg2.io (headless chromium): lanes, coverage strip incl. ACARS bands, clip
+  playback, search, continuous playback, latch note on the main page; keep → incident
+  survives a prune → deleted.
+- Terraform: `module.scanner_compute.null_resource.provision` was absent from state; the
+  targeted apply (plan: 1 add, 0 change) re-created it and ran the provisioner.
+
+Follow-ups (deferred minors, see PR descriptions): untagged-call rate could drop with a
+faster tag source; favicon 404 on ems.rg2.io `/`; proxy header allowlist / HTTPException
+handling; prune_loop connect retry; UI hardening (audio error handler, r.ok checks).
+Backups: `*.pre-archive` on .83 (r2-mode.sh, ems.liq, transcribe.env) and .84 (atc-rec-tick.py).

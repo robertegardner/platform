@@ -11,6 +11,25 @@ whole thing up.
 
 ## Current state (2026-07-11: Meteor→attic radio.srvr + AIS watchdog; NOAA reorg; full V2 platform LIVE)
 
+- **2026-10-02: P25 archive + timeline LIVE; P25 = discone default** (spec/plan
+  `docs/superpowers/{specs,plans}/2026-10-02-p25-archive-timeline*`; platform + scanner
+  + radio branches `feat/p25-archive-timeline`). `p25-recorder` taps op25's UDP audio
+  (owns :23456/7 — op25 runs `-2`, one port per TDMA slot — and forwards FIRST to
+  liquidsoap/audio.py, now on **:23460/1**; DB/disk problems never block forwarding) →
+  per-call 16k MP3 clips tagged from scanner-api `/api/status.call`; `p25-continuous`
+  segments `/ems.mp3` (start-time-named, 256 KB write bursts); `p25-archive`
+  (127.0.0.1:8083) transcribes per call via gti-ai (replaces the 8 s window captions —
+  `TRANSCRIBE_ALWAYS=false`; Whisper 5xx = host down → backfill later), prunes (7 d clips
+  / 48 h continuous / 4 GB cap; incidents kept forever as copies) and serves
+  **`ems.rg2.io/archive`** (talkgroup-lane canvas timeline, coverage strip with
+  discone-mode bands, FTS search, Keep-as-incident) via scanner-api's proxy + write guard.
+  **Auto-return:** `r2-return.timer` puts the discone back on P25 at boot/idle and 30 min
+  after any other mode unless latched (checkbox on ems.rg2.io → `r2-latch.json`); atc-rec
+  sends `hold_until`. `r2-mode.sh` is now platform-owned (always rewritten; state/history/
+  flock). Data `/var/lib/p25-archive`. **Rollback:** `systemctl mask --now p25-recorder`
+  FIRST (ems-stream `Wants=` it), restore `ems.liq.pre-archive` (`-u 23456`), restart
+  ems-stream; `*.pre-archive` backups on .83/.84. Terraform note: the scanner_compute
+  `null_resource.provision` was missing from state — the 10-02 apply re-created it.
 - **2026-10-01: Authentik access control — all 12 radio hosts LIVE** (spec
   `docs/superpowers/specs/2026-10-01-radio-authentik-access-design.md`, plan in
   `docs/superpowers/plans/`). Off-LAN: `family` listens/views, `homelab-admin`
@@ -81,8 +100,8 @@ whole thing up.
 
 - **2026-07-11 attic RF reorg (live on hosts; provisioner reconcile still owed):**
   - **NOAA RETIRED from the discone/Airspy-R2.** Discone modes are now
-    **P25/ATC/ACARS/VDL2 only**; the R2 **rests on the last-used mode with NO
-    auto-returns** (scanner `scanner_api.py` commit 2292672: `noaa` dropped from
+    **P25/ATC/ACARS/VDL2 only**; the R2 rested on the last-used mode (superseded 2026-10-02:
+    **P25 default, 30-min auto-return unless latched**) (scanner `scanner_api.py` commit 2292672: `noaa` dropped from
     `R2_UNITS`/`r2_set_mode`; `monitor_stop()` stops monitor → R2 idle instead of
     returning to noaa; GUI NOAA button is a view-only `/wx.mp3` player). `wx-on-r2`
     on .83 is disabled **and inert** (never-met `ConditionPathExists` drop-in;
@@ -181,7 +200,7 @@ whole thing up.
   **DONE** (scanner cut over). Airspy HF+ **is now the YouLoop/AM receiver** (NOT
   NOAA — NOAA moved to the indoor whip on `/wx.mp3`; `wx-stream`/HF+ retired). **ATC
   airband** is on-demand on the R2 (one of the discone modes; no longer "preempts
-  NOAA" — the discone rests on the last-used mode).
+  NOAA" — the discone returns to P25 after 30 min unless latched, 2026-10-02).
   **Still waiting:** RTL v4 (Meteor/NOAA path is DARK — dipole + Sawbird were
   pulled to the attic; wxsat-scheduler paused), and the HF+ YouLoop. Before any
   >5 Msps stream into an LXC: raise `net.core.{r,w}mem_max` on **thebeast** (host
@@ -386,7 +405,7 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
 3. ✅ `scanner-compute` — op25 P25 on the Airspy R2 → `/ems.mp3`; `ems.rg2.io` is a
    **mode-centric UI** (P25 / ATC / ACARS / VDL2 — NOAA retired 2026-07-11, see top)
    driving the R2-mode coordinator (`r2-mode.sh`); P25 panel = talkgroup + `/ems.mp3`
-   + running transcript + console link. Discone rests on the last-used mode.
+   + running transcript + console link. Discone returns to P25 after 30 min unless latched (2026-10-02).
 4. ✅ `radio-compute` — V2 FM (`wbfm_stream.py` over dx-R2/TCP) + NOAA `/wx.mp3`
    (indoor-whip-sourced since 2026-07-11; HF+ NOAA retired) + `wx-alert` (SAME decode
    **and** NWS-active poll); `radio.rg2.io`
@@ -468,7 +487,7 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   `/api/scanner/<path>` proxies scanner-api (.83) → one origin. NOAA/P25/ATC switch
   the single-tuner discone via the **R2-mode coordinator** (`r2-mode.sh` on .83 —
   stop-all → Pi source bounce → start; modes P25/ATC/ACARS/VDL2, **rests on the
-  last-used mode, no auto-returns** — NOAA retired from the discone 2026-07-11).
+  P25 default since 2026-10-02: 30-min auto-return unless latched** — NOAA retired from the discone 2026-07-11).
   `stack-state` reads `r2_role` from the coordinator (`.83 /api/r2/state`), NOT the
   mksafe-padded mounts (`/ems.mp3` + `/scanner-atc.mp3` stay published when idle).
   Extras: **live A/B antenna compare** (HF+ `/am-a.mp3` vs dx-R2/B `/am-b.mp3`,
@@ -493,7 +512,7 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   in an iframe; the dangling header link is still gone); **ATC** the amber-LCD airband tuner
   (`/api/monitor/{tune,stop}`). One click POSTs `/api/r2/mode {mode}` (P25/NOAA) or
   tunes (ATC) → `r2-mode.sh`, with a "switching ~15s" state. ATC/airband is one of
-  the discone modes; stopping it leaves the R2 idle (no auto-return). The retired per-freq
+  the discone modes; stopping it leaves the R2 idle → back to P25 within a minute (r2-return, 2026-10-02). The retired per-freq
   `atc-listen@<freq>` / `/api/atc/*` path is GONE (superseded by `monitor.service`
   via the coordinator; the provisioner removes the old units). NEVER point it at
   the Pi's old scheduler — its MOSWIN job USB-resets the dongle.
@@ -569,7 +588,7 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
 - `ems.rg2.io` now serves the **V1-style amber-LCD tuner** at `/` (NFM/AM presets
   NOAA WX/Marine/EMS/KCGI-Tower-125.525/Memphis-Center, squelch, direct tune) →
   `/api/monitor/{tune,stop}` → `monitor.service` (NFM/AM on the R2 → `/scanner-atc.mp3`;
-  stop leaves the R2 idle — no auto-return, no NOAA on the discone since 2026-07-11).
+  stop → R2 idle → P25 within a minute (r2-return, 2026-10-02), no NOAA on the discone since 2026-07-11).
   Supersedes the per-freq `atc-listen@` template. (This is the ATC panel of the
   mode-centric UI — see the `ems.rg2.io` entry above.)
 - `p25.rg2.io` → radio.srvr:8081 (the V1 scanner UI in READ-ONLY mode:
