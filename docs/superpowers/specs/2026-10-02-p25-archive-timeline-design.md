@@ -60,7 +60,7 @@ Everything runs on .83. No new LXC, no new NPM host: `/archive` rides on
 ### 1. `p25-recorder.service`
 
 - op25 `-w` sends each TDMA slot's audio to its own UDP port: slot A → 23456, slot B → 23457. Datagrams are 320-byte frames (160 × s16le mono 8 kHz = 20 ms) or 2-byte int16 flags (0 = drain = end of transmission, 1 = drop). `audio.py -u P` binds P **and** P+1, so the recorder owns 23456/23457 and forwards to 23460/23461.
-- `ems.liq` changes `audio.py -u 23456` → `-u 23460`. The recorder then binds 23460/23461. Slot A (23456) is forwarded to 23460 and slot B (23457) is forwarded to 23461. Nothing else in the live path changes.
+- `ems.liq` changes `audio.py -u 23456` → `-u 23460`. audio.py then binds 23460/23461. Slot A (23456) is forwarded to 23460 and slot B (23457) is forwarded to 23461. Nothing else in the live path changes.
 - **Forward-first rule:** for every datagram: **forward to the target port first** (a single `sendto`, no buffering), then hand it to the recorder. This ensures the live `/ems.mp3` stream is never blocked by encoder or DB latency.
 - **Call boundaries:** a flag 0 closes the call on that slot. Otherwise a gap ≥ 1.5 s closes it. Each slot is segmented independently.
 - **Tagging:** while a call is open, poll scanner-api `GET /api/status` every
