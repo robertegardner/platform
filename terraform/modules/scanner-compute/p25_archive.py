@@ -452,42 +452,47 @@ class Handler(BaseHTTPRequestHandler):
         now = time.time()
         conn = p25_db.connect(cfg.db_path, init=False)
         try:
-            if r == "calls":
-                t0, t1 = _range(q, now)
-                tg = [int(x) for x in q.get("tg", [""])[0].split(",") if x.strip().isdigit()]
-                return self._json(200, {"from": t0, "to": t1,
-                                        "calls": p25_db.calls_between(conn, t0, t1, tg or None)})
-            if r == "search":
-                limit = int(min(500, max(1, _float(q.get("limit", ["50"])[0], 50))))
-                text = q.get("q", [""])[0]
-                return self._json(200, {"q": text, "results": p25_db.search(conn, text, limit)})
-            if r == "coverage":
-                t0, t1 = _range(q, now)
-                return self._json(200, coverage(conn, cfg.base, t0, t1, cfg.history, now))
-            if r == "talkgroups":
-                return self._json(200, load_talkgroups(cfg.tags))
-            if r == "incidents":
-                return self._json(200, {"incidents": p25_db.list_incidents(conn)})
-            if r == "continuous":
-                ts = _float(q.get("ts", [""])[0])
-                res = continuous_at(cfg.base, ts) if ts is not None else None
-                return self._json(200, res) if res else \
-                    self._json(404, {"error": "no continuous audio at that time"})
-            m = re.match(r"^clip/(\d+)$", r)
-            if m:
-                c = p25_db.get_call(conn, int(m[1]))
-                return serve_file(self, c["path"]) if c else self._json(404, {"error": "not found"})
-            m = re.match(r"^continuous/([^/]+)$", r)
-            if m and CONT_RE.match(m[1]):
-                return serve_file(self, cfg.base / "continuous" / m[1])
-            m = re.match(r"^incidents/(\d+)$", r)
-            if m:
-                inc = read_incident(cfg.base, int(m[1]))
-                return self._json(200, inc) if inc else self._json(404, {"error": "not found"})
-            m = re.match(r"^incidents/(\d+)/(clips|continuous)/([^/]+)$", r)
-            if m and NAME_RE.match(m[3]):
-                return serve_file(self, cfg.base / "incidents" / m[1] / m[2] / m[3])
-            return self._json(404, {"error": "not found"})
+            try:
+                if r == "calls":
+                    t0, t1 = _range(q, now)
+                    tg = [int(x) for x in q.get("tg", [""])[0].split(",")
+                          if re.fullmatch(r"\d+", x.strip(), re.ASCII)]
+                    return self._json(200, {"from": t0, "to": t1,
+                                            "calls": p25_db.calls_between(conn, t0, t1, tg or None)})
+                if r == "search":
+                    limit = int(min(500, max(1, _float(q.get("limit", ["50"])[0], 50))))
+                    text = q.get("q", [""])[0]
+                    return self._json(200, {"q": text, "results": p25_db.search(conn, text, limit)})
+                if r == "coverage":
+                    t0, t1 = _range(q, now)
+                    return self._json(200, coverage(conn, cfg.base, t0, t1, cfg.history, now))
+                if r == "talkgroups":
+                    return self._json(200, load_talkgroups(cfg.tags))
+                if r == "incidents":
+                    return self._json(200, {"incidents": p25_db.list_incidents(conn)})
+                if r == "continuous":
+                    ts = _float(q.get("ts", [""])[0])
+                    res = continuous_at(cfg.base, ts) if ts is not None else None
+                    return self._json(200, res) if res else \
+                        self._json(404, {"error": "no continuous audio at that time"})
+                m = re.match(r"^clip/(\d+)$", r)
+                if m:
+                    c = p25_db.get_call(conn, int(m[1]))
+                    return serve_file(self, c["path"]) if c else self._json(404, {"error": "not found"})
+                m = re.match(r"^continuous/([^/]+)$", r)
+                if m and CONT_RE.match(m[1]):
+                    return serve_file(self, cfg.base / "continuous" / m[1])
+                m = re.match(r"^incidents/(\d+)$", r)
+                if m:
+                    inc = read_incident(cfg.base, int(m[1]))
+                    return self._json(200, inc) if inc else self._json(404, {"error": "not found"})
+                m = re.match(r"^incidents/(\d+)/(clips|continuous)/([^/]+)$", r)
+                if m and NAME_RE.match(m[3]):
+                    return serve_file(self, cfg.base / "incidents" / m[1] / m[2] / m[3])
+                return self._json(404, {"error": "not found"})
+            except Exception as e:  # noqa: BLE001
+                log(f"api error: {e}")
+                return self._json(500, {"error": "internal error"})
         finally:
             conn.close()
 
@@ -505,11 +510,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "name, from < to, span <= 12 h required"})
         conn = p25_db.connect(cfg.db_path, init=False)
         try:
-            iid = create_incident(conn, cfg.base, name, note, t0, t1, time.time())
+            try:
+                iid = create_incident(conn, cfg.base, name, note, t0, t1, time.time())
+            except Exception as e:  # noqa: BLE001
+                log(f"incident create failed: {e}")
+                return self._json(500, {"error": "could not keep incident"})
+            log(f"incident {iid} kept: {name!r}")
+            return self._json(201, {"id": iid})
         finally:
             conn.close()
-        log(f"incident {iid} kept: {name!r}")
-        return self._json(201, {"id": iid})
 
     def do_DELETE(self):
         cfg = self.server.cfg
@@ -518,10 +527,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": "not found"})
         conn = p25_db.connect(cfg.db_path, init=False)
         try:
-            delete_incident(conn, cfg.base, int(m[1]))
+            try:
+                delete_incident(conn, cfg.base, int(m[1]))
+            except Exception as e:  # noqa: BLE001
+                log(f"incident delete failed: {e}")
+                return self._json(500, {"error": "could not delete incident"})
+            return self._json(200, {"ok": True})
         finally:
             conn.close()
-        return self._json(200, {"ok": True})
 
 
 def make_server(cfg, bind=BIND, port=PORT):

@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import p25_archive as pa  # noqa: E402
@@ -153,6 +154,23 @@ class HttpTest(unittest.TestCase):
     def test_unknown_route(self):
         self.assertEqual(self.get("/api/archive/nope")[0], 404)
         self.assertEqual(self.get("/etc/passwd")[0], 404)
+
+    def test_talkgroup_invalid_chars_ignored(self):
+        """Superscript 2 and other non-ASCII digits should not crash filter."""
+        # superscript 2 (²) is U+00B2, invalid for int()
+        code, _, body = self.get(f"/api/archive/calls?from={NOW - 200}&to={NOW}&tg=%C2%B2,4229")
+        self.assertEqual(code, 200)
+        # Should only get calls with tgid 4229, not crash on invalid tgid
+        calls = json.loads(body)["calls"]
+        self.assertEqual([c["tgid"] for c in calls], [4229])
+
+    def test_incident_create_error_returns_500(self):
+        """If create_incident raises, POST should return 500 with JSON, not dropped connection."""
+        with patch.object(pa, 'create_incident', side_effect=OSError("disk full")):
+            code, d = self.send("POST", "/api/archive/incidents",
+                                {"name": "Test", "from": NOW - 10, "to": NOW})
+            self.assertEqual(code, 500)
+            self.assertEqual(d["error"], "could not keep incident")
 
 
 if __name__ == "__main__":
