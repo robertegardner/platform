@@ -38,15 +38,29 @@ else:
 PY
 }
 
+# running <unit>: true while the unit is up OR on its way up. `is-active --quiet`
+# is false during `activating (auto-restart)`, which would make a unit in its
+# restart window read as idle and force P25 over a latch/hold.
+running() {
+  case "$(systemctl is-active "$1" 2>/dev/null)" in
+    active|activating|reloading) return 0;;
+  esac
+  return 1
+}
+
 now="$(date +%s)"
 active=""
 for mu in $MODES; do
-  if systemctl is-active --quiet "${mu#*:}"; then active="${mu%%:*}"; break; fi
+  if running "${mu#*:}"; then active="${mu%%:*}"; break; fi
 done
 [ "$active" = p25 ] && exit 0
 
 st_mode="$(jget "$STATE_DIR/r2-state.json" mode)"
 since="$(jget "$STATE_DIR/r2-state.json" since)"
+
+# rtltcp-bridge alone while the state says p25 = op25-ems is between restarts
+# (it Requires= the bridge); don't adopt that as ais mode.
+[ "$active" = ais ] && [ "$st_mode" = p25 ] && exit 0
 
 if [ -n "$active" ] && { [ -z "$since" ] || [ "$st_mode" != "$active" ]; }; then
   # Started outside r2-mode.sh (or first run): adopt it, start its clock now.

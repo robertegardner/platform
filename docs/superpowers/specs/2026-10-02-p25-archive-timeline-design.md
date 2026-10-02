@@ -65,10 +65,12 @@ Everything runs on .83. No new LXC, no new NPM host: `/archive` rides on
 - **Call boundaries:** a flag 0 closes the call on that slot. Otherwise a gap ≥ 1.5 s closes it. Each slot is segmented independently.
 - **Tagging:** while a call is open, poll scanner-api `GET /api/status` every
   1 s for the current tgid/talkgroup/radio. The first non-empty tag names the
-  call. A tgid change mid-call closes the clip and opens a new one at that
+  call. A tgid change within the first 2.5 s of a call (`P25REC_RELABEL_SEC`)
+  relabels it (scanner-api can still report the previous call briefly); a
+  later tgid change mid-call closes the clip and opens a new one at that
   point. Untagged calls are kept with `tgid = NULL` and shown in an "unknown"
   lane.
-  scanner-api's `/api/status` gains a `call` field `{tgid, talkgroup, radio}` (null between calls). Only a tag observed at or after the call's first frame can name it.
+  scanner-api's `/api/status` gains a `call` field `{tgid, talkgroup, radio}` (null between calls, i.e. whenever op25 is not on a voice channel). Only a tag observed at or after the call's first frame can name it.
 - **Encoding:** frames are already mono, pipe into a per-call `ffmpeg -f s16le -ar 8000
   -ac 1 -i - -b:a 16k` writing to a `.part` file. Rename it on close. Calls
   shorter than `P25REC_MIN_SEC` (0.5 s) are discarded.
@@ -76,7 +78,9 @@ Everything runs on .83. No new LXC, no new NPM host: `/archive` rides on
   talkgroup, radio, path, transcript = NULL`).
 - **Robustness:** forwarding never depends on the encoder or the DB. Encoder or
   DB errors are logged and drop that clip only. `Restart=always`,
-  `RestartSec=1`. On startup it renames orphaned `.part` files to final and
+  `RestartSec=1`. The UDP sockets are bound and forwarding starts before the
+  archive dir or DB are touched; the recorder thread opens the DB itself and
+  retries every 30 s, dropping recording copies until it can. On DB open it renames orphaned `.part` files to final and
   indexes them as partial (`end_ts` = file mtime). `ems-stream` gets
   `Wants=p25-recorder`. op25-ems and liquidsoap are not ordered after it, so
   a recorder crash costs at most about 1 s of live audio.
@@ -274,9 +278,12 @@ Write guard: scanner-api's proxy applies its existing check (off-LAN writes need
 Deploy with a scanner-compute re-provision plus a scanner repo `deploy.sh`.
 `ems.liq` moves to 23460 and the recorder starts in the same step.
 
-**Rollback:** stop and disable `p25-recorder` first (it owns 23456/23457), then set `ems.liq`
-back to `-u 23456` and restart `ems-stream`. Stop and disable `p25-continuous`, `p25-archive`,
+**Rollback:** `systemctl mask --now p25-recorder` first (it owns 23456/23457), then set
+`ems.liq` back to `-u 23456` and restart `ems-stream`. Mask, not disable: `ems-stream` has
+`Wants=p25-recorder`, so restarting it would start a merely-disabled recorder again and it
+would race `audio.py` for 23456. Stop and disable `p25-continuous`, `p25-archive`,
 and `r2-return.timer`, and set `TRANSCRIBE_ALWAYS=true`. Archived data stays on disk.
+To roll forward again, `systemctl unmask p25-recorder` and re-provision.
 
 ## Out of scope
 

@@ -18,6 +18,13 @@ call's first frame counts, so the previous call's talkgroup can't leak in —
 splits a clip when the talkgroup changes mid-transmission, and encodes each
 call to MP3 via ffmpeg. Clips are written as .part and renamed on close; a
 restart salvages leftover .part files as partial calls.
+
+Forwarding never depends on the archive either: the UDP sockets are bound and
+forwarding starts BEFORE the archive dir / DB are touched. The recorder thread
+opens the DB (+ salvage) itself and retries every P25REC_DB_RETRY_SEC; until it
+succeeds the recording copies are drained and dropped while audio flows.
+A talkgroup change in the first RELABEL_SEC of a call relabels it (scanner-api
+can still report the previous call briefly) instead of splitting it.
 """
 import json
 import os
@@ -40,6 +47,8 @@ IN_PORT = int(os.environ.get("P25REC_IN_PORT", "23456"))
 OUT_PORT = int(os.environ.get("P25REC_OUT_PORT", "23460"))
 GAP_SEC = float(os.environ.get("P25REC_GAP_SEC", "1.5"))
 MIN_SEC = float(os.environ.get("P25REC_MIN_SEC", "0.5"))
+RELABEL_SEC = float(os.environ.get("P25REC_RELABEL_SEC", "2.5"))
+DB_RETRY_SEC = float(os.environ.get("P25REC_DB_RETRY_SEC", "30"))
 STATUS_URL = os.environ.get("P25REC_STATUS_URL", "http://127.0.0.1:8081/api/status")
 ARCHIVE_DIR = Path(os.environ.get("P25ARCH_DIR", "/var/lib/p25-archive"))
 BYTES_PER_SEC = 16000            # s16le mono @ 8 kHz
@@ -71,8 +80,8 @@ class Segmenter:
     """Pure call-boundary + tagging logic (single-threaded). Drives a sink with
     opened(call) / frame(call, data) / closed(call)."""
 
-    def __init__(self, sink, gap_sec=GAP_SEC):
-        self.sink, self.gap = sink, gap_sec
+    def __init__(self, sink, gap_sec=GAP_SEC, relabel_sec=RELABEL_SEC):
+        self.sink, self.gap, self.relabel = sink, gap_sec, relabel_sec
         self.open = {}
         self.tag, self.tag_at = None, 0.0
 
@@ -87,6 +96,9 @@ class Segmenter:
         if c.tag is None:
             c.tag = self.tag
         elif self.tag.get("tgid") != c.tag.get("tgid"):
+            if self.tag_at - c.start < self.relabel:
+                c.tag = self.tag        # early: the first tag was the previous call's
+                return
             self._close(c.port)         # talkgroup changed mid-transmission
             self._open(c.port, now).tag = self.tag
 
@@ -258,19 +270,47 @@ def forward_loop(socks, out_sock, out_addrs, q, stop):
                 pass
 
 
-def record_loop(q, seg, stop):
+def open_archive(base_dir=None, connect=None):
+    """mkdir + DB open + salvage -> a ready Segmenter. Raises on any failure;
+    runs on the recorder thread so forwarding never waits on it."""
+    base = Path(base_dir) if base_dir is not None else ARCHIVE_DIR
+    base.mkdir(parents=True, exist_ok=True)
+    conn = (connect or p25_db.connect)()
+    n = salvage(base, conn)
+    if n:
+        log(f"salvaged {n} partial clip(s)")
+    return Segmenter(Recorder(base, conn))
+
+
+def record_loop(q, seg, stop, make_seg=None, retry_sec=DB_RETRY_SEC):
+    """Drain the queue into the segmenter. With seg=None, make_seg() is retried
+    every retry_sec; until it succeeds items are drained and dropped. Gaps are
+    timed off each item's own receive timestamp (a backlog after a stall must
+    not look gapped frame-by-frame); wall time only when the queue is idle."""
+    next_try = 0.0
     while not stop.is_set() or not q.empty():
+        if seg is None and make_seg is not None and time.monotonic() >= next_try:
+            try:
+                seg = make_seg()
+                log("archive ready — recording")
+            except Exception as e:  # noqa: BLE001
+                log(f"archive unavailable ({e}); forwarding only, retry in {retry_sec:g}s")
+                next_try = time.monotonic() + retry_sec
         try:
             item = q.get(timeout=0.25)
         except queue.Empty:
             item = None
-        if item is not None:
-            if item[0] == "pcm":
-                seg.feed(item[1], item[2], item[3])
-            else:
-                seg.set_tag(item[1], item[2])
-        seg.tick(time.time())
-    seg.close_all()
+        if seg is None:
+            continue                    # no archive: drop the recording copy
+        if item is None:
+            seg.tick(time.time())
+        elif item[0] == "pcm":
+            seg.feed(item[1], item[2], item[3])
+            seg.tick(item[3])
+        else:
+            seg.set_tag(item[1], item[2])
+    if seg is not None:
+        seg.close_all()
 
 
 def tag_loop(q, stop, period=1.0):
@@ -291,28 +331,32 @@ def bind_udp(port):
     return s
 
 
-def main():
-    ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    conn = p25_db.connect()
-    n = salvage(ARCHIVE_DIR, conn)
-    if n:
-        log(f"salvaged {n} partial clip(s)")
-    socks = [bind_udp(IN_PORT), bind_udp(IN_PORT + 1)]
-    out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    out_addrs = [("127.0.0.1", OUT_PORT), ("127.0.0.1", OUT_PORT + 1)]
+def serve(socks, out_sock, out_addrs, stop, make_seg=open_archive,
+          retry_sec=DB_RETRY_SEC, tags=True):
+    """Start the recorder (which opens the archive itself, with retry) and run
+    the forwarder in this thread until stop. Forwarding starts immediately."""
     q = queue.Queue(maxsize=50000)
-    stop = threading.Event()
-    seg = Segmenter(Recorder(ARCHIVE_DIR, conn))
-    recorder = threading.Thread(target=record_loop, args=(q, seg, stop), name="record")
+    recorder = threading.Thread(target=record_loop, args=(q, None, stop, make_seg, retry_sec),
+                                name="record", daemon=True)
     recorder.start()
-    threading.Thread(target=tag_loop, args=(q, stop), name="tag", daemon=True).start()
-    signal.signal(signal.SIGTERM, lambda *_: stop.set())
-    log(f"tapping :{IN_PORT}/{IN_PORT + 1} -> :{OUT_PORT}/{OUT_PORT + 1}, archive {ARCHIVE_DIR}")
+    if tags:
+        threading.Thread(target=tag_loop, args=(q, stop), name="tag", daemon=True).start()
     try:
-        forward_loop(socks, out, out_addrs, q, stop)
+        forward_loop(socks, out_sock, out_addrs, q, stop)
     except KeyboardInterrupt:
         stop.set()
     recorder.join(10)
+
+
+def main():
+    # Bind + forward FIRST: nothing archive-related may gate the live audio.
+    socks = [bind_udp(IN_PORT), bind_udp(IN_PORT + 1)]
+    out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    out_addrs = [("127.0.0.1", OUT_PORT), ("127.0.0.1", OUT_PORT + 1)]
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    log(f"tapping :{IN_PORT}/{IN_PORT + 1} -> :{OUT_PORT}/{OUT_PORT + 1}, archive {ARCHIVE_DIR}")
+    serve(socks, out, out_addrs, stop)
 
 
 if __name__ == "__main__":

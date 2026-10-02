@@ -217,13 +217,13 @@ function follow(){if(S.incident||S.playhead==null||Date.now()-S.lastInteract<150
 // ---- interaction ----
 var drag=null;
 cv.addEventListener('mousedown',function(e){var x=e.offsetX;drag={x:x,t1:S.t1,shift:e.shiftKey,moved:false};
- if(e.shiftKey&&x>LABEL_W){S.sel=[tOf(x),tOf(x)];$('keep').disabled=true}});
+ if(e.shiftKey&&x>LABEL_W&&!S.incident){S.sel=[tOf(x),tOf(x)];$('keep').disabled=true}});
 window.addEventListener('mousemove',function(e){if(!drag)return;var x=e.clientX-cv.getBoundingClientRect().left,dx=x-drag.x;
  if(Math.abs(dx)>3){drag.moved=true;touch()}
  if(drag.shift&&S.sel){S.sel[1]=tOf(Math.max(LABEL_W,x));draw()}
  else if(drag.moved&&!S.incident){S.t1=Math.min(Date.now()/1000+60,drag.t1-dx/W()*S.span);scheduleLoad()}});
 window.addEventListener('mouseup',function(e){if(!drag)return;var d=drag;drag=null;
- if(d.shift&&S.sel){$('keep').disabled=Math.abs(S.sel[1]-S.sel[0])<5;draw();return}
+ if(d.shift&&S.sel){$('keep').disabled=!!S.incident||Math.abs(S.sel[1]-S.sel[0])<5;draw();return}
  if(d.moved)return;
  if(d.x<LABEL_W){var y=e.clientY-cv.getBoundingClientRect().top,li=Math.floor(y/LANE_H),l=S.lanes[li];
   if(l){var ks=l.rest||[l.key],all=ks.every(function(k){return S.tg.has(k)});ks.forEach(function(k){all?S.tg.delete(k):S.tg.add(k)});
@@ -261,9 +261,9 @@ $('results').addEventListener('click',function(e){var r=e.target.closest('.xl[da
   if(i>=0)playCall(i);else{draw();renderXS()}})});
 // ---- keep ----
 $('kcancel').onclick=function(){$('keepdlg').close('cancel')};
-$('keep').onclick=function(){if(!S.sel)return;var a=Math.min(S.sel[0],S.sel[1]),b=Math.max(S.sel[0],S.sel[1]);
- $('keepspan').textContent=fmtDT(a)+' → '+fmtT(b)+' ('+Math.round((b-a)/60)+' min)';$('keepdlg').showModal()};
-$('keepdlg').addEventListener('close',function(){if($('keepdlg').returnValue!=='save'||!S.sel)return;
+$('keep').onclick=function(){if(!S.sel||S.incident)return;var a=Math.min(S.sel[0],S.sel[1]),b=Math.max(S.sel[0],S.sel[1]);
+ $('keepspan').textContent=fmtDT(a)+' → '+fmtT(b)+' ('+Math.round((b-a)/60)+' min)';$('keepdlg').returnValue='';$('keepdlg').showModal()};
+$('keepdlg').addEventListener('close',function(){if($('keepdlg').returnValue!=='save'||!S.sel||S.incident)return;
  var a=Math.min(S.sel[0],S.sel[1]),b=Math.max(S.sel[0],S.sel[1]);
  fetch(API+'incidents',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({name:$('kname').value,note:$('knote').value,from:a,to:b})}).then(function(r){

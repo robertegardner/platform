@@ -26,6 +26,15 @@ class PageTest(unittest.TestCase):
         self.assertNotRegex(self.html, r"https?://[^\"' ]*/api/")
         self.assertIn("'/api/archive/", self.html)
 
+    def test_keep_dialog_guards(self):
+        """I6: a stale 'save' returnValue must not let Esc on a later dialog POST
+        an incident; nothing keeps/POSTs from the incident view."""
+        self.assertIn("$('keepdlg').returnValue='';$('keepdlg').showModal()", self.html)
+        self.assertRegex(self.html, r"addEventListener\('close',function\(\)\{if\(\$\('keepdlg'\)"
+                                    r"\.returnValue!=='save'\|\|!S\.sel\|\|S\.incident\)return;")
+        self.assertIn("e.shiftKey&&x>LABEL_W&&!S.incident", self.html)
+        self.assertIn("$('keep').disabled=!!S.incident||", self.html)
+
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_script_parses(self):
         js = "\n".join(re.findall(r"<script>(.*?)</script>", self.html, re.S))

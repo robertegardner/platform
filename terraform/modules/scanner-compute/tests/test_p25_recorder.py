@@ -89,14 +89,28 @@ class SegmenterTest(unittest.TestCase):
         self.assertIsNone(self.closes()[0][4])
 
     def test_talkgroup_change_mid_call_splits(self):
-        feed_frames(self.seg, 0, 100.0, 5)
+        # change at start+4 s: past RELABEL_SEC (2.5), so a genuine mid-call change
+        feed_frames(self.seg, 0, 100.0, 10)
         self.seg.set_tag(TAG_A, 100.2)
-        feed_frames(self.seg, 0, 100.2, 5)
-        self.seg.set_tag(TAG_B, 101.0)
-        last = feed_frames(self.seg, 0, 101.0, 5)
+        feed_frames(self.seg, 0, 100.2, 190)          # contiguous to ~104.0
+        self.seg.set_tag(TAG_B, 104.0)
+        last = feed_frames(self.seg, 0, 104.0, 5)
         self.seg.feed(0, DRAIN, last)
         tags = [e[4] for e in self.closes()]
         self.assertEqual(tags, [TAG_A, TAG_B])
+
+    def test_early_talkgroup_change_relabels_not_splits(self):
+        # scanner-api still reported the previous call's tgid (A) at start+0.3;
+        # the real one (B) arrives at start+1.2 -> one call, tagged B.
+        feed_frames(self.seg, 0, 100.0, 15)
+        self.seg.set_tag(TAG_A, 100.3)
+        feed_frames(self.seg, 0, 100.3, 45)
+        self.seg.set_tag(TAG_B, 101.2)
+        last = feed_frames(self.seg, 0, 101.2, 20)
+        self.seg.feed(0, DRAIN, last)
+        opens = [e for e in self.sink.events if e[0] == "open"]
+        self.assertEqual(len(opens), 1)
+        self.assertEqual([e[4] for e in self.closes()], [TAG_B])
 
     def test_null_tag_between_calls_keeps_first_tag(self):
         feed_frames(self.seg, 0, 100.0, 5)
@@ -105,6 +119,56 @@ class SegmenterTest(unittest.TestCase):
         last = feed_frames(self.seg, 0, 100.4, 5)
         self.seg.feed(0, DRAIN, last)
         self.assertEqual(self.closes()[0][4], TAG_A)
+
+
+class RecordLoopTest(unittest.TestCase):
+    def test_backlog_after_stall_is_not_gapped_per_frame(self):
+        """Frames received 20 ms apart but processed long after (recorder stall):
+        gaps must be timed off item timestamps -> exactly one open/close."""
+        sink = Sink()
+        seg = rec.Segmenter(sink, gap_sec=1.5)
+        q = queue.Queue()
+        t0 = time.time() - 30.0                     # received 30 s ago
+        for i in range(100):
+            q.put(("pcm", 0, FRAME, t0 + i * 0.02))
+        stop = threading.Event()
+        stop.set()                                  # drain the backlog, then exit
+        rec.record_loop(q, seg, stop)
+        self.assertEqual(len([e for e in sink.events if e[0] == "open"]), 1)
+        closes = [e for e in sink.events if e[0] == "close"]
+        self.assertEqual(len(closes), 1)
+        self.assertEqual(closes[0][3], 100 * 320)
+
+    def test_archive_unavailable_drains_then_recovers(self):
+        sink = Sink()
+        attempts = []
+
+        def make_seg():
+            attempts.append(1)
+            if len(attempts) < 2:
+                raise OSError("disk full")
+            return rec.Segmenter(sink, gap_sec=1.5)
+
+        q = queue.Queue()
+        stop = threading.Event()
+        t = threading.Thread(target=rec.record_loop,
+                             args=(q, None, stop, make_seg, 0.2), daemon=True)
+        t.start()
+        q.put(("pcm", 0, FRAME, time.time()))       # archive down: dropped
+        deadline = time.time() + 3
+        while len(attempts) < 2 and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertGreaterEqual(len(attempts), 2)
+        now = time.time()
+        for i in range(50):
+            q.put(("pcm", 0, FRAME, now + i * 0.02))
+        q.put(("pcm", 0, DRAIN, now + 1.0))
+        time.sleep(0.5)
+        stop.set()
+        t.join(3)
+        closes = [e for e in sink.events if e[0] == "close"]
+        self.assertEqual(len(closes), 1)
+        self.assertEqual(closes[0][3], 50 * 320)    # the pre-recovery frame was dropped
 
 
 class FakeEncoder:
@@ -217,6 +281,52 @@ class ForwardTest(unittest.TestCase):
         self.assertEqual(outs[1].recv(4096), b"B" * 320)
         stop.set()
         t.join(2)
+
+
+class ServeTest(unittest.TestCase):
+    def test_forwarding_works_when_db_cannot_open(self):
+        """C1: an unopenable archive/DB must not stop or delay live forwarding."""
+        ins = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+        outs = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+        for s in ins + outs:
+            s.bind(("127.0.0.1", 0))
+            s.settimeout(2)
+        tmp = tempfile.TemporaryDirectory()
+        blocker = Path(tmp.name) / "file"
+        blocker.write_text("x")                     # a FILE where the archive dir goes
+        bad_db = str(Path(tmp.name) / "nodir" / "sub" / "a.db")
+        stop = threading.Event()
+        fwd = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        t = threading.Thread(
+            target=rec.serve,
+            args=(ins, fwd, [o.getsockname() for o in outs], stop),
+            kwargs={"make_seg": lambda: rec.open_archive(
+                        blocker / "archive", lambda: p25_db.connect(bad_db)),
+                    "retry_sec": 0.1, "tags": False},
+            daemon=True)
+        t.start()
+        tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sent = [bytes([i % 256]) * 320 for i in range(100)] + [DRAIN]
+        for p in sent:
+            tx.sendto(p, ins[0].getsockname())
+        tx.sendto(b"B" * 320, ins[1].getsockname())
+        got = [outs[0].recv(4096) for _ in sent]
+        self.assertEqual(got, sent)
+        self.assertEqual(outs[1].recv(4096), b"B" * 320)
+        stop.set()
+        t.join(5)
+        self.assertFalse(t.is_alive())
+        tmp.cleanup()
+
+    def test_open_archive_raises_on_bad_db(self):
+        tmp = tempfile.TemporaryDirectory()
+
+        def boom():
+            raise RuntimeError("database is locked")
+
+        with self.assertRaises(RuntimeError):
+            rec.open_archive(tmp.name, boom)
+        tmp.cleanup()
 
 
 if __name__ == "__main__":

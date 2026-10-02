@@ -576,9 +576,19 @@ def make_server(cfg, bind=BIND, port=PORT):
 
 
 # ---- main ------------------------------------------------------------------
-def transcribe_loop(cfg, stop):
-    t = Transcriber(p25_db.connect(cfg.db_path))
+def transcribe_loop(cfg, stop, make=None, retry_sec=30):
+    """Build the Transcriber INSIDE the retry loop: a DB open failure at startup
+    must not kill the thread for the process lifetime."""
+    make = make or (lambda: Transcriber(p25_db.connect(cfg.db_path)))
+    t = None
     while not stop.is_set():
+        if t is None:
+            try:
+                t = make()
+            except Exception as e:  # noqa: BLE001
+                log(f"transcriber: DB unavailable ({e}); retry in {retry_sec}s")
+                stop.wait(retry_sec)
+                continue
         try:
             n = t.run_once()
         except Exception as e:  # noqa: BLE001

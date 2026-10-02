@@ -3837,8 +3837,13 @@ Use the Playwright MCP to open `https://ems.rg2.io/archive` (on the LAN, trusted
 - [ ] **Step 10: Rollback recipe (only if Step 4 or Step 5 fails badly)**
 
 ```bash
-$J "$R83 'systemctl disable --now p25-recorder p25-continuous p25-archive r2-return.timer; cp /opt/scanner-compute/ems.liq.pre-archive /opt/scanner-compute/ems.liq; cp /etc/scanner-compute/transcribe.env.pre-archive /etc/scanner-compute/transcribe.env; systemctl restart ems-stream scanner-transcribe'"
+$J "$R83 'systemctl mask --now p25-recorder; systemctl disable --now p25-continuous p25-archive r2-return.timer; cp /opt/scanner-compute/ems.liq.pre-archive /opt/scanner-compute/ems.liq; cp /etc/scanner-compute/transcribe.env.pre-archive /etc/scanner-compute/transcribe.env; systemctl restart ems-stream scanner-transcribe'"
 ```
+
+`mask`, not `disable`: `ems-stream` has `Wants=p25-recorder`, so restarting it would
+pull a merely-disabled recorder straight back up to race `audio.py` for :23456. To roll
+forward again: `systemctl unmask p25-recorder`, then re-provision (which migrates
+`ems.liq` to `-u 23460` and starts the recorder).
 
 ---
 

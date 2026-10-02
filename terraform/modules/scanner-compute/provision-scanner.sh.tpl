@@ -381,10 +381,14 @@ E
 # Pi source bounce -> start, plus r2-state.json / r2-history.jsonl for
 # r2-return and the P25 archive coverage strip, flock-serialized. scanner-api
 # writes r2-latch.json before calling it (sudoers args unchanged).
-cat > /opt/scanner-compute/r2-mode.sh <<'R2MODEEOF'
+# Atomic replace (write .new, mv over): bash reads a script incrementally, so
+# an in-place rewrite under a running switch resumes at a byte offset in the
+# new text.
+cat > /opt/scanner-compute/r2-mode.sh.new <<'R2MODEEOF'
 ${r2_mode_sh}
 R2MODEEOF
-chmod +x /opt/scanner-compute/r2-mode.sh
+chmod +x /opt/scanner-compute/r2-mode.sh.new
+mv -f /opt/scanner-compute/r2-mode.sh.new /opt/scanner-compute/r2-mode.sh
 cat > /etc/sudoers.d/scanner-r2mode <<'E'
 scanner ALL=(root) NOPASSWD: /opt/scanner-compute/r2-mode.sh noaa, /opt/scanner-compute/r2-mode.sh p25, /opt/scanner-compute/r2-mode.sh atc, /opt/scanner-compute/r2-mode.sh acars, /opt/scanner-compute/r2-mode.sh vdl2
 E
@@ -739,10 +743,16 @@ fi
 # p25-recorder owns op25's audio ports (23456/23457) and forwards to
 # 23460/23461; audio.py binds P and P+1. Migrate a hand-kept ems.liq in place.
 EMS_LIQ_MIGRATED=""
-if grep 'audio.py -u 23456 ' /opt/scanner-compute/ems.liq >/dev/null; then
-  sed -i 's|audio.py -u 23456 |audio.py -u 23460 |' /opt/scanner-compute/ems.liq
+if grep -E -- '-u[[:space:]]*23456([^0-9]|$)' /opt/scanner-compute/ems.liq >/dev/null; then
+  sed -E -i 's/-u([[:space:]]*)23456([^0-9]|$)/-u\123460\2/' /opt/scanner-compute/ems.liq
   EMS_LIQ_MIGRATED=1
   echo "    ems.liq: audio.py moved to :23460 (p25-recorder tap)"
+fi
+# Never leave a port race for the next boot: audio.py on :23456 would fight
+# p25-recorder for op25's audio port. Fail the provision loudly instead.
+if grep -E -- '-u[[:space:]]*23456([^0-9]|$)' /opt/scanner-compute/ems.liq >/dev/null; then
+  echo "FATAL: /opt/scanner-compute/ems.liq still binds -u 23456 (p25-recorder owns it); edit it to -u 23460"
+  exit 1
 fi
 
 echo "==> scanner-api env (platform-managed — ALWAYS rewritten)"
@@ -1063,10 +1073,12 @@ RestartSec=5s
 WantedBy=multi-user.target
 EOF
 
-cat > /opt/scanner-compute/r2-return.sh <<'R2RETURNEOF'
+# Atomic replace — r2-return.timer may be executing it right now.
+cat > /opt/scanner-compute/r2-return.sh.new <<'R2RETURNEOF'
 ${r2_return_sh}
 R2RETURNEOF
-chmod +x /opt/scanner-compute/r2-return.sh
+chmod +x /opt/scanner-compute/r2-return.sh.new
+mv -f /opt/scanner-compute/r2-return.sh.new /opt/scanner-compute/r2-return.sh
 
 cat > /etc/systemd/system/r2-return.service <<'EOF'
 [Unit]

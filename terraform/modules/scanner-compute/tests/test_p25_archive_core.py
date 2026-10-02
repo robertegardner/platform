@@ -89,6 +89,35 @@ class WhisperTest(unittest.TestCase):
                 self.assertEqual(text, "hi")
 
 
+class TranscribeLoopTest(unittest.TestCase):
+    def test_db_open_failure_is_retried_not_fatal(self):
+        """M-c: a DB open failure at startup retries instead of killing the thread."""
+        import threading
+        calls = {"make": 0, "run": 0}
+        stop = threading.Event()
+
+        class T:
+            def run_once(self):
+                calls["run"] += 1
+                stop.set()
+                return 0
+
+        def make():
+            calls["make"] += 1
+            if calls["make"] < 3:
+                raise OSError("unable to open database file")
+            return T()
+
+        th = threading.Thread(target=pa.transcribe_loop,
+                              args=(None, stop), kwargs={"make": make, "retry_sec": 0.01},
+                              daemon=True)
+        th.start()
+        th.join(5)
+        self.assertFalse(th.is_alive())
+        self.assertEqual(calls["make"], 3)
+        self.assertEqual(calls["run"], 1)
+
+
 class TranscriberTest(Base):
     def make(self, results, now=NOW):
         self.sent = []

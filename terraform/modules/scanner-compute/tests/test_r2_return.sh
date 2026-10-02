@@ -9,12 +9,20 @@ PASS=0; FAIL=0
 setup() {
   T="$(mktemp -d)"; mkdir -p "$T/bin" "$T/state"
   export R2_RETURN_STATE_DIR="$T/state" R2_RETURN_R2_MODE="$T/bin/r2-mode.sh"
-  export FAKE_DIR="$T" FAKE_ACTIVE="" FAKE_FAILED=""
+  export FAKE_DIR="$T" FAKE_ACTIVE="" FAKE_ACTIVATING="" FAKE_FAILED=""
   cat > "$T/bin/systemctl" <<'SHIM'
 #!/usr/bin/env bash
-verb="$1"; shift; [ "${1:-}" = "--quiet" ] && shift
+# is-active prints the unit state like real systemctl (suppressed by --quiet);
+# exit 0 only for "active" (real systemctl exits non-zero for "activating").
+verb="$1"; shift; q=""; [ "${1:-}" = "--quiet" ] && { q=1; shift; }
 case "$verb" in
-  is-active) [[ " $FAKE_ACTIVE " == *" $1 "* ]] && exit 0 || exit 3;;
+  is-active)
+    if [[ " $FAKE_ACTIVE " == *" $1 "* ]]; then st=active rc=0
+    elif [[ " $FAKE_ACTIVATING " == *" $1 "* ]]; then st=activating rc=3
+    elif [[ " $FAKE_FAILED " == *" $1 "* ]]; then st=failed rc=3
+    else st=inactive rc=3; fi
+    [ -z "$q" ] && echo "$st"
+    exit $rc;;
   is-failed) [[ " $FAKE_FAILED " == *" $1 "* ]] && exit 0 || exit 1;;
 esac
 exit 0
@@ -86,6 +94,20 @@ check "ais detected" '! returned'; rm -rf "$T"
 echo "# p25 has both op25-ems and rtltcp-bridge, p25 detected first -> nothing"
 setup; export FAKE_ACTIVE="op25-ems.service rtltcp-bridge.service"; state p25 99999; run
 check "p25 detected (no switch)" '! returned'; rm -rf "$T"
+
+echo "# monitor activating (auto-restart) + latched atc -> nothing"
+setup; export FAKE_ACTIVATING="monitor.service"; state atc 99999; latch atc true 0; run
+check "activating latched holds" '! returned'; rm -rf "$T"
+
+echo "# monitor activating, unlatched at 10 min -> nothing"
+setup; export FAKE_ACTIVATING="monitor.service"; state atc 600; run
+check "activating not idle" '! returned'; rm -rf "$T"
+
+echo "# bridge only while state says p25 (op25 restarting) -> nothing, state kept"
+setup; export FAKE_ACTIVE="rtltcp-bridge.service"; state p25 99999; run
+check "no switch on p25 restart" '! returned'
+check "state still p25" 'grep -q "\"p25\"" "$T/state/r2-state.json"'
+check "not adopted as ais" '! grep -q "\"ais\"" "$T/state/r2-state.json"'; rm -rf "$T"
 
 echo "# $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
