@@ -310,6 +310,8 @@ EnvironmentFile=-/var/lib/scanner-compute/monitor.env
 ExecStart=/opt/scanner-compute/monitor-tune.sh
 Restart=on-failure
 RestartSec=8
+# A SoapyRemote client wedged in C ignores SIGTERM; don't wait 90s to SIGKILL.
+TimeoutStopSec=10s
 EOF
 # NB: monitor.service no longer self-juggles op25 / auto-returns — the r2-mode
 # coordinator (below) owns ALL R2 stop/start + the Pi source bounce. scanner-api's
@@ -631,6 +633,8 @@ Type=simple
 ExecStart=/opt/scanner-compute/acars-on-r2.sh
 Restart=always
 RestartSec=10s
+# A SoapyRemote client wedged in C ignores SIGTERM; don't wait 90s to SIGKILL.
+TimeoutStopSec=10s
 [Install]
 WantedBy=multi-user.target
 E
@@ -708,6 +712,8 @@ Type=simple
 ExecStart=/opt/scanner-compute/vdl2-on-r2.sh
 Restart=always
 RestartSec=10s
+# A SoapyRemote client wedged in C ignores SIGTERM; don't wait 90s to SIGKILL.
+TimeoutStopSec=10s
 [Install]
 WantedBy=multi-user.target
 E
@@ -860,6 +866,8 @@ EnvironmentFile=/etc/scanner-compute/rtltcp-bridge.env
 ExecStart=/usr/bin/python3 /opt/scanner-compute/rtltcp_bridge.py
 Restart=on-failure
 RestartSec=3s
+# A SoapyRemote client wedged in C ignores SIGTERM; don't wait 90s to SIGKILL.
+TimeoutStopSec=10s
 # The bridge pings only while samples flow (or no client is attached). A remote
 # reset can wedge SoapyRemote's readStream inside C++; the pings stop and systemd
 # kills + restarts it. op25-watch then rebuilds the chain (r2-mode.sh p25).

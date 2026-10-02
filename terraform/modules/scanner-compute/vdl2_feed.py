@@ -28,6 +28,11 @@ import SoapySDR
 from scipy.signal import firwin, upfirdn
 from SoapySDR import SOAPY_SDR_CS16, SOAPY_SDR_RX
 
+# SOAPY_SDR_STREAM_ERROR: the remote stream is dead (Pi source reset). Calling
+# readStream again after this can spin forever INSIDE SoapyRemote's C++ client
+# (2026-10-02 repro) - exit now and let systemd / r2-watch start fresh.
+STREAM_ERROR = -2
+
 L, M = 21, 25                       # 2.5M * 21/25 = 2.1M
 IN_RATE = 2_500_000
 H = 2_500                           # carried history (multiple of M)
@@ -94,6 +99,9 @@ def main():
 
     while running[0]:
         sr = dev.readStream(st, [raw], chunk, timeoutUs=1_000_000)
+        if sr.ret == STREAM_ERROR:
+            sys.stderr.write("vdl2_feed: readStream STREAM_ERROR - remote stream dead, exiting\n")
+            sys.exit(1)
         if sr.ret <= 0:
             continue                # instant 0-reads before first datagram etc.
         n = sr.ret

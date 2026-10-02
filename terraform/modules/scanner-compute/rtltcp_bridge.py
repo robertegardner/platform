@@ -24,6 +24,11 @@ import numpy as np
 import SoapySDR
 from SoapySDR import SOAPY_SDR_CS16, SOAPY_SDR_RX
 
+# SOAPY_SDR_STREAM_ERROR: the remote stream is dead (Pi source reset). Calling
+# readStream again after this can spin forever INSIDE SoapyRemote's C++ client
+# (2026-10-02 repro) - exit now and let systemd / r2-watch start fresh.
+STREAM_ERROR = -2
+
 PORT = int(os.environ.get("RTLTCP_PORT", "1234"))
 RATE = float(os.environ.get("IQ_RATE", "2500000"))
 FREQ0 = float(os.environ.get("IQ_FREQ", "769168750"))
@@ -139,6 +144,9 @@ def serve(dev, conn):
                 np.clip(v, 0, 255, out=v)
                 conn.sendall(v.astype(np.uint8).tobytes())
                 continue
+            if sr.ret == STREAM_ERROR:
+                stalled = True
+                raise StreamStalled("readStream STREAM_ERROR (remote stream dead)")
             if sr.ret < 0 and sr.ret != -1:  # ignore SOAPY_SDR_TIMEOUT
                 errs += 1
                 now = time.monotonic()
