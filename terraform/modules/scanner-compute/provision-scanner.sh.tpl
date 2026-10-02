@@ -97,7 +97,7 @@ else
 TRANSCRIBE_ENABLED=true
 WHISPER_URL=http://gti-ai.srvr:8088
 WHISPER_TOKEN=${whisper_token}
-TRANSCRIBE_ALWAYS=true
+TRANSCRIBE_ALWAYS=false
 TRANSCRIBE_MONITOR_URL=http://${icecast_host}:${icecast_port}/ems.mp3
 TRANSCRIBE_CONTEXT=MOSWIN P25
 TRANSCRIBE_WINDOW_SEC=8
@@ -107,6 +107,13 @@ EMS_RECORDINGS_DIR=/var/lib/scanner-compute/_no_call_recordings
 EOF
   chmod 0640 /etc/scanner-compute/transcribe.env
   chown root:scanner /etc/scanner-compute/transcribe.env
+fi
+# Per-call transcription moved to p25-archive (2026-10-02); the rolling 8 s
+# window captions of /ems.mp3 are retired. Rollback: set it back to true.
+TRANSCRIBE_MIGRATED=""
+if grep '^TRANSCRIBE_ALWAYS=true' /etc/scanner-compute/transcribe.env >/dev/null; then
+  sed -i 's/^TRANSCRIBE_ALWAYS=true/TRANSCRIBE_ALWAYS=false/' /etc/scanner-compute/transcribe.env
+  TRANSCRIBE_MIGRATED=1
 fi
 install -d -o scanner -g scanner /var/lib/scanner-compute/transcripts
 
@@ -370,39 +377,14 @@ RestartSec=8
 [Install]
 WantedBy=multi-user.target
 E
-if [ -f /opt/scanner-compute/r2-mode.sh ]; then
-  echo "    r2-mode.sh exists - keeping it"
-else
-  cat > /opt/scanner-compute/r2-mode.sh <<'E'
-#!/usr/bin/env bash
-# Single authority for the R2/discone source. Stops all R2 users, bounces the Pi
-# source fresh (forced-command key; degrades on switches), then starts the mode.
-set -uo pipefail
-MODE="$${1:-}"
-ALL="wx-on-r2.service acars-on-r2.service vdl2-on-r2.service monitor.service op25-watch.timer op25-ems.service rtltcp-bridge.service"
-systemctl stop $ALL 2>/dev/null || true
-sleep 2
-if timeout 12 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /root/.ssh/id_ed25519 rgardner@radio.srvr bounce 2>/dev/null; then
-  echo "r2-mode: R2 source bounced fresh"
-else
-  echo "r2-mode: WARN source bounce failed (op25 may run deaf)" >&2
-fi
-sleep 5
-case "$MODE" in
-  noaa) systemctl reset-failed wx-on-r2.service 2>/dev/null || true; systemctl start wx-on-r2.service ;;
-  p25)  systemctl reset-failed rtltcp-bridge.service op25-ems.service 2>/dev/null || true
-        systemctl start rtltcp-bridge.service op25-ems.service op25-watch.timer ;;
-  atc)  systemctl reset-failed monitor.service 2>/dev/null || true; systemctl start monitor.service ;;
-  acars) systemctl reset-failed acars-on-r2.service 2>/dev/null || true
-        systemctl start acars-on-r2.service ;;
-  vdl2) systemctl reset-failed vdl2-on-r2.service 2>/dev/null || true
-        systemctl start vdl2-on-r2.service ;;
-  *)    echo "usage: r2-mode.sh {noaa|p25|atc|acars|vdl2}" >&2; exit 2 ;;
-esac
-echo "r2-mode -> $MODE"
-E
-  chmod +x /opt/scanner-compute/r2-mode.sh
-fi
+# r2_mode.sh, platform-owned (ALWAYS rewritten since 2026-10-02): stop-all ->
+# Pi source bounce -> start, plus r2-state.json / r2-history.jsonl for
+# r2-return and the P25 archive coverage strip, flock-serialized. scanner-api
+# writes r2-latch.json before calling it (sudoers args unchanged).
+cat > /opt/scanner-compute/r2-mode.sh <<'R2MODEEOF'
+${r2_mode_sh}
+R2MODEEOF
+chmod +x /opt/scanner-compute/r2-mode.sh
 cat > /etc/sudoers.d/scanner-r2mode <<'E'
 scanner ALL=(root) NOPASSWD: /opt/scanner-compute/r2-mode.sh noaa, /opt/scanner-compute/r2-mode.sh p25, /opt/scanner-compute/r2-mode.sh atc, /opt/scanner-compute/r2-mode.sh acars, /opt/scanner-compute/r2-mode.sh vdl2
 E
@@ -739,7 +721,7 @@ settings.frame.audio.size.set(8000)
 
 input = input.external.rawaudio(buffer=0.25, channels=2, samplerate=8000,
   restart_on_error=false,
-  "python3 /opt/op25/op25/gr-op25_repeater/apps/audio.py -u 23456 -x 1.35 -s")
+  "python3 /opt/op25/op25/gr-op25_repeater/apps/audio.py -u 23460 -x 1.35 -s")
 
 input = compress(input, attack = 2.0, gain = 0.0, knee = 13.0, ratio = 2.0, release = 12.3, threshold = -18.0)
 input = normalize(input, gain_max = 6.0, gain_min = -6.0, target = -16.0, threshold = -65.0)
@@ -753,6 +735,14 @@ output.icecast(%mp3(bitrate=32, samplerate=22050, stereo=true, internal_quality=
   input_safe)
 EOF
   chown scanner:scanner /opt/scanner-compute/ems.liq
+fi
+# p25-recorder owns op25's audio ports (23456/23457) and forwards to
+# 23460/23461; audio.py binds P and P+1. Migrate a hand-kept ems.liq in place.
+EMS_LIQ_MIGRATED=""
+if grep 'audio.py -u 23456 ' /opt/scanner-compute/ems.liq >/dev/null; then
+  sed -i 's|audio.py -u 23456 |audio.py -u 23460 |' /opt/scanner-compute/ems.liq
+  EMS_LIQ_MIGRATED=1
+  echo "    ems.liq: audio.py moved to :23460 (p25-recorder tap)"
 fi
 
 echo "==> scanner-api env (platform-managed — ALWAYS rewritten)"
@@ -894,8 +884,8 @@ EOF
 cat > /etc/systemd/system/ems-stream.service <<'EOF'
 [Unit]
 Description=EMS audio publish: op25 UDP PCM -> rack Icecast /ems.mp3
-After=op25-ems.service
-Wants=op25-ems.service
+After=op25-ems.service p25-recorder.service
+Wants=op25-ems.service p25-recorder.service
 
 [Service]
 Type=simple
@@ -979,10 +969,149 @@ systemctl enable r2-watch.timer >/dev/null 2>&1
 systemctl restart r2-watch.timer || true
 echo "    r2-watch.timer: $(systemctl is-active r2-watch.timer)"
 
+echo "==> P25 archive (recorder tap + continuous + archive/timeline + auto-return)"
+# op25 -> p25-recorder (:23456/7, forwards to liquidsoap :23460/1 FIRST) ->
+# per-call clips; p25-continuous segments /ems.mp3; p25-archive transcribes,
+# prunes (7 d clips / 48 h continuous / 4 GB cap) and serves the timeline on
+# 127.0.0.1:8083, proxied by scanner-api at ems.rg2.io/archive. All code is
+# platform-owned (always rewritten). Spec:
+# docs/superpowers/specs/2026-10-02-p25-archive-timeline-design.md
+install -d -o scanner -g scanner -m 0750 /var/lib/p25-archive
+install -d -o scanner -g scanner -m 0750 /var/lib/p25-archive/clips /var/lib/p25-archive/continuous /var/lib/p25-archive/incidents
+cat > /opt/scanner-compute/p25_db.py <<'P25DBEOF'
+${p25_db_py}
+P25DBEOF
+cat > /opt/scanner-compute/p25_recorder.py <<'P25RECEOF'
+${p25_recorder_py}
+P25RECEOF
+cat > /opt/scanner-compute/p25_archive.py <<'P25ARCHEOF'
+${p25_archive_py}
+P25ARCHEOF
+cat > /opt/scanner-compute/p25_archive.html <<'P25HTMLEOF'
+${p25_archive_html}
+P25HTMLEOF
+chmod 0755 /opt/scanner-compute/p25_recorder.py /opt/scanner-compute/p25_archive.py
+chown scanner:scanner /opt/scanner-compute/p25_db.py /opt/scanner-compute/p25_recorder.py \
+  /opt/scanner-compute/p25_archive.py /opt/scanner-compute/p25_archive.html
+
+if [ ! -f /etc/scanner-compute/p25-archive.env ]; then
+  cat > /etc/scanner-compute/p25-archive.env <<'EOF'
+# P25 archive tuning (keep-if-absent). Defaults live in p25_archive.py /
+# p25_recorder.py; uncomment to override.
+#P25ARCH_CLIP_DAYS=7
+#P25ARCH_CONT_HOURS=48
+#P25ARCH_MAX_BYTES=4e9
+#P25REC_GAP_SEC=1.5
+#P25REC_MIN_SEC=0.5
+EOF
+  chmod 0644 /etc/scanner-compute/p25-archive.env
+fi
+
+cat > /etc/systemd/system/p25-recorder.service <<'EOF'
+[Unit]
+Description=P25 archive recorder (op25 UDP audio tap -> per-call clips; forwards to liquidsoap)
+After=network-online.target
+
+[Service]
+Type=simple
+User=scanner
+Group=scanner
+EnvironmentFile=-/etc/scanner-compute/p25-archive.env
+ExecStart=/usr/bin/python3 /opt/scanner-compute/p25_recorder.py
+Restart=always
+RestartSec=1s
+TimeoutStopSec=10s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > /etc/systemd/system/p25-continuous.service <<'EOF'
+[Unit]
+Description=P25 archive continuous recording (/ems.mp3 -> start-time-named segments)
+After=network-online.target
+
+[Service]
+Type=simple
+User=scanner
+Group=scanner
+Environment=TZ=UTC
+ExecStart=/usr/bin/ffmpeg -hide_banner -loglevel warning -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 10 -i http://${icecast_host}:${icecast_port}/ems.mp3 -c copy -f segment -segment_time 3600 -segment_atclocktime 1 -reset_timestamps 1 -strftime 1 /var/lib/p25-archive/continuous/%%Y-%%m-%%d_%%H%%M%%S.mp3
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > /etc/systemd/system/p25-archive.service <<'EOF'
+[Unit]
+Description=P25 archive service (per-call Whisper transcripts, pruning, timeline API on 127.0.0.1:8083)
+After=network-online.target
+
+[Service]
+Type=simple
+User=scanner
+Group=scanner
+EnvironmentFile=/etc/scanner-compute/transcribe.env
+EnvironmentFile=-/etc/scanner-compute/p25-archive.env
+ExecStart=/usr/bin/python3 /opt/scanner-compute/p25_archive.py
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > /opt/scanner-compute/r2-return.sh <<'R2RETURNEOF'
+${r2_return_sh}
+R2RETURNEOF
+chmod +x /opt/scanner-compute/r2-return.sh
+
+cat > /etc/systemd/system/r2-return.service <<'EOF'
+[Unit]
+Description=discone auto-return to P25 (30 min unless latched / held)
+
+[Service]
+Type=oneshot
+ExecStart=/opt/scanner-compute/r2-return.sh
+EOF
+
+cat > /etc/systemd/system/r2-return.timer <<'EOF'
+[Unit]
+Description=Check the discone auto-return to P25 every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+EOF
+
+systemctl daemon-reload
+systemctl enable p25-recorder.service p25-continuous.service p25-archive.service r2-return.timer >/dev/null 2>&1
+if [ -n "$EMS_LIQ_MIGRATED" ]; then
+  # audio.py still holds :23456 — stop it, let the recorder bind, restart it on :23460.
+  systemctl stop ems-stream.service || true
+  systemctl restart p25-recorder.service
+  sleep 1
+  systemctl start ems-stream.service || true
+else
+  systemctl restart p25-recorder.service
+fi
+systemctl restart p25-continuous.service p25-archive.service r2-return.timer
+[ -n "$TRANSCRIBE_MIGRATED" ] && { systemctl restart scanner-transcribe.service || true; }
+echo "    p25-recorder: $(systemctl is-active p25-recorder) · p25-continuous: $(systemctl is-active p25-continuous) · p25-archive: $(systemctl is-active p25-archive) · r2-return.timer: $(systemctl is-active r2-return.timer)"
+
 systemctl daemon-reload
 # Boot model (2026-07-11): NOAA is RETIRED from the discone (dedicated indoor-whip
 # receiver serves /wx.mp3). Discone modes are P25/ATC/ACARS/VDL2, all on-demand via
-# r2-mode.sh; the R2 rests on the last-used mode (no boot default, no auto-returns).
+# r2-mode.sh. Since 2026-10-02 P25 is the DEFAULT: r2-return.timer returns the
+# discone to P25 at boot / when idle, and 30 min after any other mode unless
+# that switch was latched (r2-latch.json). op25 units stay boot-disabled —
+# r2-return starts them through r2-mode.sh (fresh source bounce first).
 # wx-on-r2 is DISABLED and kept inert (a never-met Condition) so nothing can re-grab
 # /wx.mp3. Revive discone NOAA: touch /etc/scanner-compute/discone-noaa-enabled.
 mkdir -p /etc/systemd/system/wx-on-r2.service.d
