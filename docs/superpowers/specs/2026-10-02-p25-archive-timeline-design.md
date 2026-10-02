@@ -33,7 +33,7 @@ op25 ─UDP:23456─► p25-recorder ─UDP:23460─► audio.py/liquidsoap ─�
                      ├─► /var/lib/p25-archive/clips/YYYY-MM-DD/HHMMSS-s<slot>-<seq>.mp3
                      └─► /var/lib/p25-archive/archive.db  (SQLite, WAL)
 p25-continuous (ffmpeg ◄─ http://192.168.6.82:8000/ems.mp3)
-                     └─► /var/lib/p25-archive/continuous/YYYY-MM-DD/HH.mp3
+                     └─► /var/lib/p25-archive/continuous/YYYY-MM-DD_HHMMSS.mp3
 p25-archive (Python: transcribe worker + pruner + HTTP 127.0.0.1:8083)
 scanner-api :8081 ─► reverse-proxies /archive and /api/archive/* → :8083
 r2-return.timer (1 min) ─► r2_return.sh ─► r2-mode.sh p25 when due
@@ -60,6 +60,8 @@ Everything runs on .83. No new LXC, no new NPM host: `/archive` rides on
 ### 1. `p25-recorder.service`
 
 - op25 `-w` sends each TDMA slot's audio to its own UDP port: slot A → 23456, slot B → 23457. Datagrams are 320-byte frames (160 × s16le mono 8 kHz = 20 ms) or 2-byte int16 flags (0 = drain = end of transmission, 1 = drop). `audio.py -u P` binds P **and** P+1, so the recorder owns 23456/23457 and forwards to 23460/23461.
+- `ems.liq` changes `audio.py -u 23456` → `-u 23460`. The recorder then binds 23460/23461. Slot A (23456) is forwarded to 23460 and slot B (23457) is forwarded to 23461. Nothing else in the live path changes.
+- **Forward-first rule:** for every datagram: **forward to the target port first** (a single `sendto`, no buffering), then hand it to the recorder. This ensures the live `/ems.mp3` stream is never blocked by encoder or DB latency.
 - **Call boundaries:** a flag 0 closes the call on that slot. Otherwise a gap ≥ 1.5 s closes it. Each slot is segmented independently.
 - **Tagging:** while a call is open, poll scanner-api `GET /api/status` every
   1 s for the current tgid/talkgroup/radio. The first non-empty tag names the
@@ -270,11 +272,11 @@ Write guard: scanner-api's proxy applies its existing check (off-LAN writes need
 ## Rollout + rollback
 
 Deploy with a scanner-compute re-provision plus a scanner repo `deploy.sh`.
-`ems.liq` moves to 23457 and the recorder starts in the same step.
+`ems.liq` moves to 23460 and the recorder starts in the same step.
 
-**Rollback:** set `ems.liq` back to `-u 23456`, stop and disable `p25-recorder`,
-`p25-continuous`, `p25-archive` and `r2-return.timer`, and set
-`TRANSCRIBE_ALWAYS=true`. Archived data stays on disk.
+**Rollback:** stop and disable `p25-recorder` first (it owns 23456/23457), then set `ems.liq`
+back to `-u 23456` and restart `ems-stream`. Stop and disable `p25-continuous`, `p25-archive`,
+and `r2-return.timer`, and set `TRANSCRIBE_ALWAYS=true`. Archived data stays on disk.
 
 ## Out of scope
 
