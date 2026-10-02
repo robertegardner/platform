@@ -28,9 +28,9 @@ per-call transcript alongside, and save a span permanently as an incident.
 ## Architecture
 
 ```
-op25 ─UDP:23456─► p25-recorder ─UDP:23457─► audio.py/liquidsoap ─► /ems.mp3 (unchanged)
+op25 ─UDP:23456─► p25-recorder ─UDP:23460─► audio.py/liquidsoap ─► /ems.mp3 (unchanged)
                      │  (forward every packet FIRST, then record)
-                     ├─► /var/lib/p25-archive/clips/YYYY-MM-DD/HHMMSS_<tgid>_<id>.mp3
+                     ├─► /var/lib/p25-archive/clips/YYYY-MM-DD/HHMMSS-s<slot>-<seq>.mp3
                      └─► /var/lib/p25-archive/archive.db  (SQLite, WAL)
 p25-continuous (ffmpeg ◄─ http://192.168.6.82:8000/ems.mp3)
                      └─► /var/lib/p25-archive/continuous/YYYY-MM-DD/HH.mp3
@@ -59,21 +59,15 @@ Everything runs on .83. No new LXC, no new NPM host: `/archive` rides on
 
 ### 1. `p25-recorder.service`
 
-- Binds `127.0.0.1:23456` (op25's `-w` UDP PCM target: s16le, 8 kHz, stereo).
-  For every datagram: **forward to `127.0.0.1:23457` first** (a single
-  `sendto`, no buffering), then hand it to the recorder.
-- `ems.liq` changes `audio.py -u 23456` → `-u 23457`. Nothing else in the live
-  path changes.
-- **Call boundaries:** if op25/sockaudio emits end-of-transmission control
-  datagrams (short non-PCM packets), they close the call. Verify on .83 during
-  implementation. Either way, a gap ≥ `P25REC_GAP_SEC` (default 1.5 s) with
-  no PCM closes it.
+- op25 `-w` sends each TDMA slot's audio to its own UDP port: slot A → 23456, slot B → 23457. Datagrams are 320-byte frames (160 × s16le mono 8 kHz = 20 ms) or 2-byte int16 flags (0 = drain = end of transmission, 1 = drop). `audio.py -u P` binds P **and** P+1, so the recorder owns 23456/23457 and forwards to 23460/23461.
+- **Call boundaries:** a flag 0 closes the call on that slot. Otherwise a gap ≥ 1.5 s closes it. Each slot is segmented independently.
 - **Tagging:** while a call is open, poll scanner-api `GET /api/status` every
   1 s for the current tgid/talkgroup/radio. The first non-empty tag names the
   call. A tgid change mid-call closes the clip and opens a new one at that
   point. Untagged calls are kept with `tgid = NULL` and shown in an "unknown"
   lane.
-- **Encoding:** downmix to mono, pipe into a per-call `ffmpeg -f s16le -ar 8000
+  scanner-api's `/api/status` gains a `call` field `{tgid, talkgroup, radio}` (null between calls). Only a tag observed at or after the call's first frame can name it.
+- **Encoding:** frames are already mono, pipe into a per-call `ffmpeg -f s16le -ar 8000
   -ac 1 -i - -b:a 16k` writing to a `.part` file. Rename it on close. Calls
   shorter than `P25REC_MIN_SEC` (0.5 s) are discarded.
 - **Index:** insert a `calls` row on close (`start_ts, end_ts, duration, tgid,
@@ -89,7 +83,8 @@ Everything runs on .83. No new LXC, no new NPM host: `/archive` rides on
 
 - `ffmpeg -i http://192.168.6.82:8000/ems.mp3 -c copy -f segment
   -segment_time 3600 -segment_atclocktime 1 -strftime 1
-  …/continuous/%Y-%m-%d/%H.mp3` (stream copy, ~14 MB/h at 32 kbps).
+  …/continuous/%Y-%m-%d_%H%M%S.mp3` (stream copy, ~14 MB/h at 32 kbps).
+  A restart mid-hour starts a new file instead of overwriting, and duration is estimated from size at 32 kbps.
 - Independent of the recorder: if the tap misbehaves, this still records.
   `Restart=always`, `RestartSec=5`.
 - No DB rows: the archive service derives coverage from the segment file names
@@ -107,6 +102,7 @@ three threads:
   (`/var/lib/scanner-compute/transcripts/YYYY-MM-DD.jsonl`, adding `tgid` and
   `talkgroup` fields), so the current `/api/transcript` and the live P25 panel
   keep working.
+  Transcripts are appended to the daily JSONL only for calls under 15 min old (live panel). Backfilled calls go to the DB only, so the JSONL stays in time order.
   - A circuit breaker backs off when gti-ai is offline, the same way
     `transcribe.py` does.
   - Backfill covers the whole 7-day window.
@@ -137,11 +133,7 @@ incidents(id INTEGER PK, name TEXT, note TEXT, start_ts REAL, end_ts REAL,
 
 ### 5. Auto-return + latch
 
-- `r2-mode.sh <mode> [--latch] [--hold-until <epoch>]` writes
-  `/var/lib/scanner-compute/r2-state.json` (`{mode, since, latched,
-  hold_until}`) and appends `{ts, mode, latched}` to `r2-history.jsonl`. The
-  timeline reads that history for its coverage bands. Selecting `p25`
-  always clears the latch.
+- scanner-api writes `r2-latch.json` (`{mode, latched, hold_until}`) before invoking `r2-mode.sh <mode>`, which keeps the sudoers entry unchanged. `r2-mode.sh` writes `r2-state.json` and history, removes `r2-latch.json` when the mode is p25, and serializes switches with `flock`. A latch only counts while its `mode` matches the running mode.
 - `r2_return.sh` (run by `r2-return.timer` every minute):
   - mode is `p25` → nothing.
   - latched → nothing.
