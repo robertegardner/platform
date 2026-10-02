@@ -860,13 +860,22 @@ EnvironmentFile=/etc/scanner-compute/rtltcp-bridge.env
 ExecStart=/usr/bin/python3 /opt/scanner-compute/rtltcp_bridge.py
 Restart=on-failure
 RestartSec=3s
+# The bridge pings only while samples flow (or no client is attached). A remote
+# reset can wedge SoapyRemote's readStream inside C++; the pings stop and systemd
+# kills + restarts it. op25-watch then rebuilds the chain (r2-mode.sh p25).
+WatchdogSec=30s
+NotifyAccess=main
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
 # op25 requires the bridge up first. A drop-in (not an edit) so it survives the
-# op25-ems.service rewrite above on every re-apply.
+# op25-ems.service rewrite above on every re-apply. Requires= propagates the
+# bridge's stall-exit auto-restart to op25 (verified on systemd 255, 2026-10-02:
+# Pi source killed -> both back + decoding in ~21s), so op25 reconnects to the
+# fresh bridge. Not BindsTo: that would stop op25 cleanly and make a dead chain
+# look like a deliberate r2-mode switch to op25-watch (the backstop).
 mkdir -p /etc/systemd/system/op25-ems.service.d
 cat > /etc/systemd/system/op25-ems.service.d/10-rtltcp.conf <<'EOF'
 [Unit]
@@ -895,33 +904,18 @@ RestartSec=5s
 WantedBy=multi-user.target
 EOF
 
-# Decode-starvation watchdog: SoapyRemote flow-control loss (the shared attic
-# uplink) can silently starve op25 — the unit stays active and the mount stays
-# up (mksafe silence) while TSBKs stop. The bridge already detects staleness
-# (current:null after 30s without trunk_updates); two consecutive stale checks
-# restart op25-ems (a fresh session re-opens flow control).
-cat > /opt/scanner-compute/op25-watch.sh <<'EOF'
-#!/usr/bin/env bash
-# platform-managed — do not hand-edit; terraform re-apply rewrites.
-set -u
-STRIKES=/run/op25-watch.strikes
-systemctl is-active --quiet op25-ems || { rm -f "$STRIKES"; exit 0; }
-cur=$(curl -s -m 5 http://127.0.0.1:8081/api/status | python3 -c 'import json,sys; print(json.load(sys.stdin)["current"] is not None)' 2>/dev/null)
-if [ "$cur" = "True" ]; then rm -f "$STRIKES"; exit 0; fi
-n=$(($(cat "$STRIKES" 2>/dev/null || echo 0) + 1))
-if [ "$n" -ge 2 ]; then
-  echo "op25-watch: decode stale twice - restarting op25-ems"
-  rm -f "$STRIKES"
-  systemctl restart op25-ems
-else
-  echo "$n" > "$STRIKES"
-fi
-EOF
+# Decode-starvation watchdog (op25_watch.sh, platform-owned — always rewritten).
+# Every unit stays active and /ems.mp3 stays up (mksafe silence) when the chain
+# starves, so it keys on op25's own TSBK counter and recovers via r2-mode.sh p25
+# (fresh source bounce). See the script header for the 2026-09-29 incident.
+cat > /opt/scanner-compute/op25-watch.sh <<'OP25WATCHEOF'
+${op25_watch_sh}
+OP25WATCHEOF
 chmod +x /opt/scanner-compute/op25-watch.sh
 
 cat > /etc/systemd/system/op25-watch.service <<'EOF'
 [Unit]
-Description=op25 decode watchdog (restart on silent starvation)
+Description=op25 decode watchdog (r2-mode p25 on frozen TSBKs / failed chain)
 
 [Service]
 Type=oneshot
