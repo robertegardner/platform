@@ -1094,10 +1094,15 @@ systemctl daemon-reload
 systemctl enable p25-recorder.service p25-continuous.service p25-archive.service r2-return.timer >/dev/null 2>&1
 if [ -n "$EMS_LIQ_MIGRATED" ]; then
   # audio.py still holds :23456 — stop it, let the recorder bind, restart it on :23460.
+  # Only restart ems-stream if it was running: it Wants op25-ems, so an
+  # unconditional start would drag op25 onto the R2 during ATC/ACARS/VDL2.
+  EMS_WAS_ACTIVE=$(systemctl is-active ems-stream.service || true)
   systemctl stop ems-stream.service || true
   systemctl restart p25-recorder.service
   sleep 1
-  systemctl start ems-stream.service || true
+  if [ "$EMS_WAS_ACTIVE" = active ]; then
+    systemctl start ems-stream.service || true
+  fi
 else
   systemctl restart p25-recorder.service
 fi
