@@ -113,5 +113,45 @@ class StallTests(unittest.TestCase):
         self.assertGreater(time.monotonic() - t0, 0.6)
 
 
+class HealthTests(unittest.TestCase):
+    """Out-of-band layer: covers readStream wedging inside C (2026-10-02 repro:
+    SoapyRemote spun on recv()==0 and never returned to Python)."""
+
+    def test_idle_without_client_is_ok(self):
+        h = {"serving": False, "last_good": 0.0}
+        self.assertEqual(bridge.health_verdict(1e6, h, 15), "ok")
+
+    def test_fresh_samples_ok(self):
+        h = {"serving": True, "last_good": 100.0}
+        self.assertEqual(bridge.health_verdict(110.0, h, 15), "ok")
+
+    def test_stale_while_serving_is_stalled(self):
+        h = {"serving": True, "last_good": 100.0}
+        self.assertEqual(bridge.health_verdict(116.0, h, 15), "stalled")
+
+    def test_serve_tracks_health(self):
+        a, b = socket.socketpair()
+        try:
+            with self.assertRaises(bridge.StreamStalled):
+                bridge.serve(FakeDev([1000] * 3 + [-2]), a)
+            self.assertFalse(bridge._health["serving"], "cleared on exit")
+            self.assertGreater(bridge._health["last_good"], time.monotonic() - 5)
+        finally:
+            a.close(); b.close()
+
+    def test_sd_notify_abstract_socket(self):
+        name = f"\0rtltcp-test-{os.getpid()}"
+        rx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        rx.bind(name)
+        rx.settimeout(2)
+        os.environ["NOTIFY_SOCKET"] = "@" + name[1:]
+        try:
+            bridge.sd_notify("WATCHDOG=1")
+            self.assertEqual(rx.recv(64), b"WATCHDOG=1")
+        finally:
+            del os.environ["NOTIFY_SOCKET"]
+            rx.close()
+
+
 if __name__ == "__main__":
     unittest.main()

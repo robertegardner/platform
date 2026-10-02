@@ -860,15 +860,22 @@ EnvironmentFile=/etc/scanner-compute/rtltcp-bridge.env
 ExecStart=/usr/bin/python3 /opt/scanner-compute/rtltcp_bridge.py
 Restart=on-failure
 RestartSec=3s
+# The bridge pings only while samples flow (or no client is attached). A remote
+# reset can wedge SoapyRemote's readStream inside C++; the pings stop and systemd
+# kills + restarts it. op25-watch then rebuilds the chain (r2-mode.sh p25).
+WatchdogSec=30s
+NotifyAccess=main
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
 # op25 requires the bridge up first. A drop-in (not an edit) so it survives the
-# op25-ems.service rewrite above on every re-apply. Requires, NOT BindsTo: a
-# bridge stall-exit must leave op25 running (or failed) so op25-watch can tell a
-# dead chain from a deliberate r2-mode switch, which stops both cleanly.
+# op25-ems.service rewrite above on every re-apply. Requires= propagates the
+# bridge's stall-exit auto-restart to op25 (verified on systemd 255, 2026-10-02:
+# Pi source killed -> both back + decoding in ~21s), so op25 reconnects to the
+# fresh bridge. Not BindsTo: that would stop op25 cleanly and make a dead chain
+# look like a deliberate r2-mode switch to op25-watch (the backstop).
 mkdir -p /etc/systemd/system/op25-ems.service.d
 cat > /etc/systemd/system/op25-ems.service.d/10-rtltcp.conf <<'EOF'
 [Unit]
