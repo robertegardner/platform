@@ -343,3 +343,235 @@ def load_talkgroups(path=TGID_TAGS):
     except OSError:
         pass
     return out
+
+
+# ---- HTTP ------------------------------------------------------------------
+class Cfg:
+    def __init__(self, base, db_path, history, tags, html):
+        self.base, self.db_path = Path(base), str(db_path)
+        self.history, self.tags, self.html = Path(history), Path(tags), Path(html)
+
+
+def _float(v, default=None):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _range(q, now):
+    t1 = _float(q.get("to", [""])[0], now)
+    t0 = _float(q.get("from", [""])[0], t1 - 3600)
+    if t0 > t1:
+        t0, t1 = t1, t0
+    return max(t0, t1 - MAX_SPAN), t1
+
+
+def serve_file(h, path, ctype="audio/mpeg"):
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return h._json(404, {"error": "not found"})
+    start, end, code = 0, size - 1, 200
+    m = re.match(r"bytes=(\d*)-(\d*)$", (h.headers.get("Range") or "").strip())
+    if m and (m[1] or m[2]):
+        if m[1]:
+            start = int(m[1])
+            end = min(int(m[2]), size - 1) if m[2] else size - 1
+        else:
+            start = max(0, size - int(m[2]))
+        if start > end or start >= size:
+            h.send_response(416)
+            h.send_header("Content-Range", f"bytes */{size}")
+            h.send_header("Content-Length", "0")
+            h.end_headers()
+            return
+        code = 206
+    h.send_response(code)
+    h.send_header("Content-Type", ctype)
+    h.send_header("Accept-Ranges", "bytes")
+    h.send_header("Content-Length", str(end - start + 1))
+    h.send_header("Cache-Control", "no-cache")
+    if code == 206:
+        h.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+    h.end_headers()
+    try:
+        with open(path, "rb") as f:
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                chunk = f.read(min(65536, left))
+                if not chunk:
+                    break
+                h.wfile.write(chunk)
+                left -= len(chunk)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "p25-archive/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _json(self, code, payload):
+        data = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            return json.loads(self.rfile.read(n) or b"{}") if n else {}
+        except ValueError:
+            return None
+
+    def do_GET(self):
+        cfg = self.server.cfg
+        u = urlparse(self.path)
+        p, q = u.path, parse_qs(u.query)
+        if p in ("/archive", "/archive/", "/archive/incidents") or \
+                re.match(r"^/archive/incidents/\d+$", p):
+            try:
+                data = cfg.html.read_bytes()
+            except OSError:
+                return self._json(500, {"error": "page missing"})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if not p.startswith("/api/archive/"):
+            return self._json(404, {"error": "not found"})
+        r = p[len("/api/archive/"):]
+        now = time.time()
+        conn = p25_db.connect(cfg.db_path, init=False)
+        try:
+            if r == "calls":
+                t0, t1 = _range(q, now)
+                tg = [int(x) for x in q.get("tg", [""])[0].split(",") if x.strip().isdigit()]
+                return self._json(200, {"from": t0, "to": t1,
+                                        "calls": p25_db.calls_between(conn, t0, t1, tg or None)})
+            if r == "search":
+                limit = int(min(500, max(1, _float(q.get("limit", ["50"])[0], 50))))
+                text = q.get("q", [""])[0]
+                return self._json(200, {"q": text, "results": p25_db.search(conn, text, limit)})
+            if r == "coverage":
+                t0, t1 = _range(q, now)
+                return self._json(200, coverage(conn, cfg.base, t0, t1, cfg.history, now))
+            if r == "talkgroups":
+                return self._json(200, load_talkgroups(cfg.tags))
+            if r == "incidents":
+                return self._json(200, {"incidents": p25_db.list_incidents(conn)})
+            if r == "continuous":
+                ts = _float(q.get("ts", [""])[0])
+                res = continuous_at(cfg.base, ts) if ts is not None else None
+                return self._json(200, res) if res else \
+                    self._json(404, {"error": "no continuous audio at that time"})
+            m = re.match(r"^clip/(\d+)$", r)
+            if m:
+                c = p25_db.get_call(conn, int(m[1]))
+                return serve_file(self, c["path"]) if c else self._json(404, {"error": "not found"})
+            m = re.match(r"^continuous/([^/]+)$", r)
+            if m and CONT_RE.match(m[1]):
+                return serve_file(self, cfg.base / "continuous" / m[1])
+            m = re.match(r"^incidents/(\d+)$", r)
+            if m:
+                inc = read_incident(cfg.base, int(m[1]))
+                return self._json(200, inc) if inc else self._json(404, {"error": "not found"})
+            m = re.match(r"^incidents/(\d+)/(clips|continuous)/([^/]+)$", r)
+            if m and NAME_RE.match(m[3]):
+                return serve_file(self, cfg.base / "incidents" / m[1] / m[2] / m[3])
+            return self._json(404, {"error": "not found"})
+        finally:
+            conn.close()
+
+    def do_POST(self):
+        cfg = self.server.cfg
+        if urlparse(self.path).path != "/api/archive/incidents":
+            return self._json(404, {"error": "not found"})
+        d = self._body()
+        if not isinstance(d, dict):
+            return self._json(400, {"error": "JSON body required"})
+        name = str(d.get("name") or "").strip()[:200]
+        note = str(d.get("note") or "").strip()[:2000]
+        t0, t1 = _float(d.get("from")), _float(d.get("to"))
+        if not name or t0 is None or t1 is None or t1 <= t0 or t1 - t0 > MAX_INCIDENT_SPAN:
+            return self._json(400, {"error": "name, from < to, span <= 12 h required"})
+        conn = p25_db.connect(cfg.db_path, init=False)
+        try:
+            iid = create_incident(conn, cfg.base, name, note, t0, t1, time.time())
+        finally:
+            conn.close()
+        log(f"incident {iid} kept: {name!r}")
+        return self._json(201, {"id": iid})
+
+    def do_DELETE(self):
+        cfg = self.server.cfg
+        m = re.match(r"^/api/archive/incidents/(\d+)$", urlparse(self.path).path)
+        if not m:
+            return self._json(404, {"error": "not found"})
+        conn = p25_db.connect(cfg.db_path, init=False)
+        try:
+            delete_incident(conn, cfg.base, int(m[1]))
+        finally:
+            conn.close()
+        return self._json(200, {"ok": True})
+
+
+def make_server(cfg, bind=BIND, port=PORT):
+    p25_db.connect(cfg.db_path).close()          # ensure schema before serving
+    srv = ThreadingHTTPServer((bind, port), Handler)
+    srv.daemon_threads = True
+    srv.cfg = cfg
+    return srv
+
+
+# ---- main ------------------------------------------------------------------
+def transcribe_loop(cfg, stop):
+    t = Transcriber(p25_db.connect(cfg.db_path))
+    while not stop.is_set():
+        try:
+            n = t.run_once()
+        except Exception as e:  # noqa: BLE001
+            log(f"transcriber: {e}")
+            n = 0
+        stop.wait(2 if n else 10)
+
+
+def prune_loop(cfg, stop):
+    conn = p25_db.connect(cfg.db_path, init=False)
+    while not stop.is_set():
+        try:
+            n = prune(conn, cfg.base, time.time())
+            if n:
+                log(f"pruned {n} file(s)")
+        except Exception as e:  # noqa: BLE001
+            log(f"pruner: {e}")
+        stop.wait(3600)
+
+
+def main():
+    for sub in ("clips", "continuous", "incidents"):
+        (BASE / sub).mkdir(parents=True, exist_ok=True)
+    cfg = Cfg(BASE, p25_db.DB_PATH, R2_HISTORY, TGID_TAGS, HTML_PATH)
+    srv = make_server(cfg)
+    stop = threading.Event()
+    threading.Thread(target=transcribe_loop, args=(cfg, stop), daemon=True,
+                     name="transcribe").start()
+    threading.Thread(target=prune_loop, args=(cfg, stop), daemon=True, name="prune").start()
+    log(f"serving {BIND}:{PORT}, archive {BASE}, whisper {WHISPER_URL or '(none)'}")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    stop.set()
+
+
+if __name__ == "__main__":
+    main()
