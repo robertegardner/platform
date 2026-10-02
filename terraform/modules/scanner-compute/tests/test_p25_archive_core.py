@@ -5,8 +5,10 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import p25_archive as pa  # noqa: E402
@@ -42,6 +44,49 @@ class Base(unittest.TestCase):
         p = self.base / "continuous" / utc(start, "%Y-%m-%d_%H%M%S.mp3")
         p.write_bytes(b"\xff" * int(seconds * pa.CONT_BYTES_PER_SEC))
         return p
+
+
+class WhisperTest(unittest.TestCase):
+    def test_http_503_is_down(self):
+        with mock.patch('p25_archive.urllib.request.urlopen') as m:
+            m.side_effect = urllib.error.HTTPError("url", 503, "msg", {}, None)
+            status, text = pa.whisper_transcribe(b"pcm", url="http://x", token="t")
+            self.assertEqual(status, "down")
+            self.assertIsNone(text)
+
+    def test_http_429_is_down(self):
+        with mock.patch('p25_archive.urllib.request.urlopen') as m:
+            m.side_effect = urllib.error.HTTPError("url", 429, "msg", {}, None)
+            status, text = pa.whisper_transcribe(b"pcm", url="http://x", token="t")
+            self.assertEqual(status, "down")
+            self.assertIsNone(text)
+
+    def test_http_400_is_bad(self):
+        with mock.patch('p25_archive.urllib.request.urlopen') as m:
+            m.side_effect = urllib.error.HTTPError("url", 400, "msg", {}, None)
+            status, text = pa.whisper_transcribe(b"pcm", url="http://x", token="t")
+            self.assertEqual(status, "bad")
+            self.assertIsNone(text)
+
+    def test_urlerror_is_down(self):
+        with mock.patch('p25_archive.urllib.request.urlopen') as m:
+            m.side_effect = urllib.error.URLError("timeout")
+            status, text = pa.whisper_transcribe(b"pcm", url="http://x", token="t")
+            self.assertEqual(status, "down")
+            self.assertIsNone(text)
+
+    def test_success_with_json_body(self):
+        with mock.patch('p25_archive.urllib.request.urlopen') as m:
+            mock_response = mock.MagicMock()
+            mock_response.__enter__.return_value = mock_response
+            m.return_value = mock_response
+            import io
+            mock_response.__enter__.return_value.read.return_value = b'{"text": " hi "}'
+            with mock.patch('p25_archive.json.load') as json_load:
+                json_load.return_value = {"text": " hi "}
+                status, text = pa.whisper_transcribe(b"pcm", url="http://x", token="t")
+                self.assertEqual(status, "ok")
+                self.assertEqual(text, "hi")
 
 
 class TranscriberTest(Base):
@@ -187,6 +232,18 @@ class IncidentTest(Base):
         pa.delete_incident(self.conn, self.base, iid)
         self.assertIsNone(pa.read_incident(self.base, iid))
         self.assertFalse((self.base / "incidents" / str(iid)).exists())
+
+    def test_copy_failure_cleans_up_incident(self):
+        a = self.clip(NOW - 500)
+        self.cont(NOW - 3600, 3600)
+        with mock.patch('p25_archive.shutil.copy2') as mock_copy:
+            mock_copy.side_effect = OSError("copy failed")
+            with self.assertRaises(OSError):
+                pa.create_incident(self.conn, self.base, "Fire", "note", NOW - 600, NOW - 400, NOW)
+        # Verify no incidents were created or DB row remains
+        incidents_dir = self.base / "incidents"
+        if incidents_dir.exists():
+            self.assertEqual(len(list(incidents_dir.glob("*"))), 0)
 
 
 class TalkgroupTest(unittest.TestCase):

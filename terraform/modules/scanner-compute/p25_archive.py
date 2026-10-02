@@ -90,6 +90,8 @@ def whisper_transcribe(pcm, url=None, token=None, timeout=60):
             return ("ok", (json.load(r).get("text") or "").strip())
     except urllib.error.HTTPError as e:
         log(f"whisper HTTP {e.code}")
+        if e.code >= 500 or e.code in (401, 403, 429):
+            return ("down", None)
         return ("bad", None)
     except (urllib.error.URLError, OSError, ValueError) as e:
         log(f"whisper unreachable: {e}")
@@ -287,23 +289,27 @@ def create_incident(conn, base, name, note, t0, t1, now):
     snapshot the calls (with transcripts) into incidents/<id>/incident.json."""
     iid = p25_db.create_incident(conn, name, note, t0, t1, now)
     d = Path(base) / "incidents" / str(iid)
-    (d / "clips").mkdir(parents=True, exist_ok=True)
-    (d / "continuous").mkdir(exist_ok=True)
-    calls = []
-    for c in p25_db.calls_between(conn, t0, t1):
-        src = Path(c.pop("path"))
-        if src.exists():
-            shutil.copy2(src, d / "clips" / src.name)
-        c["clip"] = src.name
-        calls.append(c)
-    conts = []
-    for start, p in cont_files(base):
-        if start <= t1 and start + cont_duration(p) >= t0:
-            shutil.copy2(p, d / "continuous" / p.name)
-            conts.append({"name": p.name, "start_ts": start, "duration": cont_duration(p)})
-    snap = {"id": iid, "name": name, "note": note, "start_ts": t0, "end_ts": t1,
-            "created_ts": now, "calls": calls, "continuous": conts}
-    (d / "incident.json").write_text(json.dumps(snap), encoding="utf-8")
+    try:
+        (d / "clips").mkdir(parents=True, exist_ok=True)
+        (d / "continuous").mkdir(exist_ok=True)
+        calls = []
+        for c in p25_db.calls_between(conn, t0, t1):
+            src = Path(c.pop("path"))
+            if src.exists():
+                shutil.copy2(src, d / "clips" / src.name)
+            c["clip"] = src.name
+            calls.append(c)
+        conts = []
+        for start, p in cont_files(base):
+            if start <= t1 and start + cont_duration(p) >= t0:
+                shutil.copy2(p, d / "continuous" / p.name)
+                conts.append({"name": p.name, "start_ts": start, "duration": cont_duration(p)})
+        snap = {"id": iid, "name": name, "note": note, "start_ts": t0, "end_ts": t1,
+                "created_ts": now, "calls": calls, "continuous": conts}
+        (d / "incident.json").write_text(json.dumps(snap), encoding="utf-8")
+    except Exception:
+        delete_incident(conn, base, iid)
+        raise
     return iid
 
 
