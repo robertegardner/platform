@@ -369,8 +369,13 @@ def _range(q, now):
 
 def serve_file(h, path, ctype="audio/mpeg"):
     try:
-        size = os.path.getsize(path)
+        f = open(path, "rb")
     except OSError:
+        return h._json(404, {"error": "not found"})
+    try:
+        size = os.fstat(f.fileno()).st_size
+    except OSError:
+        f.close()
         return h._json(404, {"error": "not found"})
     start, end, code = 0, size - 1, 200
     m = re.match(r"bytes=(\d*)-(\d*)$", (h.headers.get("Range") or "").strip())
@@ -381,6 +386,7 @@ def serve_file(h, path, ctype="audio/mpeg"):
         else:
             start = max(0, size - int(m[2]))
         if start > end or start >= size:
+            f.close()
             h.send_response(416)
             h.send_header("Content-Range", f"bytes */{size}")
             h.send_header("Content-Length", "0")
@@ -396,17 +402,23 @@ def serve_file(h, path, ctype="audio/mpeg"):
         h.send_header("Content-Range", f"bytes {start}-{end}/{size}")
     h.end_headers()
     try:
-        with open(path, "rb") as f:
-            f.seek(start)
-            left = end - start + 1
-            while left > 0:
+        f.seek(start)
+        left = end - start + 1
+        while left > 0:
+            try:
                 chunk = f.read(min(65536, left))
-                if not chunk:
-                    break
+            except OSError as e:
+                log(f"serve_file read error: {e}")
+                break
+            if not chunk:
+                break
+            try:
                 h.wfile.write(chunk)
-                left -= len(chunk)
-    except (BrokenPipeError, ConnectionResetError):
-        pass
+            except (BrokenPipeError, ConnectionResetError):
+                break
+            left -= len(chunk)
+    finally:
+        f.close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -414,6 +426,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         pass
+
+    def send_response(self, code, message=None):
+        self._started = True
+        super().send_response(code, message)
 
     def _json(self, code, payload):
         data = json.dumps(payload).encode()
@@ -431,6 +447,7 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
     def do_GET(self):
+        self._started = False
         cfg = self.server.cfg
         u = urlparse(self.path)
         p, q = u.path, parse_qs(u.query)
@@ -492,11 +509,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"error": "not found"})
             except Exception as e:  # noqa: BLE001
                 log(f"api error: {e}")
-                return self._json(500, {"error": "internal error"})
+                if not self._started:
+                    return self._json(500, {"error": "internal error"})
+                else:
+                    self.close_connection = True
         finally:
             conn.close()
 
     def do_POST(self):
+        self._started = False
         cfg = self.server.cfg
         if urlparse(self.path).path != "/api/archive/incidents":
             return self._json(404, {"error": "not found"})
@@ -514,13 +535,18 @@ class Handler(BaseHTTPRequestHandler):
                 iid = create_incident(conn, cfg.base, name, note, t0, t1, time.time())
             except Exception as e:  # noqa: BLE001
                 log(f"incident create failed: {e}")
-                return self._json(500, {"error": "could not keep incident"})
+                if not self._started:
+                    return self._json(500, {"error": "could not keep incident"})
+                else:
+                    self.close_connection = True
+                    return
             log(f"incident {iid} kept: {name!r}")
             return self._json(201, {"id": iid})
         finally:
             conn.close()
 
     def do_DELETE(self):
+        self._started = False
         cfg = self.server.cfg
         m = re.match(r"^/api/archive/incidents/(\d+)$", urlparse(self.path).path)
         if not m:
@@ -531,7 +557,11 @@ class Handler(BaseHTTPRequestHandler):
                 delete_incident(conn, cfg.base, int(m[1]))
             except Exception as e:  # noqa: BLE001
                 log(f"incident delete failed: {e}")
-                return self._json(500, {"error": "could not delete incident"})
+                if not self._started:
+                    return self._json(500, {"error": "could not delete incident"})
+                else:
+                    self.close_connection = True
+                    return
             return self._json(200, {"ok": True})
         finally:
             conn.close()

@@ -172,6 +172,33 @@ class HttpTest(unittest.TestCase):
             self.assertEqual(code, 500)
             self.assertEqual(d["error"], "could not keep incident")
 
+    def test_clip_deleted_between_getsize_and_open(self):
+        """Clip file deleted after lookup → serve_file opens before headers, returns 404."""
+        # Create a temporary clip file, insert call, then delete the file
+        clip = Path(self.cfg.base) / "clips" / "d" / "deleted.mp3"
+        clip.write_bytes(b"audio")
+        conn = p25_db.connect(self.cfg.db_path, init=False)
+        cid = p25_db.insert_call(conn, NOW + 100, NOW + 105, 3.0, 4237,
+                                 "Sheriff / Law Disp (Police)", "1", str(clip))
+        conn.close()
+        clip.unlink()  # File deleted after insert
+        # GET should return 404 JSON, not corrupted response
+        code, _, body = self.get(f"/api/archive/clip/{cid}")
+        self.assertEqual((code, json.loads(body)), (404, {"error": "not found"}))
+
+    def test_continuous_at_error_returns_500(self):
+        """If continuous_at() raises, error boundary prevents headers-already-sent corruption."""
+        with patch.object(pa, 'continuous_at', side_effect=RuntimeError("corrupted index")):
+            code, _, body = self.get(f"/api/archive/continuous?ts={NOW - 900}")
+            self.assertEqual((code, json.loads(body)), (500, {"error": "internal error"}))
+
+    def test_delete_incident_error_returns_500(self):
+        """If delete_incident() raises, DELETE returns 500 JSON (not headers-already-sent)."""
+        with patch.object(pa, 'delete_incident', side_effect=OSError("unlink failed")):
+            code, d = self.send("DELETE", "/api/archive/incidents/1")
+            self.assertEqual(code, 500)
+            self.assertEqual(d["error"], "could not delete incident")
+
 
 if __name__ == "__main__":
     unittest.main()
