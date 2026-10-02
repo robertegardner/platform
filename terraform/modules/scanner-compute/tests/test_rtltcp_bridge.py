@@ -80,6 +80,18 @@ class StallTests(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 2.0)
         self.assertFalse(dev.deactivated, "must not RPC teardown to a dead remote")
 
+    def test_stream_error_is_fatal_at_once(self):
+        # Calling readStream again after -2 is what wedges SoapyRemote in C,
+        # so the very first STREAM_ERROR must end the session.
+        calls = []
+        dev = FakeDev([-2])
+        orig = dev.readStream
+        dev.readStream = lambda *a, **k: (calls.append(1), orig(*a, **k))[1]
+        with self.assertRaises(bridge.StreamStalled) as cm:
+            bridge.serve(dev, self.a)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("STREAM_ERROR", str(cm.exception))
+
     def test_silent_timeouts_raise_stall(self):
         # Half-open remote: readStream just times out (-1) every call.
         dev = FakeDev([-1], delay=0.05)

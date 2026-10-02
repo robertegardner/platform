@@ -310,6 +310,8 @@ EnvironmentFile=-/var/lib/scanner-compute/monitor.env
 ExecStart=/opt/scanner-compute/monitor-tune.sh
 Restart=on-failure
 RestartSec=8
+# A SoapyRemote client wedged in C ignores SIGTERM; don't wait 90s to SIGKILL.
+TimeoutStopSec=10s
 EOF
 # NB: monitor.service no longer self-juggles op25 / auto-returns — the r2-mode
 # coordinator (below) owns ALL R2 stop/start + the Pi source bounce. scanner-api's
@@ -631,6 +633,8 @@ Type=simple
 ExecStart=/opt/scanner-compute/acars-on-r2.sh
 Restart=always
 RestartSec=10s
+# A SoapyRemote client wedged in C ignores SIGTERM; don't wait 90s to SIGKILL.
+TimeoutStopSec=10s
 [Install]
 WantedBy=multi-user.target
 E
@@ -708,6 +712,8 @@ Type=simple
 ExecStart=/opt/scanner-compute/vdl2-on-r2.sh
 Restart=always
 RestartSec=10s
+# A SoapyRemote client wedged in C ignores SIGTERM; don't wait 90s to SIGKILL.
+TimeoutStopSec=10s
 [Install]
 WantedBy=multi-user.target
 E
@@ -860,6 +866,8 @@ EnvironmentFile=/etc/scanner-compute/rtltcp-bridge.env
 ExecStart=/usr/bin/python3 /opt/scanner-compute/rtltcp_bridge.py
 Restart=on-failure
 RestartSec=3s
+# A SoapyRemote client wedged in C ignores SIGTERM; don't wait 90s to SIGKILL.
+TimeoutStopSec=10s
 # The bridge pings only while samples flow (or no client is attached). A remote
 # reset can wedge SoapyRemote's readStream inside C++; the pings stop and systemd
 # kills + restarts it. op25-watch then rebuilds the chain (r2-mode.sh p25).
@@ -933,6 +941,43 @@ OnUnitActiveSec=1min
 [Install]
 WantedBy=timers.target
 EOF
+
+# Dead-stream watchdog for the on-demand discone modes (atc/acars/vdl2) —
+# r2_watch.sh, platform-owned (always rewritten). A Pi source reset can wedge a
+# SoapyRemote client inside the C++ library with no output signal to watch
+# (mksafe / UDP); its CLOSE-WAIT socket to the source port gives it away ->
+# r2-mode.sh <mode>. P25 is left to the bridge + op25-watch. ENABLED at boot
+# (unlike op25-watch): it is a no-op unless a discone mode is running/failed.
+cat > /opt/scanner-compute/r2-watch.sh <<'R2WATCHEOF'
+${r2_watch_sh}
+R2WATCHEOF
+chmod +x /opt/scanner-compute/r2-watch.sh
+
+cat > /etc/systemd/system/r2-watch.service <<'EOF'
+[Unit]
+Description=discone dead-stream watchdog (r2-mode on CLOSE-WAIT to the R2 source)
+
+[Service]
+Type=oneshot
+ExecStart=/opt/scanner-compute/r2-watch.sh
+EOF
+
+cat > /etc/systemd/system/r2-watch.timer <<'EOF'
+[Unit]
+Description=Run the discone dead-stream watchdog every minute
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+systemctl enable r2-watch.timer >/dev/null 2>&1
+systemctl restart r2-watch.timer || true
+echo "    r2-watch.timer: $(systemctl is-active r2-watch.timer)"
 
 systemctl daemon-reload
 # Boot model (2026-07-11): NOAA is RETIRED from the discone (dedicated indoor-whip

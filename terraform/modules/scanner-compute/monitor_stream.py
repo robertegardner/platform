@@ -28,6 +28,11 @@ import numpy as np
 import SoapySDR
 from SoapySDR import SOAPY_SDR_CS16, SOAPY_SDR_RX
 
+# SOAPY_SDR_STREAM_ERROR: the remote stream is dead (Pi source reset). Calling
+# readStream again after this can spin forever INSIDE SoapyRemote's C++ client
+# (2026-10-02 repro) - exit now and let systemd / r2-watch start fresh.
+STREAM_ERROR = -2
+
 HW_RATE = 2_500_000
 D1, D2, D3 = 5, 5, 8                 # 2.5M -> 500k -> 100k -> 12.5k
 R1 = HW_RATE // D1
@@ -150,6 +155,9 @@ def main():
     fill = 0
     while running[0]:
         sr = dev.readStream(st, [raw[2 * fill:]], chunk - fill, timeoutUs=1_000_000)
+        if sr.ret == STREAM_ERROR:
+            sys.stderr.write("monitor_stream: readStream STREAM_ERROR - remote stream dead, exiting\n")
+            sys.exit(1)
         if sr.ret > 0:
             fill += sr.ret
             if fill < PROC_MIN:

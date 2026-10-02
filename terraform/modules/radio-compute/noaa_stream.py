@@ -26,6 +26,11 @@ import numpy as np
 import SoapySDR
 from SoapySDR import SOAPY_SDR_CS16, SOAPY_SDR_RX
 
+# SOAPY_SDR_STREAM_ERROR: the remote stream is dead (Pi source reset). Calling
+# readStream again after this can spin forever INSIDE SoapyRemote's C++ client
+# (2026-10-02 repro) - exit now and let systemd / r2-watch start fresh.
+STREAM_ERROR = -2
+
 HW_RATE = int(os.environ.get("WX_HW_RATE", "384000"))
 DECIM1 = int(os.environ.get("WX_DECIM1", "8"))   # -> 48k (channel + discriminator rate)
 IF_RATE = HW_RATE // DECIM1      # must land on 48000
@@ -137,6 +142,9 @@ def main():
     got_data = False
     while running[0]:
         sr = dev.readStream(st, [raw], chunk, timeoutUs=1_000_000)
+        if sr.ret == STREAM_ERROR:
+            sys.stderr.write("noaa_stream: readStream STREAM_ERROR - remote stream dead, exiting\n")
+            sys.exit(1)
         if sr.ret <= 0:
             starved = time.monotonic() - last_data
             if starved > (30.0 if got_data else 120.0):
