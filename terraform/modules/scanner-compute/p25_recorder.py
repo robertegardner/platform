@@ -176,7 +176,7 @@ class Recorder:
             c.enc = None
 
     def frame(self, c, data):
-        if c.enc is None:
+        if not c.enc:
             return
         try:
             c.enc.write(data)

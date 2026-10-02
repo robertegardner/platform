@@ -109,12 +109,14 @@ class SegmenterTest(unittest.TestCase):
 
 class FakeEncoder:
     fail_write = False
+    write_count = 0
 
     def __init__(self, path):
         self.path = path
         self.f = open(path, "wb")
 
     def write(self, data):
+        FakeEncoder.write_count += 1
         if FakeEncoder.fail_write:
             raise BrokenPipeError("encoder died")
         self.f.write(data)
@@ -132,6 +134,7 @@ class RecorderTest(unittest.TestCase):
         self.r = rec.Recorder(self.base, self.conn, encoder=FakeEncoder, min_sec=0.5)
         self.seg = rec.Segmenter(self.r, gap_sec=1.5)
         FakeEncoder.fail_write = False
+        FakeEncoder.write_count = 0
 
     def tearDown(self):
         self.conn.close()
@@ -180,6 +183,14 @@ class RecorderTest(unittest.TestCase):
         self.assertAlmostEqual(calls[0]["duration"], 2.0)
         self.assertTrue((d / "120000-s0-0001.mp3").exists())
         self.assertEqual(list(self.base.rglob("*.part")), [])
+
+    def test_encoder_write_not_retried_after_failure(self):
+        """After first write failure, subsequent frames don't retry (guard prevents it)."""
+        FakeEncoder.write_count = 0
+        FakeEncoder.fail_write = True
+        feed_frames(self.seg, 0, 100.0, 50)                     # 1.0 s, will fail on first write
+        self.seg.feed(0, DRAIN, 101.1)
+        self.assertEqual(FakeEncoder.write_count, 1)             # only one attempted write
 
 
 class ForwardTest(unittest.TestCase):
