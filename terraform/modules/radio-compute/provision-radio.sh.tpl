@@ -331,6 +331,8 @@ Group=radio
 ExecStart=/opt/sdr-tuner/am-compare.sh a
 Restart=on-failure
 RestartSec=6
+# A SoapyRemote client wedged in C ignores SIGTERM; don't wait 90s to SIGKILL.
+TimeoutStopSec=10s
 EOF
 cat > /etc/systemd/system/am-compare-b.service <<'EOF'
 [Unit]
@@ -344,6 +346,8 @@ Group=radio
 ExecStart=/opt/sdr-tuner/am-compare.sh b
 Restart=on-failure
 RestartSec=6
+# A SoapyRemote client wedged in C ignores SIGTERM; don't wait 90s to SIGKILL.
+TimeoutStopSec=10s
 EOF
 
 echo "==> ATC recording: recorder unit + scheduler tick (1-min timer) + retention"
@@ -684,6 +688,8 @@ Group=radio
 ExecStart=/opt/sdr-tuner/wx-test-stream.sh
 Restart=always
 RestartSec=10s
+# A SoapyRemote client wedged in C ignores SIGTERM; don't wait 90s to SIGKILL.
+TimeoutStopSec=10s
 [Install]
 WantedBy=multi-user.target
 EOF
