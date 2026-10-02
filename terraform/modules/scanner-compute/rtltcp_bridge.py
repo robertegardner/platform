@@ -18,6 +18,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 
 import numpy as np
 import SoapySDR
@@ -33,6 +34,15 @@ ARGS = os.environ.get(
 # digital headroom: scale CS16 up before the >>8 to CU8 so the (low-level) airspy
 # fills a usable share of the 8-bit range without clipping.
 CU8_SHIFT = int(os.environ.get("CU8_SHIFT", "6"))  # x>>6 then +128 (i.e. x/64)
+# No samples for this long = the remote stream is dead (Pi reboot / source
+# bounce). SoapyRemote never recovers a reset stream in-process, so exit and let
+# systemd + op25-watch rebuild the chain. (2026-09-29: the old loop logged one
+# ret=-2 then spun at 100% CPU feeding op25 nothing for ~2 days.)
+STALL_SEC = float(os.environ.get("RTLTCP_STALL_SEC", "15"))
+
+
+class StreamStalled(Exception):
+    """The remote IQ stream stopped delivering samples."""
 
 
 def log(msg):
@@ -77,20 +87,35 @@ def serve(dev, conn):
     dev.activateStream(st)
     chunk = 1 << 16
     raw = np.empty(2 * chunk, np.int16)
+    last_good = time.monotonic()
+    errs = 0
+    last_log = 0.0
+    stalled = False
     try:
         while not stop.is_set():
             sr = dev.readStream(st, [raw], chunk, timeoutUs=1_000_000)
             if sr.ret > 0:
+                last_good = time.monotonic()
                 # CS16 -> CU8 (rtl_tcp wire): scale up, center at 128, clamp.
                 v = (raw[: 2 * sr.ret].astype(np.int32) >> CU8_SHIFT) + 128
                 np.clip(v, 0, 255, out=v)
                 conn.sendall(v.astype(np.uint8).tobytes())
-            elif sr.ret < 0 and sr.ret != -1:  # ignore SOAPY_SDR_TIMEOUT
-                log(f"readStream ret={sr.ret}")
+                continue
+            if sr.ret < 0 and sr.ret != -1:  # ignore SOAPY_SDR_TIMEOUT
+                errs += 1
+                now = time.monotonic()
+                if now - last_log >= 5:  # don't flood the journal on a spin
+                    last_log = now
+                    log(f"readStream ret={sr.ret} (#{errs})")
+            idle = time.monotonic() - last_good
+            if idle >= STALL_SEC:
+                stalled = True
+                raise StreamStalled(f"no samples for {idle:.0f}s ({errs} errors)")
     finally:
         stop.set()
-        dev.deactivateStream(st)
-        dev.closeStream(st)
+        if not stalled:  # RPCs to a dead remote can hang — skip teardown
+            dev.deactivateStream(st)
+            dev.closeStream(st)
 
 
 def main():
@@ -115,6 +140,10 @@ def main():
         log(f"client {addr} connected")
         try:
             serve(dev, conn)
+        except StreamStalled as exc:
+            log(f"stream stalled: {exc} - exiting for a fresh restart")
+            conn.close()
+            os._exit(1)
         except Exception as exc:  # noqa: BLE001
             log(f"serve ended: {exc}")
         finally:
