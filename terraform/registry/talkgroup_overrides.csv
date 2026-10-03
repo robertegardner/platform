@@ -1,0 +1,32 @@
+tgid,alpha_tag,description,category,tag,mode,confidence,notes
+55,Trp E Dispatch 1,Dispatch 1 (w/ Conservation/Park Rangers),MO Highway Patrol - Troop E (Poplar Bluff),Law Dispatch,D,100,accepted from RadioReference
+57,Trp E Dispatch 2,Dispatch 2 (w/ Conservation/Park Rangers),MO Highway Patrol - Troop E (Poplar Bluff),Law Dispatch,D,100,accepted from RadioReference
+3412,S Scott Co EMS,South Scott County EMS: Dispatch (Sikeston DPS),Scott County / Sikeston,EMS Dispatch,D,100,accepted from RadioReference
+3525,Reg-E IO Call,Interop Calling,Region E - Interoperability,Interop,D,100,accepted from RadioReference
+4003,Boll Sheriff,Sheriff,Bollinger County,Law Dispatch,D,100,accepted from RadioReference
+4203,CGCi Police Main,Cape Girardeau Police: Main (City),Cape Girardeau County,Law Dispatch,D,100,accepted from RadioReference
+4206,CGPD Events,,Police,,,100,migrated from tags TSV
+4210,CGCi Fire Main,Cape Girardeau Fire: Main (City),Cape Girardeau County,Fire Dispatch,D,100,accepted from RadioReference
+4229,Jackson PD,,Police,,,100,migrated from tags TSV
+4235,Jackson Fire,Jackson Fire: Dispatch,Cape Girardeau County,Fire Dispatch,D,100,accepted from RadioReference
+4237,Sheriff / Law Disp,,Police,,,100,migrated from tags TSV
+4241,CapeCo Jail Ops,Sheriff Jail: Ops,Cape Girardeau County,Corrections,D,100,accepted from RadioReference
+4242,Fire Paging,,Fire,,,100,migrated from tags TSV
+4244,SEMO Univ Police,,Police,,,100,migrated from tags TSV
+4246,Region E HSRT,,Interop,,,100,migrated from tags TSV
+4248,CapeCo EMS I/O,EMS: Interop (w/ Cape Private EMS),Cape Girardeau County,EMS Dispatch,D,100,accepted from RadioReference
+4249,Fire Dispatch,,Fire,,,100,migrated from tags TSV
+4250,CGPD SWAT,,Police,,,100,migrated from tags TSV
+5709,New Mad Co EMS 1,EMS: Dispatch 1,New Madrid County,EMS Dispatch,D,100,accepted from RadioReference
+6103,Perry C/D Law 2,Law 2 - Central Dispatch,Perry County,Law Dispatch,D,100,accepted from RadioReference
+6105,Perry Shrf Jail,Sheriff: Jail Ops,Perry County,Corrections,D,100,accepted from RadioReference
+6703,Scott Co Sheriff,Sheriff: Dispatch,Scott County / Sikeston,Law Dispatch,D,100,accepted from RadioReference
+6708,Scott Fire1 Disp,Fire: Dispatch - Primary [Scott Co FD 1],Scott County / Sikeston,Fire Dispatch,D,100,accepted from RadioReference
+6710,Scott Fire2 Page,Fire: Paging/Tone-Outs [Scott Co 911],Scott County / Sikeston,Fire Dispatch,D,100,accepted from RadioReference
+6711,N Scott Co EMS,North Scott County EMS: Dispatch (Scott City PD),Scott County / Sikeston,EMS Dispatch,D,100,accepted from RadioReference
+6719,Scott City Fire,Scott City Fire: Dispatch,Scott County / Sikeston,Fire Dispatch,D,100,accepted from RadioReference
+6721,ScottCity Police,Scott City Police: Dispatch,Scott County / Sikeston,Law Dispatch,D,100,accepted from RadioReference
+6724,Chaffee Police,Chafffee Police: Dispatch,Scott County / Sikeston,Law Dispatch,D,100,accepted from RadioReference
+6728,Chaffee Fire,Chaffee Fire: Dispatch - Primary,Scott County / Sikeston,Fire Dispatch,D,100,accepted from RadioReference
+7303,Stoddard EMS,Ambulance District: Dispatch,Stoddard County,EMS Dispatch,D,100,accepted from RadioReference
+7320,Stoddard Sheriff,Sheriff: Dispatch [STODDARD SO],Stoddard County,Law Dispatch,D,100,accepted from RadioReference
