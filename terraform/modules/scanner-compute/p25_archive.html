@@ -44,6 +44,15 @@ dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
 dialog form{display:flex;flex-direction:column;gap:.6rem}
 #toast{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);background:#22252b;padding:.5rem 1rem;border-radius:8px;opacity:0;transition:opacity .3s}
 #toast.show{opacity:1}
+#chips{display:flex;flex-wrap:wrap;gap:.4rem;padding:.3rem 1rem}#chips:empty{display:none}
+.chip{background:#1f2a3a;border:1px solid var(--accent);color:var(--text);border-radius:999px;padding:.15rem .6rem;font-size:.85rem}
+.chip b{margin-left:.4rem;cursor:pointer;color:var(--dim)}
+.xl .tg[data-tg]{text-decoration:underline dotted var(--faint);cursor:pointer}
+#np .tgl{color:var(--accent);cursor:pointer}
+#pop{position:fixed;z-index:20;width:min(320px,92vw);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.7rem;box-shadow:0 8px 30px rgba(0,0,0,.6);display:flex;flex-direction:column;gap:.35rem}
+#pop[hidden]{display:none}#pop .src{font-size:.75rem;color:var(--dim);border:1px solid var(--line);border-radius:4px;padding:0 .3rem}
+#pop .lbl{font-size:1.05rem}#pop .meta{color:var(--dim);font-size:.85rem}#pop .mis{color:var(--amber);font-size:.85rem}
+#pop .acts{display:flex;gap:.4rem;flex-wrap:wrap}#pop .acts button{flex:1;min-height:2.4rem}
 </style></head><body>
 <header><h1>P25 Archive</h1><span style="color:var(--dim)">MOSWIN · Cape County</span>
 <nav><a href="/">live scanner</a><a href="/archive">timeline</a><a href="/archive/incidents">incidents</a></nav></header>
@@ -58,7 +67,8 @@ dialog form{display:flex;flex-direction:column;gap:.6rem}
 <input id="q" type="search" placeholder="search transcripts (Enter)">
 </div>
 <div id="tlwrap"><canvas id="tl" height="200"></canvas><div id="results" hidden></div></div>
-<div class="hint">scroll = zoom · drag = pan · click = play from here · shift-drag = select span · click a talkgroup name = filter</div>
+<div id="chips"></div>
+<div class="hint">scroll = zoom · drag = pan · click = play from here · shift-drag = select span · tap a talkgroup name = filter / edit</div>
 <div class="lower">
 <div class="player">
 <div class="row"><button id="pp">&#9654; play</button>
@@ -78,7 +88,9 @@ dialog form{display:flex;flex-direction:column;gap:.6rem}
 <textarea id="knote" rows="3" placeholder="note (optional)"></textarea>
 <div style="display:flex;flex-direction:row-reverse;gap:.5rem;justify-content:flex-start"><button id="ksave" value="save">keep</button><button id="kcancel" type="button">cancel</button></div>
 </form></dialog>
+<div id="pop" hidden></div>
 <div id="toast"></div>
+<script src="/archive/tg_edit.js"></script>
 <script>
 'use strict';
 var $=function(i){return document.getElementById(i)};
@@ -98,7 +110,8 @@ function xOf(t){return LABEL_W+(t-t0())/S.span*W()}
 function tOf(x){return t0()+(x-LABEL_W)/W()*S.span}
 function fmtT(ts,secs){var d=new Date(ts*1000);var o={hour:'2-digit',minute:'2-digit',hour12:false};if(secs)o.second='2-digit';return d.toLocaleTimeString([],o)}
 function fmtDT(ts){var d=new Date(ts*1000);return d.toLocaleDateString([],{weekday:'short',month:'short',day:'numeric'})+' '+fmtT(ts)}
-function cat(c){if(c.tgid==null)return 'unknown';var t=S.tgs[String(c.tgid)];if(t)return t.category;var m=/\(([^)]+)\)\s*$/.exec(c.talkgroup||'');return m?m[1].toLowerCase():'other'}
+function cat(c){if(c.tgid==null)return 'unknown';var t=S.tgs[String(c.tgid)];if(t)return t.group||t.category;var m=/\(([^)]+)\)\s*$/.exec(c.talkgroup||'');return m?m[1].toLowerCase():'other'}
+function tgLabel(c){if(c.tgid==null)return 'unknown';var t=S.tgs[String(c.tgid)];return (t&&t.label)||c.label||c.talkgroup||('TG '+c.tgid)}
 function color(k){return css('--'+({police:'police',fire:'fire',ems:'ems',unknown:'unknown'}[k]||'other'))}
 function laneKey(c){return c.tgid==null?'?':String(c.tgid)}
 function passes(c){return !S.tg.size||S.tg.has(laneKey(c))}
@@ -116,7 +129,7 @@ function load(){
   S.playing=keepId==null?-1:S.calls.findIndex(function(c){return c.id===keepId});
   layout();draw();renderXS()}).catch(function(e){toast('load failed: '+e)})}
 function layout(){
- var n={},name={};S.calls.forEach(function(c){var k=laneKey(c);n[k]=(n[k]||0)+1;name[k]=c.talkgroup||(c.tgid==null?'unknown':'TG '+c.tgid)});
+ var n={},name={};S.calls.forEach(function(c){var k=laneKey(c);n[k]=(n[k]||0)+1;name[k]=tgLabel(c)});
  var keys=Object.keys(n).sort(function(a,b){return n[b]-n[a]});
  var lanes=keys.slice(0,MAX_LANES).map(function(k){return{key:k,name:name[k],n:n[k]}});
  if(keys.length>MAX_LANES)lanes.push({key:'*other',name:'other ('+(keys.length-MAX_LANES)+')',n:0,rest:keys.slice(MAX_LANES)});
@@ -162,19 +175,21 @@ function renderXS(){
  list.forEach(function(p){var c=p[0],tx,cls='tx';
   if(c.transcript==null){tx='(pending transcription)';cls+=' pending'}
   else if(c.transcript===''){tx=c.duration<1?'(too short)':'(no speech)';cls+=' pending'}else tx=c.transcript;
-  rows.push('<div class="xl'+(p[1]===S.playing?' on':'')+'" data-i="'+p[1]+'"><time>'+fmtT(c.start_ts,true)+'</time><span class="tg">'+
-   esc(c.talkgroup||(c.tgid==null?'unknown':'TG '+c.tgid))+'</span><span class="'+cls+'">'+esc(tx)+'</span></div>')});
+  rows.push('<div class="xl'+(p[1]===S.playing?' on':'')+'" data-i="'+p[1]+'"><time>'+fmtT(c.start_ts,true)+'</time><span class="tg"'+
+   (c.tgid!=null?' data-tg="'+c.tgid+'"':'')+'>'+esc(tgLabel(c))+'</span><span class="'+cls+'">'+esc(tx)+'</span></div>')});
  $('xs').innerHTML=rows.join('')||'<div class="xl"><span></span><span></span><span class="tx pending">no calls in this window</span></div>';
  scrollXS()}
 function scrollXS(){var el=$('xs').querySelector('.xl.on');if(el)el.scrollIntoView({block:'nearest'})}
-$('xs').addEventListener('click',function(e){var r=e.target.closest('.xl');if(r&&r.dataset.i!=null)playCall(+r.dataset.i)});
+$('xs').addEventListener('click',function(e){var g=e.target.closest('.tg[data-tg]');if(g){openPop(g.dataset.tg,e.clientX,e.clientY);return}
+ var r=e.target.closest('.xl');if(r&&r.dataset.i!=null)playCall(+r.dataset.i)});
 // ---- playback ----
 function setMode(m){S.mode=m;$('m-calls').classList.toggle('sel',m==='calls');$('m-cont').classList.toggle('sel',m==='continuous');
  if(S.playhead!=null)playFrom(S.playhead)}
 function playCall(i){var c=S.calls[i];if(!c)return;playObj(c)}
 function playObj(c){var i=S.calls.findIndex(function(x){return x.id===c.id});
  S.cur=c;S.playing=i;S.contStart=null;au.src=clipUrl(c);au.playbackRate=S.speed;au.play().catch(function(){});
- S.playhead=c.start_ts;follow();$('np').textContent=(c.talkgroup||'unknown')+' · radio '+(c.radio||'?')+' · '+fmtDT(c.start_ts)+' · '+c.duration.toFixed(1)+'s';
+ S.playhead=c.start_ts;follow();
+ $('np').innerHTML=(c.tgid!=null?'<span class="tgl" data-tg="'+c.tgid+'">'+esc(tgLabel(c))+'</span>':'unknown')+' · radio '+esc(c.radio||'?')+' · '+fmtDT(c.start_ts)+' · '+c.duration.toFixed(1)+'s';
  renderXS();draw()}
 function nextCall(after){for(var i=0;i<S.calls.length;i++){var c=S.calls[i];if(c.start_ts>=after&&passes(c))return i}return -1}
 function fetchNext(cur,fallbackMsg){
@@ -209,6 +224,7 @@ au.addEventListener('ended',function(){
 au.addEventListener('play',function(){$('pp').innerHTML='&#10073;&#10073; pause'});
 au.addEventListener('pause',function(){$('pp').innerHTML='&#9654; play'});
 $('pp').onclick=function(){if(au.src&&!au.ended){au.paused?au.play():au.pause()}else playFrom(S.playhead!=null?S.playhead:t0())};
+$('np').addEventListener('click',function(e){var g=e.target.closest('[data-tg]');if(g)openPop(g.dataset.tg,e.clientX,e.clientY)});
 document.querySelectorAll('[data-speed]').forEach(function(b){b.onclick=function(){S.speed=+b.dataset.speed;au.playbackRate=S.speed;
  document.querySelectorAll('[data-speed]').forEach(function(x){x.classList.toggle('sel',x===b)})}});
 $('m-calls').onclick=function(){setMode('calls')};$('m-cont').onclick=function(){setMode('continuous')};
@@ -226,8 +242,9 @@ window.addEventListener('mouseup',function(e){if(!drag)return;var d=drag;drag=nu
  if(d.shift&&S.sel){$('keep').disabled=!!S.incident||Math.abs(S.sel[1]-S.sel[0])<5;draw();return}
  if(d.moved)return;
  if(d.x<LABEL_W){var y=e.clientY-cv.getBoundingClientRect().top,li=Math.floor(y/LANE_H),l=S.lanes[li];
-  if(l){var ks=l.rest||[l.key],all=ks.every(function(k){return S.tg.has(k)});ks.forEach(function(k){all?S.tg.delete(k):S.tg.add(k)});
-   draw();renderXS();saveURL()}return}
+  if(l&&l.rest){var all=l.rest.every(function(k){return S.tg.has(k)});l.rest.forEach(function(k){all?S.tg.delete(k):S.tg.add(k)});filterChanged()}
+  else if(l&&/^\d+$/.test(l.key))openPop(l.key,e.clientX,e.clientY);
+  return}
  var t=tOf(d.x),y2=e.clientY-cv.getBoundingClientRect().top,li2=Math.floor(y2/LANE_H);
  for(var i=0;i<S.calls.length;i++){var c=S.calls[i];if(laneIndex(c)===li2&&xOf(c.start_ts)-2<=d.x&&d.x<=Math.max(xOf(c.end_ts),xOf(c.start_ts)+2)+2){playCall(i);return}}
  playFrom(t)});
@@ -286,12 +303,40 @@ function incidentView(id){fetch(API+'incidents/'+id).then(function(r){if(!r.ok)t
  var b=$('banner');b.hidden=false;b.innerHTML='Incident: <strong>'+esc(inc.name)+'</strong> · '+fmtDT(inc.start_ts)+' → '+fmtT(inc.end_ts)+(inc.note?' · '+esc(inc.note):'')+' · <a href="/archive/incidents">all incidents</a>';
  ['back','fwd','now','go','jump','q','keep'].forEach(function(i){$(i).disabled=true});$('spans').hidden=true;
  layout();draw();renderXS()}).catch(function(e){toast(e.message)})}
+// ---- talkgroup popover + filter chips ----
+function filterChanged(){draw();renderXS();renderChips();saveURL()}
+function renderChips(){var keys=Array.from(S.tg);if(!keys.length){$('chips').innerHTML='';return}
+ $('chips').innerHTML=keys.map(function(k){var t=S.tgs[k];return'<span class="chip">'+esc((t&&t.label)||('TG '+k))+'<b data-rm="'+esc(k)+'">&#10005;</b></span>'}).join('')+
+  '<button id="chipclear">clear</button>'}
+$('chips').addEventListener('click',function(e){var b=e.target.closest('[data-rm]');if(b){S.tg.delete(b.dataset.rm);filterChanged();return}
+ if(e.target.id==='chipclear'){S.tg.clear();filterChanged()}});
+function ago(ts){if(!ts)return 'never';var s=Date.now()/1000-ts;return s<120?Math.round(s)+'s ago':s<7200?Math.round(s/60)+'m ago':s<172800?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'}
+function closePop(){$('pop').hidden=true}
+function openPop(tgid,x,y){var p=$('pop');p.hidden=false;p.innerHTML='<span class="meta">TG '+esc(tgid)+'&hellip;</span>';place(p,x,y);
+ TgEdit.api(API+'talkgroups/'+encodeURIComponent(tgid)).then(function(t){
+  var rids=(t.top_rids||[]).map(function(r){return esc(r.label||r.rid)+(r.county?' ('+esc(r.county)+')':'')}).join(', ');
+  p.innerHTML='<div><span class="meta">'+esc(t.tgid)+' · 0x'+Number(t.tgid).toString(16)+'</span> <span class="src">'+esc(t.source)+' '+esc(t.confidence)+'%</span></div>'+
+   '<div class="lbl">'+esc(t.label)+'</div>'+
+   '<div class="meta">'+esc(t.hits)+' calls · last '+ago(t.last_heard)+(t.encrypted_count?' · '+esc(t.encrypted_count)+' encrypted':'')+'</div>'+
+   (rids?'<div class="meta">RIDs '+rids+'</div>':'')+
+   (t.mismatch?'<div class="mis">&#9888; RIDs mostly '+esc(t.mismatch.observed)+' ('+Math.round(t.mismatch.share*100)+'%), prefix says '+esc(t.mismatch.expected)+'</div>':'')+
+   '<div class="acts"><button data-a="add">'+(S.tg.has(String(t.tgid))?'Unfilter':'Filter +')+'</button><button data-a="only">Only this</button><button data-a="edit">Edit &#9998;</button></div>';
+  place(p,x,y);
+  p.querySelectorAll('[data-a]').forEach(function(b){b.onclick=function(){var k=String(t.tgid);
+   if(b.dataset.a==='add'){S.tg.has(k)?S.tg.delete(k):S.tg.add(k);filterChanged();closePop()}
+   else if(b.dataset.a==='only'){S.tg.clear();S.tg.add(k);filterChanged();closePop()}
+   else{closePop();TgEdit.open(t.tgid,function(){refreshTgs()})}}})
+ }).catch(function(e){p.innerHTML='<span class="mis">'+esc(e.message)+'</span>'})}
+function place(p,x,y){var w=p.offsetWidth,h=p.offsetHeight;p.style.left=Math.max(8,Math.min(x,innerWidth-w-8))+'px';p.style.top=Math.max(8,Math.min(y+8,innerHeight-h-8))+'px'}
+document.addEventListener('click',function(e){var p=$('pop');if(!p.hidden&&!p.contains(e.target)&&!e.target.closest('[data-tg]')&&e.target!==cv)closePop()});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closePop()});
+function refreshTgs(){return fetch(API+'talkgroups').then(function(r){return r.json()}).then(function(t){S.tgs=t;layout();draw();renderXS();renderChips()}).catch(function(){})}
 // ---- URL state ----
 function saveURL(){if(S.incident||location.pathname!=='/archive')return;
  var p=new URLSearchParams();p.set('t',Math.round(S.t1));p.set('span',Math.round(S.span));if(S.tg.size)p.set('tg',Array.from(S.tg).join(','));
  history.replaceState(null,'','/archive?'+p.toString())}
 function init(){
- fetch(API+'talkgroups').then(function(r){return r.json()}).then(function(t){S.tgs=t;draw()}).catch(function(){});
+ refreshTgs();
  var m=/^\/archive\/incidents(?:\/(\d+))?\/?$/.exec(location.pathname);
  if(m&&!m[1]){incidentsList();return}
  if(m&&m[1]){incidentView(m[1]);return}
@@ -299,6 +344,7 @@ function init(){
  if(p.get('span'))S.span=Math.min(604800,Math.max(300,+p.get('span')||3600));
  if(p.get('t'))S.t1=+p.get('t')||S.t1;
  if(p.get('tg'))p.get('tg').split(',').forEach(function(k){if(k)S.tg.add(k)});
+ renderChips();
  markSpan();layout();load()}
 init();
 setInterval(function(){if(!S.incident&&Date.now()/1000-S.t1<120&&!drag){S.t1=Date.now()/1000;load()}},15000);
