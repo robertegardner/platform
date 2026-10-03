@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import tg_overrides as to  # noqa: E402
@@ -98,6 +99,39 @@ class OverrideFileTest(unittest.TestCase):
         # load() should return cached rows without updating mtime
         rows = self.ov.load()
         self.assertEqual(rows[4229]["alpha_tag"], "Jackson PD")
+
+
+    HDR = "tgid,alpha_tag,description,category,tag,mode,confidence,notes\n"
+
+    def _bump(self):
+        os.utime(self.path, ns=(time.time_ns(), time.time_ns() + 1_000_000_000))
+
+    def test_partial_parse_marks_unsafe_and_blocks_writes(self):
+        Path(self.path).write_text(self.HDR + "4229,Jackson PD,,,,,,\n"
+                                   "4237,\"" + "x" * 200_000 + "\",,,,,,\n4241,Lost,,,,,,\n")
+        with patch("builtins.print") as pr:
+            rows = self.ov.load()
+        self.assertEqual(sorted(rows), [4229])                  # parsed rows still readable
+        self.assertTrue(any("failed to parse" in str(c.args[0]) for c in pr.call_args_list))
+        msg = "overrides file failed to parse — fix it by hand before saving"
+        for fn in (lambda: self.ov.upsert(1, {"alpha_tag": "x"}),
+                   lambda: self.ov.delete(4229),
+                   lambda: self.ov.write_all({})):
+            with self.assertRaises(ValueError) as cm:
+                fn()
+            self.assertEqual(str(cm.exception), msg)
+        self.assertIn("4241,Lost", Path(self.path).read_text())   # file untouched
+        Path(self.path).write_text(self.HDR + "4229,Jackson PD,,,,,,\n")
+        self._bump()
+        self.ov.upsert(1, {"alpha_tag": "x"})                    # clean again -> writable
+        self.assertEqual(sorted(self.ov.load()), [1, 4229])
+
+    def test_out_of_range_keys_skipped(self):
+        Path(self.path).write_text(self.HDR + "0,Zero,,,,,,\n65535,Max,,,,,,\n65536,Over,,,,,,\n")
+        self.assertEqual(sorted(self.ov.load()), [65535])
+        rp = os.path.join(self.tmp.name, "rid.csv")
+        Path(rp).write_text("rid,label,notes\n0,z,\n16777215,max,\n16777216,over,\n")
+        self.assertEqual(sorted(to.OverrideFile(rp, to.RID_FIELDS).load()), [16777215])
 
 
 class ValidateTest(unittest.TestCase):

@@ -1,5 +1,6 @@
 """Talkgroup/radio HTTP routes on p25-archive."""
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -257,6 +258,22 @@ class TgHttpTest(unittest.TestCase):
         self.assertEqual(c.getresponse().status, 413)
         c.close()
         self.assertEqual(self.req("GET", "/api/archive/radios")[0], 200)
+
+    def test_unsafe_overrides_file_saves_are_400(self):
+        self.j("POST", "/api/archive/talkgroups/4241", {"alpha_tag": "Cape Fire"})
+        p = Path(self.cfg.tg_over.path)
+        p.write_text(p.read_text() + '4242,"' + "x" * 200_000 + '",,,,,,\n')
+        os.utime(p, ns=(time.time_ns(), time.time_ns() + 1_000_000_000))
+        msg = "overrides file failed to parse — fix it by hand before saving"
+        with patch("builtins.print"):
+            for method, path, body in (("POST", "/api/archive/talkgroups/4241", {"alpha_tag": "X"}),
+                                       ("POST", "/api/archive/talkgroups/4241/accept",
+                                        {"from": "inferred"}),
+                                       ("DELETE", "/api/archive/talkgroups/4241/override", None)):
+                code, d = self.j(method, path, body)
+                self.assertEqual((code, d["error"]), (400, msg), path)
+            code, d = self.j("GET", "/api/archive/talkgroups/4241")
+        self.assertEqual((code, d["label"]), (200, "Cape Fire"))
 
     def test_unknown_route_404(self):
         self.assertEqual(self.req("GET", "/api/archive/talkgroups/abc")[0], 404)

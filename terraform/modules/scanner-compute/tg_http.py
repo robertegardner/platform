@@ -271,7 +271,10 @@ def handle_delete(h, cfg, path):
     try:
         conn = p25_db.connect(cfg.db_path, init=False)
         store = cfg.store(conn)
-        store.delete_override(int(m[1]))
+        try:
+            store.delete_override(int(m[1]))
+        except ValueError as e:
+            return h._json(400, {"error": str(e)}) or True
         return h._json(200, store.resolve(int(m[1]))) or True
     except Exception as e:  # noqa: BLE001
         return _internal(h, "DELETE override", e)
