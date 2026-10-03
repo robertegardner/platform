@@ -201,6 +201,12 @@ def handle_post(h, cfg, path):
     raw, err = _read(h)
     if err:
         return h._json(err[0], {"error": err[1]}) or True
+    # CSRF hardening: a cross-site <form> can only send urlencoded/multipart/
+    # text/plain without a CORS preflight, so demand the real content types.
+    ctype = (h.headers.get("Content-Type") or "").strip().lower()
+    want = "text/csv" if r == "talkgroups/import" else "application/json"
+    if not ctype.startswith(want):
+        return h._json(415, {"error": f"Content-Type must be {want}"}) or True
     now = time.time()
     conn = None
     try:

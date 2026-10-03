@@ -298,6 +298,25 @@ class TgHttpTest(unittest.TestCase):
         self.assertEqual(self.j("POST", "/api/archive/talkgroups/65535", {"alpha_tag": "X"})[0], 200)
         self.assertEqual(self.j("POST", "/api/archive/radios/16777215", {"label": "X"})[0], 200)
 
+    def test_content_type_required_415(self):
+        for ct in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data"):
+            code, d = self.j("POST", "/api/archive/talkgroups/4241", {"alpha_tag": "X"}, ctype=ct)
+            self.assertEqual(code, 415, ct)
+        code, d = self.j("POST", "/api/archive/talkgroups/import", (RR_HDR + "1,1,a,D,,,\n").encode(),
+                         ctype="application/json")
+        self.assertEqual(code, 415)
+        code, d = self.j("POST", "/api/archive/talkgroups/import", (RR_HDR + "1,1,a,D,,,\n").encode(),
+                         ctype="text/plain")
+        self.assertEqual(code, 415)
+        self.assertNotIn("4241", Path(self.cfg.tg_over.path).read_text()
+                         if Path(self.cfg.tg_over.path).exists() else "")
+        code, d = self.j("POST", "/api/archive/talkgroups/4241", {"alpha_tag": "X"},
+                         ctype="application/json; charset=utf-8")
+        self.assertEqual(code, 200)
+        code, d = self.j("POST", "/api/archive/talkgroups/import", (RR_HDR + "1,1,a,D,,,\n").encode(),
+                         ctype="text/csv; charset=utf-8")
+        self.assertEqual(code, 200)
+
     def test_unknown_route_404(self):
         self.assertEqual(self.req("GET", "/api/archive/talkgroups/abc")[0], 404)
         self.assertEqual(self.req("POST", "/api/archive/nope", {})[0], 404)

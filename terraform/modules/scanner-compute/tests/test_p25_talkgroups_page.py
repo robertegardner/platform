@@ -36,6 +36,13 @@ class TgPageTest(unittest.TestCase):
         self.assertIn('class="btn" download', self.html)
         self.assertRegex(self.html, r'id="syncnow" disabled')
 
+    def test_posts_send_content_types(self):
+        posts = re.findall(r"method:'POST',headers:\{'Content-Type':([^}]*)\}", self.html)
+        self.assertEqual(len(posts), 3)
+        for p in posts:
+            self.assertIn("'application/json'", p)
+        self.assertIn("post('talkgroups/import',t,'text/csv')", self.html)
+
     def test_rr_sync_is_async(self):
         self.assertIn("sync started", self.html)
         self.assertIn("in_progress", self.html)

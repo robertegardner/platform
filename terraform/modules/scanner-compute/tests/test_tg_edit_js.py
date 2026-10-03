@@ -34,6 +34,9 @@ class EditJsTest(unittest.TestCase):
                   "maxlength=\"32\"", "16"):
             self.assertIn(s, self.js, s)
 
+    def test_save_sends_json_content_type(self):
+        self.assertIn("method:'POST',headers:{'Content-Type':'application/json'}", self.js)
+
     def test_inferred_prefill(self):
         self.assertIn("replace(/\\?$/", self.js)
         self.assertIn("rr_mode", self.js)
