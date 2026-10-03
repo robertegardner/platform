@@ -13,6 +13,7 @@ import p25_db  # noqa: E402
 import rr_import  # noqa: E402
 import tg_export  # noqa: E402
 import tg_git  # noqa: E402
+import tg_overrides  # noqa: E402
 import tg_store  # noqa: E402
 
 MAX_BODY = 1 << 20
@@ -177,6 +178,14 @@ def _internal(h, route, e):
     return True
 
 
+def _id(name, s):
+    """Route id -> int, ValueError (-> 400) outside the P25 range."""
+    v = int(s)
+    if not tg_overrides.key_ok(name, v):
+        raise ValueError(f"{name} must be 1-{tg_overrides.KEY_MAX[name]}")
+    return v
+
+
 def _json_body(raw):
     try:
         d = json.loads(raw or b"{}")
@@ -246,13 +255,13 @@ def handle_post(h, cfg, path):
                 return h._json(200, {"ok": ok, "message": msg}) or True
             m = re.fullmatch(r"talkgroups/(\d+)/accept", r)
             if m:
-                return h._json(200, store.accept(int(m[1]), d.get("from"), now)) or True
+                return h._json(200, store.accept(_id("tgid", m[1]), d.get("from"), now)) or True
             m = re.fullmatch(r"talkgroups/(\d+)", r)
             if m:
-                return h._json(200, store.save_override(int(m[1]), d, now)) or True
+                return h._json(200, store.save_override(_id("tgid", m[1]), d, now)) or True
             m = re.fullmatch(r"radios/(\d+)", r)
             if m:
-                return h._json(200, store.set_rid(int(m[1]), d)) or True
+                return h._json(200, store.set_rid(_id("rid", m[1]), d)) or True
             return h._json(404, {"error": "not found"}) or True
         except ValueError as e:
             return h._json(400, {"error": str(e)}) or True
@@ -272,7 +281,7 @@ def handle_delete(h, cfg, path):
         conn = p25_db.connect(cfg.db_path, init=False)
         store = cfg.store(conn)
         try:
-            store.delete_override(int(m[1]))
+            store.delete_override(_id("tgid", m[1]))
         except ValueError as e:
             return h._json(400, {"error": str(e)}) or True
         return h._json(200, store.resolve(int(m[1]))) or True

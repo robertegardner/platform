@@ -281,6 +281,23 @@ class TgHttpTest(unittest.TestCase):
             code, d = self.j("GET", "/api/archive/talkgroups/4241")
         self.assertEqual((code, d["label"]), (200, "Cape Fire"))
 
+    def test_id_range_checks_400(self):
+        for path, body in (("/api/archive/talkgroups/0", {"alpha_tag": "X"}),
+                           ("/api/archive/talkgroups/65536", {"alpha_tag": "X"}),
+                           ("/api/archive/talkgroups/0/accept", {"from": "inferred"}),
+                           ("/api/archive/talkgroups/70000/accept", {"from": "inferred"}),
+                           ("/api/archive/radios/0", {"label": "X"}),
+                           ("/api/archive/radios/16777216", {"label": "X"})):
+            code, d = self.j("POST", path, body)
+            self.assertEqual(code, 400, path)
+        for t in (0, 65536):
+            code, d = self.j("DELETE", f"/api/archive/talkgroups/{t}/override")
+            self.assertEqual(code, 400, t)
+        self.assertFalse(Path(self.cfg.tg_over.path).exists() and
+                         "65536" in Path(self.cfg.tg_over.path).read_text())
+        self.assertEqual(self.j("POST", "/api/archive/talkgroups/65535", {"alpha_tag": "X"})[0], 200)
+        self.assertEqual(self.j("POST", "/api/archive/radios/16777215", {"label": "X"})[0], 200)
+
     def test_unknown_route_404(self):
         self.assertEqual(self.req("GET", "/api/archive/talkgroups/abc")[0], 404)
         self.assertEqual(self.req("POST", "/api/archive/nope", {})[0], 404)
