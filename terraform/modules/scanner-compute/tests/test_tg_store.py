@@ -211,6 +211,20 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(top[4241][0]["label"], "Engine 1")
         self.assertEqual(top.get(6103, []), [])
 
+    def test_publish_tsv_quotes_mode_and_lock(self):
+        self.st.save_override(4229, {"alpha_tag": 'The "Jackson" PD'}, NOW)
+        self.assertIn("4229\tThe 'Jackson' PD\tuser", Path(self.tsv).read_text().splitlines())
+        self.assertEqual(os.stat(self.tsv).st_mode & 0o777, 0o644)
+        real = self.st.resolve_all
+        seen = []
+
+        def spy():
+            seen.append(ts._PUBLISH_LOCK.locked())
+            return real()
+        with patch.object(self.st, "resolve_all", side_effect=spy):
+            self.assertTrue(self.st.publish_tsv())
+        self.assertEqual(seen, [True])          # lines built INSIDE the lock
+
     def test_publish_tsv_concurrent(self):
         """Two threads each calling publish_tsv 50 times; no exception, file parses, no temp files."""
         self.st.save_override(4229, {"alpha_tag": "Jackson PD"}, NOW)

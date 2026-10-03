@@ -240,23 +240,24 @@ class TgStore:
 
     def publish_tsv(self):
         """tgid<TAB>label<TAB>source for every non-'none' TG, temp+rename on the
-        REAL path (the configured path may be a symlink). Compute resolve_all
-        before creating temp file; guard with lock to serialize writes."""
+        REAL path (the configured path may be a symlink). Lines are built INSIDE
+        the lock so a slower, older snapshot can never overwrite a newer one."""
         if not self.tags_path:
             return False
         real = os.path.realpath(self.tags_path)
-        # Compute lines BEFORE creating temp file (so DB errors don't leave stray tmp)
-        try:
-            lines = []
-            for t, r in sorted(self.resolve_all().items()):
-                if r["source"] != "none":
-                    label = r['label'].replace("\t", " ").replace("\n", " ")
-                    lines.append(f"{t}\t{label}\t{r['source']}\n")
-        except Exception as e:
-            log(f"tags TSV resolve failed: {e}")
-            return False
-        # Write with unique temp file, guarded by lock
         with _PUBLISH_LOCK:
+            # Build lines BEFORE creating the temp file (DB errors leave no stray tmp)
+            try:
+                lines = []
+                for t, r in sorted(self.resolve_all().items()):
+                    if r["source"] != "none":
+                        # op25 reads the TSV with quotechar '"' -> no double quotes
+                        label = (r['label'].replace("\t", " ").replace("\n", " ")
+                                 .replace('"', "'"))
+                        lines.append(f"{t}\t{label}\t{r['source']}\n")
+            except Exception as e:
+                log(f"tags TSV resolve failed: {e}")
+                return False
             tmp_fd = None
             tmp = None
             try:
@@ -268,6 +269,7 @@ class TgStore:
                             " ems.rg2.io/archive/talkgroups, not here\n")
                     for line in lines:
                         f.write(line)
+                os.chmod(tmp, 0o644)             # mkstemp is 0600; op25 must read it
                 os.replace(tmp, real)
                 return True
             except Exception as e:
