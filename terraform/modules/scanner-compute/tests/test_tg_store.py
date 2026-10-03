@@ -1,0 +1,171 @@
+"""tg_store: precedence, RR shadow sync, TSV publish, rows/filter."""
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import p25_db  # noqa: E402
+import tg_overrides as to  # noqa: E402
+import tg_store as ts  # noqa: E402
+
+NOW = 1_759_400_000.0
+
+
+def rr(tgid, alpha, **kw):
+    d = {"tgid": tgid, "alpha_tag": alpha, "description": "", "category": "", "tag": "",
+         "mode": "D"}
+    d.update(kw)
+    return d
+
+
+class ResolveTest(unittest.TestCase):
+    def test_precedence(self):
+        ov = {"alpha_tag": "Mine", "confidence": "", "description": "", "category": "",
+              "tag": "", "mode": "", "notes": ""}
+        rrrow = {"rr_alpha_tag": "Theirs"}
+        self.assertEqual(ts.resolve(4203, ov, rrrow)["source"], "user")
+        self.assertEqual(ts.resolve(4203, ov, rrrow)["confidence"], 100)
+        self.assertEqual(ts.resolve(4203, None, rrrow)["label"], "Theirs")
+        self.assertEqual(ts.resolve(4203, None, rrrow)["confidence"], 90)
+        r = ts.resolve(4203, None, {"rr_alpha_tag": None})
+        self.assertEqual((r["source"], r["label"]), ("inferred", "Cape Sher Disp?"))
+        r = ts.resolve(4203, None, None, infer=False)
+        self.assertEqual((r["source"], r["label"], r["confidence"]), ("none", "TG 4203", 0))
+
+    def test_user_confidence_override(self):
+        ov = {"alpha_tag": "Mine", "confidence": "55"}
+        self.assertEqual(ts.resolve(1, ov)["confidence"], 55)
+
+    def test_group(self):
+        self.assertEqual(ts.resolve(1, {"alpha_tag": "JPD", "category": "Police"})["group"], "police")
+        self.assertEqual(ts.resolve(1, {"alpha_tag": "x", "tag": "Fire Dispatch"})["group"], "fire")
+        self.assertEqual(ts.resolve(1, {"alpha_tag": "x", "tag": "EMS-Tac"})["group"], "ems")
+        self.assertEqual(ts.resolve(1, {"alpha_tag": "Thing"})["group"], "other")
+
+
+class StoreTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        self.conn = p25_db.connect(os.path.join(d, "a.db"))
+        ts.init(self.conn)
+        self.ov = to.OverrideFile(os.path.join(d, "ov.csv"), to.TG_FIELDS)
+        self.rov = to.OverrideFile(os.path.join(d, "rid.csv"), to.RID_FIELDS)
+        self.tsv = os.path.join(d, "tags.tsv")
+        self.st = ts.TgStore(self.conn, self.ov, self.rov, True, self.tsv)
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def test_rr_sync_never_clobbers_user(self):
+        self.st.save_override(4229, {"alpha_tag": "Jackson PD"}, NOW)
+        c = self.st.rr_apply([rr(4229, "Jackson Police"), rr(4237, "Cape SO Disp")], NOW)
+        self.assertEqual((c["added"], c["updated"], c["unchanged"]), (2, 0, 0))
+        self.assertEqual(self.st.resolve(4229)["label"], "Jackson PD")
+        self.assertEqual(self.ov.load()[4229]["alpha_tag"], "Jackson PD")
+        self.assertEqual(self.st.resolve(4237)["source"], "rr")
+        det = self.st.detail(4229)
+        self.assertEqual(det["rr_alpha_tag"], "Jackson Police")
+
+    def test_rr_counts(self):
+        self.st.rr_apply([rr(1, "a"), rr(2, "b")], NOW)
+        c = self.st.rr_apply([rr(1, "a"), rr(2, "B"), rr(3, "c")], NOW + 1)
+        self.assertEqual((c["added"], c["updated"], c["unchanged"]), (1, 1, 1))
+
+    def test_rr_apply_is_atomic(self):
+        with self.assertRaises(Exception):
+            self.st.rr_apply([rr(1, "a"), {"tgid": "bad"}], NOW)
+        self.assertEqual(self.st.resolve(1)["source"], "inferred")      # statewide guess, not rr
+        self.assertIsNone(self.st.detail(1)["rr_alpha_tag"])
+
+    def test_save_sets_dirty_and_mark_submitted(self):
+        self.st.save_override(4241, {"alpha_tag": "Cape Fire"}, NOW)
+        self.assertEqual(self.st.detail(4241)["dirty"], 1)
+        self.assertEqual(self.st.mark_submitted([4241], NOW + 5), 1)
+        d = self.st.detail(4241)
+        self.assertEqual((d["dirty"], d["submitted_at"]), (0, NOW + 5))
+
+    def test_delete_override_reverts(self):
+        self.st.save_override(4241, {"alpha_tag": "Cape Fire"}, NOW)
+        self.assertTrue(self.st.delete_override(4241))
+        self.assertEqual(self.st.resolve(4241)["source"], "inferred")
+
+    def test_accept(self):
+        r = self.st.accept(4203, "inferred", NOW)
+        self.assertEqual((r["source"], r["label"], r["confidence"]), ("user", "Cape Sher Disp", 60))
+        self.st.rr_apply([rr(6103, "Perry SO")], NOW)
+        self.assertEqual(self.st.accept(6103, "rr", NOW)["confidence"], 100)
+        with self.assertRaises(ValueError):
+            self.st.accept(9999, "rr", NOW)
+        with self.assertRaises(ValueError):
+            self.st.accept(9999, "magic", NOW)
+
+    def test_publish_tsv(self):
+        self.st.save_override(4229, {"alpha_tag": "Jackson PD"}, NOW)
+        self.st.rr_apply([rr(4237, "Cape SO Disp")], NOW)
+        lines = Path(self.tsv).read_text().splitlines()
+        self.assertIn("4229\tJackson PD\tuser", lines)
+        self.assertIn("4237\tCape SO Disp\trr", lines)
+
+    def test_publish_through_symlink(self):
+        real = os.path.join(self.tmp.name, "real.tsv")
+        Path(real).write_text("")
+        link = os.path.join(self.tmp.name, "link.tsv")
+        os.symlink(real, link)
+        st = ts.TgStore(self.conn, self.ov, self.rov, True, link)
+        st.save_override(4229, {"alpha_tag": "Jackson PD"}, NOW)
+        self.assertTrue(os.path.islink(link))
+        self.assertIn("Jackson PD", Path(real).read_text())
+
+    def test_publish_failure_is_logged_not_raised(self):
+        st = ts.TgStore(self.conn, self.ov, self.rov, True, "/nonexistent/dir/tags.tsv")
+        st.save_override(4229, {"alpha_tag": "Jackson PD"}, NOW)     # no exception
+        self.assertFalse(st.publish_tsv())
+
+    def test_rid_label(self):
+        self.st.set_rid(88124, {"label": "Engine 1"})
+        self.assertEqual(self.rov.load()[88124]["label"], "Engine 1")
+        self.st.set_rid(88124, {"label": "", "notes": ""})
+        self.assertEqual(self.rov.load(), {})
+
+    def _activity(self):
+        self.conn.execute("INSERT INTO talkgroup_activity(tgid,hits,first_heard,last_heard,total_seconds)"
+                          " VALUES(4241,10,?,?,30),(6103,3,?,?,9)", (NOW - 9 * 86400, NOW - 60,
+                                                                    NOW - 100, NOW - 50))
+        self.conn.execute("INSERT INTO tg_rid_links(tgid,rid,count,last_seen) VALUES"
+                          "(4241,88124,6,?),(4241,88094,3,?),(4241,99556,1,?),(4241,4998,1,?)",
+                          (NOW,) * 4)
+
+    def test_rows(self):
+        self._activity()
+        rows = {r["tgid"]: r for r in self.st.rows()}
+        r = rows[4241]
+        self.assertEqual(r["hits"], 10)
+        self.assertEqual([x["rid"] for x in r["top_rids"]], [88124, 88094, 99556])
+        self.assertEqual(r["top_rids"][0]["county"], "Cape Girardeau")
+        self.assertIsNone(r["mismatch"])
+        self.assertEqual(r["inferred"]["alpha_tag"], "Cape TG?")
+        self.assertEqual(list(rows)[0], 4241)                 # hits desc
+
+    def test_filter_rows(self):
+        self._activity()
+        self.st.save_override(6103, {"alpha_tag": "Perry SO", "category": "Perry County",
+                                     "tag": "Law Dispatch"}, NOW)
+        rows = self.st.rows()
+        f = lambda **q: [r["tgid"] for r in ts.filter_rows(rows, q, NOW)]
+        self.assertEqual(f(view="unknown"), [4241])
+        self.assertEqual(f(source="user"), [6103])
+        self.assertEqual(f(dirty="1"), [6103])
+        self.assertEqual(f(q="perry"), [6103])
+        self.assertEqual(f(q="4241"), [4241])
+        self.assertEqual(f(county="cape"), [4241])
+        self.assertEqual(f(tag="Law Dispatch"), [6103])
+        self.assertEqual(f(days="7"), [4241, 6103])
+        self.assertEqual(f(days="0.0001"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
