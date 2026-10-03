@@ -1,9 +1,12 @@
 """tg_store: precedence, RR shadow sync, TSV publish, rows/filter."""
 import os
+import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import p25_db  # noqa: E402
@@ -165,6 +168,52 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(f(tag="Law Dispatch"), [6103])
         self.assertEqual(f(days="7"), [4241, 6103])
         self.assertEqual(f(days="0.0001"), [])
+
+    def test_publish_tsv_concurrent(self):
+        """Two threads each calling publish_tsv 50 times; no exception, file parses, no temp files."""
+        self.st.save_override(4229, {"alpha_tag": "Jackson PD"}, NOW)
+        self.st.rr_apply([rr(4237, "Cape SO Disp")], NOW)
+        errors = []
+        def publish_many():
+            for _ in range(50):
+                try:
+                    self.st.publish_tsv()
+                except Exception as e:
+                    errors.append(e)
+        threads = [threading.Thread(target=publish_many) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        # Verify file parses and has expected content
+        lines = Path(self.tsv).read_text().splitlines()
+        content_lines = [l for l in lines if not l.startswith("#")]
+        self.assertIn("4229\tJackson PD\tuser", content_lines)
+        self.assertIn("4237\tCape SO Disp\trr", content_lines)
+        # Verify no temp files left
+        tmpfiles = [f for f in os.listdir(self.tmp.name) if ".tags-" in f]
+        self.assertEqual(tmpfiles, [])
+
+    def test_publish_tsv_with_resolve_error(self):
+        """publish_tsv returns False when resolve_all raises; no temp file left."""
+        self.st.save_override(4229, {"alpha_tag": "Jackson PD"}, NOW)
+        with patch.object(self.st, 'resolve_all', side_effect=sqlite3.OperationalError("DB busy")):
+            result = self.st.publish_tsv()
+        self.assertFalse(result)
+        # Verify no temp files left
+        tmpfiles = [f for f in os.listdir(self.tmp.name) if ".tags-" in f]
+        self.assertEqual(tmpfiles, [])
+
+    def test_save_override_tolerates_materialize_error(self):
+        """save_override returns normally even when materialize raises."""
+        with patch.object(self.st, 'materialize',
+                          side_effect=sqlite3.OperationalError("DB locked")):
+            # This should not raise — save_override catches exceptions from after_change
+            r = self.st.save_override(4229, {"alpha_tag": "Jackson PD"}, NOW)
+            # The save succeeded (overrides file was written)
+            self.assertEqual(self.ov.load()[4229]["alpha_tag"], "Jackson PD")
+            self.assertEqual(r["alpha_tag"], "Jackson PD")
 
 
 if __name__ == "__main__":
