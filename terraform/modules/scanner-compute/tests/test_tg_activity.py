@@ -160,6 +160,42 @@ class AggTest(unittest.TestCase):
         for tgid in [4244, 4245]:
             self.assertEqual(self.act(tgid)["hits"], 1)
 
+    def test_concurrent_aggregate_no_double_count(self):
+        # Insert 100 calls with different tgids
+        for i in range(100):
+            self.add(NOW + i, 4000 + i, "88124")
+
+        # Two separate connections, each loops aggregate until 0 calls
+        conn2 = p25_db.connect(self.db, init=False)
+        errs = []
+        results = []
+
+        def aggregate_loop(conn, thread_id):
+            try:
+                total = 0
+                while True:
+                    r = ta.aggregate(conn, batch=5)
+                    total += r["calls"]
+                    if r["calls"] == 0:
+                        break
+                results.append(total)
+            except Exception as e:  # noqa: BLE001
+                errs.append(e)
+
+        t1 = threading.Thread(target=aggregate_loop, args=(self.conn, 1))
+        t2 = threading.Thread(target=aggregate_loop, args=(conn2, 2))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        conn2.close()
+
+        # No errors
+        self.assertEqual(errs, [])
+        # Total hits must be exactly 100 (no double-counting or missed calls)
+        self.assertEqual(sum(r[0] for r in self.conn.execute(
+            "SELECT hits FROM talkgroup_activity")), 100)
+
 
 class EncryptedTest(unittest.TestCase):
     def setUp(self):

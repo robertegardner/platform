@@ -41,26 +41,30 @@ def _rid(v):
 
 
 def aggregate(conn, batch=5000):
-    last = int(tg_store.get_meta(conn, "agg_last_call_id", "0"))
-    last_start = float(tg_store.get_meta(conn, "agg_last_call_start", "0")) if last > 0 else 0.0
-
-    # Check if watermark row still exists with same timestamp (not reused)
-    where_clause = "WHERE id>?"
-    where_args = [last]
-    if last > 0:
-        wm_row = conn.execute("SELECT start_ts FROM calls WHERE id=?", (last,)).fetchone()
-        if wm_row is None or wm_row["start_ts"] != last_start:
-            # Watermark row is gone or reused → use fallback to catch both old-but-newer and new rows
-            where_clause = "WHERE id>? OR (id<=? AND start_ts>?)"
-            where_args = [last, last, last_start]
-
-    rows = conn.execute(f"SELECT id, start_ts, end_ts, duration, tgid, radio FROM calls"
-                        f" {where_clause} ORDER BY id LIMIT ?", where_args + [batch]).fetchall()
-    if not rows:
-        return {"calls": 0, "new_tgids": []}
-    new = []
     conn.execute("BEGIN IMMEDIATE")
     try:
+        # Read watermarks inside transaction for consistent snapshot
+        last = int(tg_store.get_meta(conn, "agg_last_call_id", "0"))
+        last_start_str = tg_store.get_meta(conn, "agg_last_call_start", None)
+
+        # Check if watermark row still exists with same timestamp (not reused)
+        where_clause = "WHERE id>?"
+        where_args = [last]
+        if last > 0 and last_start_str is not None:
+            last_start = float(last_start_str)
+            wm_row = conn.execute("SELECT start_ts FROM calls WHERE id=?", (last,)).fetchone()
+            if wm_row is None or wm_row["start_ts"] != last_start:
+                # Watermark row is gone or reused → use fallback to catch both old-but-newer and new rows
+                where_clause = "WHERE id>? OR (id<=? AND start_ts>?)"
+                where_args = [last, last, last_start]
+
+        rows = conn.execute(f"SELECT id, start_ts, end_ts, duration, tgid, radio FROM calls"
+                            f" {where_clause} ORDER BY id LIMIT ?", where_args + [batch]).fetchall()
+        if not rows:
+            conn.execute("COMMIT")
+            return {"calls": 0, "new_tgids": []}
+
+        new = []
         for r in rows:
             t = r["tgid"]
             if t is not None:
@@ -90,18 +94,24 @@ def ingest_encrypted(conn, path):
     except OSError:
         return 0
     ino = str(st.st_ino)
-    off = int(tg_store.get_meta(conn, "enc_offset", "0"))
-    if tg_store.get_meta(conn, "enc_inode") != ino or off > st.st_size:
-        off = 0
-    with open(path, "rb") as f:
-        f.seek(off)
-        data = f.read()
-    end = data.rfind(b"\n")
-    if end < 0:
-        return 0
-    n = 0
+
     conn.execute("BEGIN IMMEDIATE")
     try:
+        # Read watermarks inside transaction for consistent snapshot
+        off = int(tg_store.get_meta(conn, "enc_offset", "0"))
+        if tg_store.get_meta(conn, "enc_inode") != ino or off > st.st_size:
+            off = 0
+
+        # Read file inside transaction
+        with open(path, "rb") as f:
+            f.seek(off)
+            data = f.read()
+        end = data.rfind(b"\n")
+        if end < 0:
+            conn.execute("COMMIT")
+            return 0
+
+        n = 0
         for line in data[:end].splitlines():
             try:
                 ev = json.loads(line)
