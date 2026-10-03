@@ -40,7 +40,11 @@ every label shows its source. Workflow:
    IDs + their inferred county, ⚠ when the RIDs disagree with the TG's county prefix.
    On the timeline, tap any talkgroup name → Filter / Only this / Edit.
 3. **Label** — *Accept guess*, *Accept RR*, or *Edit*. Saves go to
-   `/var/lib/p25-archive/talkgroup_overrides.csv` and reach the live scanner within seconds.
+   `/var/lib/p25-archive/talkgroup_overrides.csv` and the generated tags TSV within
+   seconds. Live labels in scanner-api (`/api/status`, the ems.rg2.io P25 panel) need
+   the scanner-api TSV hot-reload (scanner repo change); until that is deployed,
+   scanner-api picks new labels up only when it restarts. Hand edits to the CSV are
+   picked up on the next 30 s tick.
 4. **Export** — *diff vs RR* CSV = your labels RR lacks or disagrees with, with evidence.
 5. **Submit** — paste into an RR database submission / the MOSWIN forum thread, then
    *mark as submitted*. *Commit overrides to git* pushes the CSVs to branch

@@ -19,7 +19,9 @@ whole thing up.
   UI or `/var/lib/p25-archive/talkgroup_overrides.csv`, never the TSV. `rr.env`
   (keep-if-absent, fill RR_USER/PASS/APP_KEY) + `p25-deploy_key` (add the .pub to GitHub
   with WRITE) live in `/etc/scanner-compute/` on .83; "Commit overrides" pushes only to
-  branch `talkgroup-overrides`.
+  branch `talkgroup-overrides`. **Fresh .83 recovery:** restore the labels from branch
+  `talkgroup-overrides` (`terraform/registry/talkgroup_overrides.csv` →
+  `/var/lib/p25-archive/`).
 
 - **2026-10-02: P25 archive + timeline LIVE; P25 = discone default** (spec/plan
   `docs/superpowers/{specs,plans}/2026-10-02-p25-archive-timeline*`; platform + scanner

@@ -13,7 +13,12 @@ provisioner. `/opt/scanner-compute/moswin-tgid-tags.tsv` becomes a symlink to th
 p25-archive migrates it into `talkgroup_overrides.csv`) — never edit the TSV. Keep-if-absent
 `/etc/scanner-compute/rr.env` (fill RR creds) and `p25-deploy_key` (add .pub to GitHub, write);
 commit pushes to branch `talkgroup-overrides` only. Workflow: README "P25 talkgroup labeling".
-Rollback: restore the TSV from `/var/lib/p25-archive/tgid-tags.tsv` over the symlink.
+Restoring TSV content: `cp <backup> /opt/scanner-compute/moswin-tgid-tags.tsv` — `cp` writes
+THROUGH the symlink into `/var/lib/p25-archive/tgid-tags.tsv`; never `mv` (it replaces the
+symlink, and p25-archive then publishes where op25/scanner-api no longer look). Full rollback:
+`rm` the symlink, then `cp /var/lib/p25-archive/tgid-tags.tsv /opt/scanner-compute/moswin-tgid-tags.tsv`.
+Fresh .83: restore `talkgroup_overrides.csv` from branch `talkgroup-overrides`
+(`terraform/registry/`) into `/var/lib/p25-archive/`.
 
 ## 2026-08-20 — /wx.mp3 dark 16 DAYS (NWR001 USB wedge) → recovered + wx-watch escalation (PR #39 merged)
 
