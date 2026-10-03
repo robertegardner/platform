@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 from datetime import datetime, timezone
@@ -320,6 +321,27 @@ class TgTickTest(unittest.TestCase):
         msgs = [c.args[0] for c in lg.call_args_list if "mismatch" in c.args[0]]
         self.assertEqual(len(msgs), 1)
         self.assertIn("Scott", msgs[0])
+
+    def _hand_edit(self, path, text):
+        Path(path).write_text(text)
+        t = time.time_ns() + 2_000_000_000
+        os.utime(path, ns=(t, t))
+
+    def test_hand_edited_overrides_republish(self):
+        state = {}
+        pa.tg_tick(self.cfg, self.conn, state, 200.0)
+        self._hand_edit(self.cfg.tg_over.path,
+                        "tgid,alpha_tag,description,category,tag,mode,confidence,notes\n"
+                        "4229,Hand Edited PD,,,,,,\n")
+        with mock.patch.object(pa, "log"):
+            pa.tg_tick(self.cfg, self.conn, state, 230.0)
+        self.assertIn("4229\tHand Edited PD\tuser", self.cfg.tags.read_text())
+        with mock.patch.object(pa.tg_store.TgStore, "after_change") as ac:
+            pa.tg_tick(self.cfg, self.conn, state, 260.0)          # unchanged -> no republish
+            ac.assert_not_called()
+            self._hand_edit(self.cfg.rid_over.path, "rid,label,notes\n88124,Engine 1,\n")
+            pa.tg_tick(self.cfg, self.conn, state, 290.0)
+            self.assertEqual(ac.call_count, 1)
 
     def test_rr_sync_skipped_without_key(self):
         with mock.patch.object(pa.rr_import, "fetch_moswin") as f:

@@ -444,6 +444,18 @@ def tg_tick(cfg, conn, state, now):
             except Exception as e:  # noqa: BLE001
                 tg_store.set_meta(conn, "rr_last_error", json.dumps({"ts": now, "error": str(e)}))
                 log(f"tg: RR sync failed: {e}")
+    # Hand-edited overrides CSVs (vim on .83, a git checkout) -> republish. The
+    # first tick only records the mtimes (tg_bootstrap just published).
+    mt = state.setdefault("over_mtime", {})
+    for name, ov in (("tg", cfg.tg_over), ("rid", cfg.rid_over)):
+        try:
+            m = os.stat(ov.path).st_mtime_ns
+        except OSError:
+            m = None
+        if name in mt and mt[name] != m:
+            log(f"tg: {ov.path} changed on disk - republishing")
+            changed = True
+        mt[name] = m
     if changed:
         store.after_change()
 
