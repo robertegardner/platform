@@ -1,0 +1,155 @@
+"""Talkgroup/radio HTTP routes on p25-archive."""
+import json
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import p25_archive as pa  # noqa: E402
+import p25_db  # noqa: E402
+import tg_activity  # noqa: E402
+
+NOW = 1_759_400_000.0
+RR_HDR = "Decimal,Hex,Alpha Tag,Mode,Description,Tag,Category\n"
+
+
+class TgHttpTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        for name, body in (("page.html", "<html></html>"), ("p25_talkgroups.html", "<html>tg</html>"),
+                           ("tg_edit.js", "window.TgEdit={}"), ("tags.tsv", "")):
+            (base / name).write_text(body)
+        self.cfg = pa.Cfg(base, str(base / "a.db"), base / "h.jsonl", base / "tags.tsv",
+                          base / "page.html")
+        conn = p25_db.connect(self.cfg.db_path)
+        (base / "c.mp3").write_bytes(b"\xff" * 10)
+        for i in range(6):
+            p25_db.insert_call(conn, NOW - 100 + i, NOW - 99 + i, 1.0, 4241, "TG 4241",
+                               "88124", str(base / "c.mp3"))
+        conn.close()
+        self.srv = pa.make_server(self.cfg, "127.0.0.1", 0)
+        c = p25_db.connect(self.cfg.db_path, init=False)
+        tg_activity.aggregate(c)
+        c.close()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.tmp.cleanup()
+
+    def req(self, method, path, body=None, ctype="application/json"):
+        data = body if isinstance(body, bytes) else (
+            json.dumps(body).encode() if body is not None else None)
+        r = urllib.request.Request(self.url + path, data=data, method=method,
+                                   headers={"Content-Type": ctype} if data is not None else {})
+        try:
+            with urllib.request.urlopen(r) as resp:
+                return resp.status, dict(resp.headers), resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read()
+
+    def j(self, *a, **k):
+        code, h, body = self.req(*a, **k)
+        return code, json.loads(body)
+
+    def test_pages(self):
+        code, h, body = self.req("GET", "/archive/talkgroups")
+        self.assertEqual((code, body), (200, b"<html>tg</html>"))
+        code, h, body = self.req("GET", "/archive/tg_edit.js")
+        self.assertEqual(code, 200)
+        self.assertIn("javascript", h["Content-Type"])
+
+    def test_list_unknown_and_detail(self):
+        code, d = self.j("GET", "/api/archive/talkgroups/list?view=unknown")
+        self.assertEqual(code, 200)
+        row = d["rows"][0]
+        self.assertEqual((row["tgid"], row["hits"], row["source"]), (4241, 6, "inferred"))
+        self.assertIn("rr", d)
+        code, d = self.j("GET", "/api/archive/talkgroups/4241")
+        self.assertEqual((code, len(d["clips"]), d["rids"][0]["rid"]), (200, 5, 88124))
+
+    def test_save_accept_revert(self):
+        code, d = self.j("POST", "/api/archive/talkgroups/4241", {"alpha_tag": "Cape Fire Disp",
+                                                                 "tag": "Fire Dispatch"})
+        self.assertEqual((code, d["source"], d["label"]), (200, "user", "Cape Fire Disp"))
+        self.assertIn("4241\tCape Fire Disp\tuser", self.cfg.tags.read_text())
+        code, d = self.j("POST", "/api/archive/talkgroups/4241", {"alpha_tag": ""})
+        self.assertEqual(code, 400)
+        code, d = self.j("DELETE", "/api/archive/talkgroups/4241/override")
+        self.assertEqual((code, d["source"]), (200, "inferred"))
+        code, d = self.j("POST", "/api/archive/talkgroups/4241/accept", {"from": "inferred"})
+        self.assertEqual((code, d["label"]), (200, "Cape TG"))
+        code, d = self.j("POST", "/api/archive/talkgroups/4241/accept", {"from": "rr"})
+        self.assertEqual(code, 400)
+
+    def test_import_csv_and_export(self):
+        code, d = self.j("POST", "/api/archive/talkgroups/import",
+                         (RR_HDR + "4241,1091,Cape Fire,D,,Fire Dispatch,Cape\nbad,,,,,,\n").encode(),
+                         ctype="text/csv")
+        self.assertEqual((code, d["added"], len(d["skipped"])), (200, 1, 1))
+        code, h, body = self.req("GET", "/api/archive/talkgroups/export.csv?set=all")
+        self.assertEqual(code, 200)
+        self.assertIn('attachment; filename="moswin-talkgroups-all.csv"', h["Content-Disposition"])
+        self.assertIn(b"4241,1091,Cape Fire", body)
+        code, h, body = self.req("GET", "/api/archive/talkgroups/export.csv?set=bogus")
+        self.assertEqual(code, 400)
+
+    def test_diff_export_and_mark_submitted(self):
+        self.j("POST", "/api/archive/talkgroups/4241", {"alpha_tag": "Cape Fire"})
+        code, h, body = self.req("GET", "/api/archive/talkgroups/export.csv?set=diff")
+        self.assertIn(b"RIDs Observed", body)
+        self.assertIn(b"88124", body)
+        code, d = self.j("POST", "/api/archive/talkgroups/mark-submitted", {"set": "dirty"})
+        self.assertEqual((code, d["marked"]), (200, 1))
+        code, d = self.j("GET", "/api/archive/talkgroups/list?dirty=1")
+        self.assertEqual(d["rows"], [])
+
+    def test_radios(self):
+        code, d = self.j("POST", "/api/archive/radios/88124", {"label": "Engine 1"})
+        self.assertEqual(code, 200)
+        code, d = self.j("GET", "/api/archive/radios")
+        self.assertEqual((d["radios"][0]["rid"], d["radios"][0]["label"]), (88124, "Engine 1"))
+        code, h, body = self.req("GET", "/api/archive/radios/export.csv")
+        self.assertIn(b"88124,Engine 1,Cape Girardeau", body)
+
+    def test_rr_sync_without_key_is_409(self):
+        code, d = self.j("POST", "/api/archive/talkgroups/rr-sync", {})
+        self.assertEqual(code, 409)
+
+    def test_rr_sync_with_key(self):
+        rows = [{"tgid": 4241, "alpha_tag": "Cape Fire", "description": "", "category": "",
+                 "tag": "", "mode": "D"}]
+        with patch.object(pa.tg_http.rr_import, "client_from_env", return_value=object()), \
+             patch.object(pa.tg_http.rr_import, "fetch_moswin", return_value=rows):
+            code, d = self.j("POST", "/api/archive/talkgroups/rr-sync", {})
+        self.assertEqual((code, d["added"]), (200, 1))
+
+    def test_status(self):
+        code, d = self.j("GET", "/api/archive/talkgroups/status")
+        self.assertEqual((code, d["rr"]["configured"]), (200, False))
+
+    def test_commit_reports_git_result(self):
+        with patch.object(pa.tg_http.tg_git, "commit_push", return_value=(False, "no deploy key")):
+            code, d = self.j("POST", "/api/archive/talkgroups/commit", {})
+        self.assertEqual((code, d["ok"], d["message"]), (200, False, "no deploy key"))
+
+    def test_body_cap(self):
+        code, d = self.j("POST", "/api/archive/talkgroups/import", b"x" * (pa.tg_http.MAX_BODY + 1),
+                         ctype="text/csv")
+        self.assertEqual(code, 413)
+
+    def test_unknown_route_404(self):
+        self.assertEqual(self.req("GET", "/api/archive/talkgroups/abc")[0], 404)
+        self.assertEqual(self.req("POST", "/api/archive/nope", {})[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -38,6 +38,7 @@ import p25_db  # noqa: E402
 import rr_import  # noqa: E402
 import tg_activity  # noqa: E402
 import tg_overrides  # noqa: E402
+import tg_http  # noqa: E402
 import tg_store  # noqa: E402
 
 BASE = Path(os.environ.get("P25ARCH_DIR", "/var/lib/p25-archive"))
@@ -559,6 +560,10 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.server.cfg
         u = urlparse(self.path)
         p, q = u.path, parse_qs(u.query)
+        if p == "/archive/talkgroups":
+            return tg_http.serve_page(self, cfg.tg_html, "text/html; charset=utf-8")
+        if p == "/archive/tg_edit.js":
+            return tg_http.serve_page(self, cfg.tg_js, "application/javascript; charset=utf-8")
         if p in ("/archive", "/archive/", "/archive/incidents") or \
                 re.match(r"^/archive/incidents/\d+$", p):
             try:
@@ -578,6 +583,8 @@ class Handler(BaseHTTPRequestHandler):
         conn = p25_db.connect(cfg.db_path, init=False)
         try:
             try:
+                if tg_http.handle_get(self, cfg, r, q, conn, now):
+                    return
                 if r == "calls":
                     t0, t1 = _range(q, now)
                     tg = [int(x) for x in q.get("tg", [""])[0].split(",")
@@ -637,7 +644,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._started = False
         cfg = self.server.cfg
-        if urlparse(self.path).path != "/api/archive/incidents":
+        path = urlparse(self.path).path
+        if tg_http.handle_post(self, cfg, path):
+            return
+        if path != "/api/archive/incidents":
             return self._json(404, {"error": "not found"})
         d = self._body()
         if not isinstance(d, dict):
@@ -666,6 +676,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self._started = False
         cfg = self.server.cfg
+        if tg_http.handle_delete(self, cfg, urlparse(self.path).path):
+            return
         m = re.match(r"^/api/archive/incidents/(\d+)$", urlparse(self.path).path)
         if not m:
             return self._json(404, {"error": "not found"})
