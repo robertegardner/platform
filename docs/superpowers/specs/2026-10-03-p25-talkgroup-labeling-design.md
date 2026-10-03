@@ -111,6 +111,9 @@ CREATE TABLE IF NOT EXISTS tg_meta(k TEXT PRIMARY KEY, v TEXT);  -- agg_last_cal
   `trunk_update`/`change_freq`); scanner-api appends encrypted call events to its
   existing `call-events.jsonl`, and the aggregator counts them from there. No
   recorder change.
+  **Verified live 2026-10-03:** op25's `trunk_update` message carries a top-level
+  `encrypted` flag; op25's own `tag` on change_freq is empty, so the published TSV is
+  the effective label source.
 
 ### Overrides CSV format
 
@@ -122,7 +125,7 @@ tgid,alpha_tag,description,category,tag,mode,confidence,notes
 ```
 
 Sorted by `tgid`, this column order, UTF-8, `\n` line endings, no timestamps or
-dirty flags (those live in the DB). `alpha_tag` ≤ 16 chars (validated on save).
+dirty flags (those live in the DB). `alpha_tag`: hard max 32 chars; the UI counter warns above RR's 16 (migrated hand labels exceed 16).
 Editing it by hand works: the mtime reload picks it up.
 
 **Migration (first run, only if the CSV doesn't exist):** each row of the current
@@ -144,16 +147,19 @@ resolve(tgid):
 
 Inferred labels are computed, never stored in the overrides file. "Accept
 inferred" / "Accept RR" in the UI copy the values into an override (source=user).
+Accepted inference becomes confidence 60 with the `?` stripped; accepted RR becomes 100.
 
 **Tags TSV publish:** after any change to overrides, RR data or (on the first
-sight of a TG) activity, a debounced (2 s) writer rewrites
+sight of a TG) activity, a synchronous writer (after each change; a few hundred lines, no debounce needed) rewrites
 `/opt/scanner-compute/moswin-tgid-tags.tsv` via temp+rename with every TG that
 has a non-`none` resolution: `tgid<TAB>label<TAB>source`. The existing
 two-column readers (op25's trunk.tsv tag lookup, scanner-api's `load_tags`)
 take column 2 and ignore column 3. Labels for `inferred` keep their `?`.
 
 The p25-archive unit needs write access to that file: it runs as `scanner`; the
-provisioner chowns the TSV to `scanner` (it is currently root-owned 0644).
+provisioner moves it to `/var/lib/p25-archive/tgid-tags.tsv` and symlinks the old path to it
+(temp+rename needs a writable directory). Publish uses a unique temp file + a module lock
+(concurrent writers) and never raises.
 
 ## MOSWIN inference
 
@@ -208,8 +214,10 @@ zone, region, and RID blocks.
   updates, so the UI can show "RR says X, you say Y". Summary logged and stored
   in `tg_meta.rr_last_sync`.
 - **Schedule:** `RR_SYNC_DAYS` (default 7) checked hourly in the archive loop; only
-  runs when the key is set. Manual **Sync now** button. One request per sync —
-  no polling, results cached in the DB.
+  runs when the key is set. Manual **Sync now** button. Four requests per sync
+  (categories, talkgroups, tags; zip→county→sid only on first run, then cached) —
+  no polling, results cached in the DB. Schedule: 7 days after a successful sync;
+  failures back off `RR_RETRY_HOURS` (default 6); a success clears `rr_last_error`.
 
 ## UI
 
@@ -235,8 +243,8 @@ rest of the row still plays), or the now-playing line — opens a popover:
 - Lanes and transcript rows show the **resolved** label from
   `GET /api/archive/talkgroups` (already fetched as `S.tgs`; now carries
   label/source), falling back to the stored `c.talkgroup`.
-- Lane-name hit-testing moves from `mouseup` to pointer events so a tap works
-  on a phone.
+- Lane-name hit-testing stays on `mouseup` (mobile browsers synthesize mouse events
+  for taps; the popover covers phone use).
 
 ### Talkgroups page (`/archive/talkgroups`)
 
@@ -393,3 +401,15 @@ are additive and can be left in place.
 - Changing op25's trunk.tsv tag handling (op25 only reads it at start; the
   resolver's TSV still gives op25 good labels after its next restart).
 - RR submission automation (RR has no submission API; export is paste-ready).
+
+## Execution rulings (Task 12 amendments)
+
+- MOSWIN table verified against the rendered RR page: St. Louis City has no TG prefix
+  (72xx = Ste. Genevieve only, so no real collision); St. Louis City RID blocks include
+  210xxx and a literal 2200xxx.
+- Activity watermark is (call id, start_ts): `calls.id` is a reusable rowid (a prune can
+  empty the table).
+- p25 deploy key: `/etc/scanner-compute/p25-deploy_key`; git push only to branch
+  `talkgroup-overrides`, refusing main/master.
+- Overrides: `/var/lib/p25-archive/talkgroup_overrides.csv` and `rid_overrides.csv`; the
+  commit pushes both to `terraform/registry/`.

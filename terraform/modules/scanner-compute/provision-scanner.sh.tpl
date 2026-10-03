@@ -1000,6 +1000,73 @@ P25ARCHEOF
 cat > /opt/scanner-compute/p25_archive.html <<'P25HTMLEOF'
 ${p25_archive_html}
 P25HTMLEOF
+cat > /opt/scanner-compute/moswin_inference.py <<'TGINFEOF'
+${moswin_inference_py}
+TGINFEOF
+cat > /opt/scanner-compute/tg_overrides.py <<'TGOVEOF'
+${tg_overrides_py}
+TGOVEOF
+cat > /opt/scanner-compute/tg_store.py <<'TGSTEOF'
+${tg_store_py}
+TGSTEOF
+cat > /opt/scanner-compute/tg_activity.py <<'TGACTEOF'
+${tg_activity_py}
+TGACTEOF
+cat > /opt/scanner-compute/rr_import.py <<'TGRREOF'
+${rr_import_py}
+TGRREOF
+cat > /opt/scanner-compute/tg_export.py <<'TGEXEOF'
+${tg_export_py}
+TGEXEOF
+cat > /opt/scanner-compute/tg_git.py <<'TGGITEOF'
+${tg_git_py}
+TGGITEOF
+cat > /opt/scanner-compute/tg_http.py <<'TGHTTPEOF'
+${tg_http_py}
+TGHTTPEOF
+cat > /opt/scanner-compute/tg_edit.js <<'TGJSEOF'
+${tg_edit_js}
+TGJSEOF
+cat > /opt/scanner-compute/p25_talkgroups.html <<'TGHTMLEOF'
+${p25_talkgroups_html}
+TGHTMLEOF
+chown scanner:scanner /opt/scanner-compute/moswin_inference.py /opt/scanner-compute/tg_overrides.py /opt/scanner-compute/tg_store.py /opt/scanner-compute/tg_activity.py /opt/scanner-compute/rr_import.py /opt/scanner-compute/tg_export.py /opt/scanner-compute/tg_git.py /opt/scanner-compute/tg_http.py /opt/scanner-compute/tg_edit.js /opt/scanner-compute/p25_talkgroups.html
+
+# Talkgroup labels: p25-archive publishes the tags TSV (spec 2026-10-03). op25's
+# trunk.tsv + scanner-api read /opt/scanner-compute/moswin-tgid-tags.tsv, so
+# that path becomes a symlink to a scanner-writable file (temp+rename needs a
+# writable DIRECTORY). The first move carries the hand labels across; p25-archive
+# migrates them into talkgroup_overrides.csv on its first start.
+if [ -f /opt/scanner-compute/moswin-tgid-tags.tsv ] && [ ! -L /opt/scanner-compute/moswin-tgid-tags.tsv ]; then
+  mv /opt/scanner-compute/moswin-tgid-tags.tsv /var/lib/p25-archive/tgid-tags.tsv
+fi
+touch /var/lib/p25-archive/tgid-tags.tsv
+chown scanner:scanner /var/lib/p25-archive/tgid-tags.tsv
+ln -sfn /var/lib/p25-archive/tgid-tags.tsv /opt/scanner-compute/moswin-tgid-tags.tsv
+
+# RadioReference creds (keep-if-absent; never committed). The app key is issued
+# by RR separately from Premium; until it's filled in, CSV import still works.
+if [ ! -f /etc/scanner-compute/rr.env ]; then
+  cat > /etc/scanner-compute/rr.env <<'EOF'
+# RadioReference web service (p25-archive talkgroup sync). Fill all three.
+RR_USER=
+RR_PASS=
+RR_APP_KEY=
+EOF
+fi
+chown scanner:scanner /etc/scanner-compute/rr.env
+chmod 0600 /etc/scanner-compute/rr.env
+
+# Deploy key for "Commit overrides to git" (branch talkgroup-overrides, never main).
+# Generated once; add the .pub to GitHub (platform repo -> Deploy keys, WRITE).
+if [ ! -f /etc/scanner-compute/p25-deploy_key ]; then
+  ssh-keygen -q -t ed25519 -N "" -C "p25-archive@scanner-compute" -f /etc/scanner-compute/p25-deploy_key
+  echo "    NEW deploy key - add to GitHub (write): $(cat /etc/scanner-compute/p25-deploy_key.pub)"
+fi
+chown scanner:scanner /etc/scanner-compute/p25-deploy_key /etc/scanner-compute/p25-deploy_key.pub
+chmod 0600 /etc/scanner-compute/p25-deploy_key
+install -d -o scanner -g scanner -m 0750 /var/lib/p25-archive/git
+command -v git >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -q git
 chmod 0755 /opt/scanner-compute/p25_recorder.py /opt/scanner-compute/p25_archive.py
 chown scanner:scanner /opt/scanner-compute/p25_db.py /opt/scanner-compute/p25_recorder.py \
   /opt/scanner-compute/p25_archive.py /opt/scanner-compute/p25_archive.html

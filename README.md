@@ -27,3 +27,21 @@ gates after these, ideally across a warm afternoon:
 - [ ] **Then:** re-run gates (`docs/network_health.md`) → if green, execute the
       V2 radio re-rollout (`docs/deployment_notes.md` runbook) — it's all
       staged; the NPM repoint is one `tools/npm-proxy.py` line
+
+## P25 talkgroup labeling (ems.rg2.io/archive/talkgroups)
+
+Labels resolve **your override > RadioReference > MOSWIN inference > `TG n`**;
+every label shows its source. Workflow:
+
+1. **Sync** — Export tab: *Sync now* (needs `RR_USER`/`RR_PASS`/`RR_APP_KEY` in
+   `/etc/scanner-compute/rr.env` on .83) or *Import CSV* (RadioReference's talkgroup
+   download or a trunk-recorder `talkgroups.csv`). RR never overwrites your labels.
+2. **Listen to unknowns** — Unknown tab, most-heard first: ▶ recent calls, top radio
+   IDs + their inferred county, ⚠ when the RIDs disagree with the TG's county prefix.
+   On the timeline, tap any talkgroup name → Filter / Only this / Edit.
+3. **Label** — *Accept guess*, *Accept RR*, or *Edit*. Saves go to
+   `/var/lib/p25-archive/talkgroup_overrides.csv` and reach the live scanner within seconds.
+4. **Export** — *diff vs RR* CSV = your labels RR lacks or disagrees with, with evidence.
+5. **Submit** — paste into an RR database submission / the MOSWIN forum thread, then
+   *mark as submitted*. *Commit overrides to git* pushes the CSVs to branch
+   `talkgroup-overrides` (merge when you like).
