@@ -210,8 +210,14 @@ class TgHttpTest(unittest.TestCase):
         self.assertEqual((code, d["ok"], d["message"]), (200, False, "no deploy key"))
 
     def test_body_cap(self):
-        code, d = self.j("POST", "/api/archive/talkgroups/import", b"x" * (pa.tg_http.MAX_BODY + 1),
-                         ctype="text/csv")
+        # The server answers 413 and closes WITHOUT draining the body, so under load
+        # the client can hit EPIPE/ECONNRESET mid-send: also a refusal.
+        try:
+            code, d = self.j("POST", "/api/archive/talkgroups/import",
+                             b"x" * (pa.tg_http.MAX_BODY + 1), ctype="text/csv")
+        except urllib.error.URLError as e:
+            self.assertIsInstance(e.reason, (BrokenPipeError, ConnectionResetError))
+            return
         self.assertEqual(code, 413)
 
     def test_save_internal_error_is_500(self):
