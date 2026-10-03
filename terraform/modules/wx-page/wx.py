@@ -63,7 +63,7 @@ Pillow is imported function-locally throughout this section, like
 `websockets`/`paho` above, so `import wx` stays Pillow-free.
 
 Env: WX_PORT (8096), MQTT_HOST/MQTT_PORT/MQTT_USER/MQTT_PASSWORD (sdr/davis/#
-publisher, 192.168.6.39), HA_URL/HA_TOKEN (helpers + forecasts + history,
+publisher, emqx.srvr), HA_URL/HA_TOKEN (helpers + forecasts + history,
 polled every 15 s / 15 min / 5 min respectively), ALERT_API
 (192.168.6.84:8090, polled every 60 s), GOES_API (192.168.6.85:8095, polled
 every 5 min). `main()` exits with a clear message if HA_TOKEN is empty
@@ -98,7 +98,7 @@ GOES_API = os.environ.get("GOES_API", "http://192.168.6.85:8095")
 
 # sdr/davis/# MQTT publisher (see module docstring). Poller-only, like
 # HA_URL/HA_TOKEN above — main() is the only reader.
-MQTT_HOST = os.environ.get("MQTT_HOST", "192.168.6.39")
+MQTT_HOST = os.environ.get("MQTT_HOST", "emqx.srvr")
 MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("MQTT_USER", "")
 MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "")

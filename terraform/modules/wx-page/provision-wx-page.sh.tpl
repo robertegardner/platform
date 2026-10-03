@@ -49,7 +49,7 @@ if [ ! -f /etc/wx-page/wx.env ]; then
 HA_URL=http://homeassistant.iot:8123
 ALERT_API=http://192.168.6.84:8090
 GOES_API=http://192.168.6.85:8095
-MQTT_HOST=192.168.6.39
+MQTT_HOST=emqx.srvr
 EOF
   chmod 0600 /etc/wx-page/wx.env
   echo "    wrote /etc/wx-page/wx.env (fill in the secrets, then restart wx-page)"
