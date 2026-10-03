@@ -61,6 +61,44 @@ class OverrideFileTest(unittest.TestCase):
         self.ov.load()[1]["alpha_tag"] = "mutated"
         self.assertEqual(self.ov.load()[1]["alpha_tag"], "x")
 
+    def test_unicode_digit_key_skipped(self):
+        # Unicode digits (e.g., "²") should be skipped, not crash
+        Path(self.path).write_text(
+            "tgid,alpha_tag,description,category,tag,mode,confidence,notes\n"
+            "4229,Jackson PD,,,,,\n"
+            "²,SuperScript,,,,,\n"
+            "4237,Sheriff,,,,,\n")
+        rows = self.ov.load()
+        self.assertEqual(sorted(rows), [4229, 4237])
+
+    def test_latin1_byte_in_row(self):
+        # Latin-1 byte (e.g., é = b"\xe9") should load with replacement, not crash
+        # Write bytes directly with Latin-1 encoding
+        content = "tgid,alpha_tag,description,category,tag,mode,confidence,notes\n4229,Caf\xe9,,,,,\n4237,Sheriff,,,,,\n"
+        Path(self.path).write_bytes(content.encode("latin-1"))
+        rows = self.ov.load()
+        self.assertEqual(sorted(rows), [4229, 4237])
+        self.assertEqual(rows[4237]["alpha_tag"], "Sheriff")
+
+    def test_read_oserror_returns_cache(self):
+        # First successful load, then patch _read to raise OSError
+        self.ov.upsert(4229, {"alpha_tag": "Jackson PD"})
+        cached = self.ov.load()
+        self.assertEqual(cached[4229]["alpha_tag"], "Jackson PD")
+
+        # Patch _read to raise OSError
+        original_read = self.ov._read
+        def raise_oserror():
+            raise OSError("Simulated read error")
+        self.ov._read = raise_oserror
+
+        # Update mtime to force a re-read attempt
+        os.utime(self.path, ns=(time.time_ns(), time.time_ns() + 1_000_000))
+
+        # load() should return cached rows without updating mtime
+        rows = self.ov.load()
+        self.assertEqual(rows[4229]["alpha_tag"], "Jackson PD")
+
 
 class ValidateTest(unittest.TestCase):
     def test_clean(self):
@@ -111,6 +149,24 @@ class MigrateTest(unittest.TestCase):
     def test_missing_tsv_creates_empty_file(self):
         self.assertEqual(to.migrate_tags_tsv(self.tsv, self.ov), 0)
         self.assertTrue(self.ov.exists())
+
+    def test_non_utf8_tsv_does_not_raise(self):
+        # Latin-1 encoded TSV should not raise; invalid bytes are replaced
+        content = "4229\tCaf\xe9 (Police)\n4237\tSheriff\n"
+        Path(self.tsv).write_bytes(content.encode("latin-1"))
+        result = to.migrate_tags_tsv(self.tsv, self.ov)
+        self.assertEqual(result, 2)
+        rows = self.ov.load()
+        self.assertEqual(sorted(rows), [4229, 4237])
+
+    def test_empty_alpha_tsv_row_skipped(self):
+        # Rows with only a category in parentheses (empty alpha) should be skipped
+        Path(self.tsv).write_text("4229\tJackson PD (Police)\n"
+                                  "4241\t(Police)\n"
+                                  "4237\tSheriff\n")
+        self.assertEqual(to.migrate_tags_tsv(self.tsv, self.ov), 2)
+        rows = self.ov.load()
+        self.assertEqual(sorted(rows), [4229, 4237])
 
 
 if __name__ == "__main__":

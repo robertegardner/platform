@@ -38,18 +38,26 @@ class OverrideFile:
             self._mtime, self._rows = None, {}
             return self._rows
         if m != self._mtime:
-            self._rows = self._read()
-            self._mtime = m
+            try:
+                self._rows = self._read()
+                self._mtime = m
+            except OSError:
+                # File vanished or became unreadable; return cached rows without updating mtime
+                pass
         return self._rows
 
     def _read(self):
         rows = {}
-        with open(self.path, newline="", encoding="utf-8-sig") as f:
-            for r in csv.DictReader(f):
-                k = (r.get(self.key) or "").strip()
-                if not k.isdigit():
-                    continue
-                rows[int(k)] = {f: (r.get(f) or "").strip() for f in self.fields[1:]}
+        try:
+            with open(self.path, newline="", encoding="utf-8-sig", errors="replace") as f:
+                for r in csv.DictReader(f):
+                    k = (r.get(self.key) or "").strip()
+                    if not (k.isascii() and k.isdigit()):
+                        continue
+                    rows[int(k)] = {f: (r.get(f) or "").strip() for f in self.fields[1:]}
+        except csv.Error:
+            # CSV parsing error; return the rows parsed so far
+            pass
         return rows
 
     def load(self):
@@ -131,7 +139,7 @@ def migrate_tags_tsv(tsv_path, ov):
         return None
     rows = {}
     try:
-        with open(tsv_path, encoding="utf-8") as f:
+        with open(tsv_path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 parts = line.rstrip("\n").split("\t")
                 if len(parts) < 2 or not parts[0].strip().isdigit():
@@ -141,7 +149,10 @@ def migrate_tags_tsv(tsv_path, ov):
                 name = parts[1].strip()
                 m = re.match(r"^(.*?)\s*\(([^)]+)\)\s*$", name)
                 alpha, group = (m[1], m[2]) if m else (name, "")
-                rows[int(parts[0])] = {"alpha_tag": alpha[:ALPHA_MAX], "description": "",
+                alpha = alpha[:ALPHA_MAX]
+                if not alpha:
+                    continue
+                rows[int(parts[0])] = {"alpha_tag": alpha, "description": "",
                                        "category": group, "tag": "", "mode": "",
                                        "confidence": "100", "notes": "migrated from tags TSV"}
     except OSError:
