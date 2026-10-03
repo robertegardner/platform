@@ -371,7 +371,7 @@ def load_talkgroups(path=TGID_TAGS):
 class Cfg:
     def __init__(self, base, db_path, history, tags, html, tg_overrides_path=None,
                  rid_overrides_path=None, infer=True, events=None, rr_env=None, tg_html=None,
-                 tg_js=None, git=None):
+                 tg_js=None, git=None, rr_zip="63701", rr_sid=None):
         self.base, self.db_path = Path(base), str(db_path)
         self.history, self.tags, self.html = Path(history), Path(tags), Path(html)
         self.tg_over = tg_overrides.OverrideFile(
@@ -381,6 +381,7 @@ class Cfg:
         self.infer = infer
         self.events = Path(events) if events else None
         self.rr_env = rr_env or str(self.base / "rr.env")
+        self.rr_zip, self.rr_sid = rr_zip, rr_sid
         self.tg_html = Path(tg_html) if tg_html else self.html.with_name("p25_talkgroups.html")
         self.tg_js = Path(tg_js) if tg_js else self.html.with_name("tg_edit.js")
         self.git = git or {"repo": str(self.base / "git"), "url": "", "key": None,
@@ -432,7 +433,7 @@ def tg_tick(cfg, conn, state, now):
         client = rr_import.client_from_env(cfg.rr_env)
         if client:
             try:
-                rows = rr_import.fetch_moswin(client, conn, RR_ZIP, RR_SID)
+                rows = rr_import.fetch_moswin(client, conn, cfg.rr_zip, cfg.rr_sid)
                 c = store.rr_apply(rows, now)
                 tg_store.set_meta(conn, "rr_last_sync", json.dumps(dict(c, ts=now, via="api")))
                 tg_store.set_meta(conn, "rr_last_sync_ts", now)
@@ -750,7 +751,7 @@ def main():
     cfg = Cfg(BASE, p25_db.DB_PATH, R2_HISTORY, TGID_TAGS, HTML_PATH,
               tg_overrides_path=TG_OVERRIDES, rid_overrides_path=RID_OVERRIDES,
               infer=INFER_ENABLED, events=EVENTS_PATH, rr_env=RR_ENV, tg_html=TG_HTML_PATH,
-              tg_js=TG_JS_PATH, git=TG_GIT)
+              tg_js=TG_JS_PATH, git=TG_GIT, rr_zip=RR_ZIP, rr_sid=RR_SID)
     srv = make_server(cfg)
     stop = threading.Event()
     threading.Thread(target=transcribe_loop, args=(cfg, stop), daemon=True,

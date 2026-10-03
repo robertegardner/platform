@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from urllib.parse import urlparse
 
@@ -15,6 +16,12 @@ import tg_git  # noqa: E402
 import tg_store  # noqa: E402
 
 MAX_BODY = 1 << 20
+
+# One RR sync / one git commit at a time (module-level: shared by every request
+# thread of the one p25-archive process).
+_RR_LOCK = threading.Lock()
+_rr_in_flight = False
+_COMMIT_LOCK = threading.Lock()
 
 
 def log(msg):
@@ -57,11 +64,57 @@ def status(cfg, conn):
     return {"rr": {"configured": rr_import.load_creds(cfg.rr_env) is not None,
                    "last_sync": _meta_json(conn, "rr_last_sync"),
                    "last_error": _meta_json(conn, "rr_last_error"),
-                   "sid": tg_store.get_meta(conn, "rr_sid")},
+                   "sid": tg_store.get_meta(conn, "rr_sid"),
+                   "in_progress": rr_in_progress()},
             "git": {"branch": cfg.git.get("branch"),
                     "key_present": bool(key and os.path.exists(key)),
                     "last": _meta_json(conn, "git_last")},
             "overrides": cfg.tg_over.path}
+
+
+def rr_in_progress():
+    with _RR_LOCK:
+        return _rr_in_flight
+
+
+def _rr_claim():
+    global _rr_in_flight
+    with _RR_LOCK:
+        if _rr_in_flight:
+            return False
+        _rr_in_flight = True
+        return True
+
+
+def _rr_release():
+    global _rr_in_flight
+    with _RR_LOCK:
+        _rr_in_flight = False
+
+
+def _rr_sync_worker(cfg, client, now):
+    """Background manual RR sync on its own DB connection. Same meta semantics
+    as the weekly tg_tick sync; any Exception -> rr_last_error."""
+    conn = None
+    try:
+        conn = p25_db.connect(cfg.db_path, init=False)
+        try:
+            rows = rr_import.fetch_moswin(client, conn, cfg.rr_zip, cfg.rr_sid)
+            c = cfg.store(conn).rr_apply(rows, now)
+            tg_store.set_meta(conn, "rr_last_sync", json.dumps(dict(c, ts=now, via="api")))
+            tg_store.set_meta(conn, "rr_last_sync_ts", now)
+            tg_store.set_meta(conn, "rr_last_error", "null")
+            log(f"RR sync (manual) added={c['added']} updated={c['updated']}"
+                f" unchanged={c['unchanged']}")
+        except Exception as e:  # noqa: BLE001 - RRError, URLError, ValueError...
+            log(f"RR sync (manual) failed: {e}")
+            tg_store.set_meta(conn, "rr_last_error", json.dumps({"ts": now, "error": str(e)}))
+    except Exception as e:  # noqa: BLE001 - DB open / meta write failed
+        log(f"RR sync (manual) failed: {e}")
+    finally:
+        if conn is not None:
+            conn.close()
+        _rr_release()
 
 
 def _export_rows(store, set_):
@@ -158,30 +211,37 @@ def handle_post(h, cfg, path):
             if r == "talkgroups/rr-sync":
                 try:
                     client = rr_import.client_from_env(cfg.rr_env)
-                    if client is None:
-                        return h._json(409, {"error": "RR API: no app key — use CSV import"}) or True
-                    rows = rr_import.fetch_moswin(client, conn)
-                except Exception as e:  # noqa: BLE001 - RRError, URLError, ValueError...
+                except Exception as e:  # noqa: BLE001 - unreadable rr.env
                     tg_store.set_meta(conn, "rr_last_error", json.dumps({"ts": now, "error": str(e)}))
                     log(f"RR sync (manual) failed: {e}")
                     return h._json(502, {"error": str(e)}) or True
-                c = store.rr_apply(rows, now)
-                tg_store.set_meta(conn, "rr_last_sync", json.dumps(dict(c, ts=now, via="api")))
-                tg_store.set_meta(conn, "rr_last_sync_ts", now)
-                tg_store.set_meta(conn, "rr_last_error", "null")
-                log(f"RR sync (manual) added={c['added']} updated={c['updated']}")
-                return h._json(200, c) or True
+                if client is None:
+                    return h._json(409, {"error": "RR API: no app key — use CSV import"}) or True
+                if not _rr_claim():
+                    return h._json(409, {"error": "sync in progress"}) or True
+                try:
+                    threading.Thread(target=_rr_sync_worker, args=(cfg, client, now),
+                                     daemon=True, name="rr-sync").start()
+                except Exception:
+                    _rr_release()
+                    raise
+                return h._json(202, {"started": True}) or True
             if r == "talkgroups/mark-submitted":
                 ids = tg_export.select_tgids(store.rows(), d.get("set", "dirty"))
                 return h._json(200, {"marked": store.mark_submitted(ids, now)}) or True
             if r == "talkgroups/commit":
-                ok, msg = tg_git.commit_push(
-                    cfg.git["repo"], cfg.git["url"], cfg.git["key"], cfg.git["branch"],
-                    [(cfg.tg_over.path, "terraform/registry/talkgroup_overrides.csv"),
-                     (cfg.rid_over.path, "terraform/registry/rid_overrides.csv")]
-                    if os.path.exists(cfg.rid_over.path) else
-                    [(cfg.tg_over.path, "terraform/registry/talkgroup_overrides.csv")],
-                    "registry: update MOSWIN talkgroup overrides (p25-archive)")
+                if not _COMMIT_LOCK.acquire(blocking=False):
+                    return h._json(409, {"error": "commit in progress"}) or True
+                try:
+                    ok, msg = tg_git.commit_push(
+                        cfg.git["repo"], cfg.git["url"], cfg.git["key"], cfg.git["branch"],
+                        [(cfg.tg_over.path, "terraform/registry/talkgroup_overrides.csv"),
+                         (cfg.rid_over.path, "terraform/registry/rid_overrides.csv")]
+                        if os.path.exists(cfg.rid_over.path) else
+                        [(cfg.tg_over.path, "terraform/registry/talkgroup_overrides.csv")],
+                        "registry: update MOSWIN talkgroup overrides (p25-archive)")
+                finally:
+                    _COMMIT_LOCK.release()
                 tg_store.set_meta(conn, "git_last", json.dumps({"ts": now, "ok": ok, "message": msg}))
                 return h._json(200, {"ok": ok, "message": msg}) or True
             m = re.fullmatch(r"talkgroups/(\d+)/accept", r)

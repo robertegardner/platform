@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import p25_db  # noqa: E402
@@ -168,6 +169,14 @@ class SoapTest(unittest.TestCase):
 
     def test_find_sid(self):
         self.assertEqual(self.client.find_moswin_sid("63701"), 6385)
+
+    def test_find_sid_missing_names_env_file(self):
+        empty = env("<ns1:getCountyInfoResponse><return><trsList></trsList></return>"
+                    "</ns1:getCountyInfoResponse>")
+        with patch.dict(FIXTURES, {"getCountyInfo": empty}):
+            with self.assertRaisesRegex(
+                    rr.RRError, "set RR_SID in /etc/scanner-compute/p25-archive.env"):
+                self.client.find_moswin_sid("63701")
 
     def test_talkgroups(self):
         rows = self.client.talkgroups(6385)

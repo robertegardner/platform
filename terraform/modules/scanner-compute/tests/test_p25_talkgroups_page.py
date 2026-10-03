@@ -36,6 +36,12 @@ class TgPageTest(unittest.TestCase):
         self.assertIn('class="btn" download', self.html)
         self.assertRegex(self.html, r'id="syncnow" disabled')
 
+    def test_rr_sync_is_async(self):
+        self.assertIn("sync started", self.html)
+        self.assertIn("in_progress", self.html)
+        self.assertRegex(self.html, r"setTimeout\(loadStatus,3000\)")
+        self.assertRegex(self.html, r"disabled=!r\.configured\|\|r\.in_progress")
+
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_script_parses(self):
         js = "\n".join(re.findall(r"<script>(.*?)</script>", self.html, re.S))

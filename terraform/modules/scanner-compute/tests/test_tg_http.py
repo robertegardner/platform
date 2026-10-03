@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -131,13 +132,72 @@ class TgHttpTest(unittest.TestCase):
         code, d = self.j("POST", "/api/archive/talkgroups/rr-sync", {})
         self.assertEqual(code, 409)
 
+    def wait_sync(self, timeout=5):
+        end = time.time() + timeout
+        while time.time() < end:
+            code, d = self.j("GET", "/api/archive/talkgroups/status")
+            if not d["rr"]["in_progress"]:
+                return d
+            time.sleep(0.02)
+        self.fail("rr-sync never finished")
+
     def test_rr_sync_with_key(self):
         rows = [{"tgid": 4241, "alpha_tag": "Cape Fire", "description": "", "category": "",
                  "tag": "", "mode": "D"}]
         with patch.object(pa.tg_http.rr_import, "client_from_env", return_value=object()), \
-             patch.object(pa.tg_http.rr_import, "fetch_moswin", return_value=rows):
+             patch.object(pa.tg_http.rr_import, "fetch_moswin", return_value=rows) as f:
             code, d = self.j("POST", "/api/archive/talkgroups/rr-sync", {})
-        self.assertEqual((code, d["added"]), (200, 1))
+            self.assertEqual((code, d), (202, {"started": True}))
+            st = self.wait_sync()
+        self.assertEqual(st["rr"]["last_sync"]["added"], 1)
+        self.assertIsNone(st["rr"]["last_error"])
+        self.assertEqual(f.call_args.args[2:], ("63701", None))
+
+    def test_rr_sync_passes_cfg_zip_and_sid(self):
+        self.cfg.rr_zip, self.cfg.rr_sid = "63755", "1234"
+        with patch.object(pa.tg_http.rr_import, "client_from_env", return_value=object()), \
+             patch.object(pa.tg_http.rr_import, "fetch_moswin", return_value=[]) as f:
+            self.j("POST", "/api/archive/talkgroups/rr-sync", {})
+            self.wait_sync()
+        self.assertEqual(f.call_args.args[2:], ("63755", "1234"))
+
+    def test_rr_sync_concurrent_is_409(self):
+        gate = threading.Event()
+
+        def slow(*a, **k):
+            gate.wait(5)
+            return []
+        with patch.object(pa.tg_http.rr_import, "client_from_env", return_value=object()), \
+             patch.object(pa.tg_http.rr_import, "fetch_moswin", side_effect=slow):
+            self.assertEqual(self.j("POST", "/api/archive/talkgroups/rr-sync", {})[0], 202)
+            code, d = self.j("POST", "/api/archive/talkgroups/rr-sync", {})
+            self.assertEqual((code, d), (409, {"error": "sync in progress"}))
+            self.assertTrue(self.j("GET", "/api/archive/talkgroups/status")[1]["rr"]["in_progress"])
+            gate.set()
+            st = self.wait_sync()
+        self.assertFalse(st["rr"]["in_progress"])
+        self.assertIsNotNone(st["rr"]["last_sync"])
+
+    def test_commit_concurrent_is_409(self):
+        gate, entered = threading.Event(), threading.Event()
+
+        def slow(*a, **k):
+            entered.set()
+            gate.wait(5)
+            return True, "pushed"
+        out = {}
+        with patch.object(pa.tg_http.tg_git, "commit_push", side_effect=slow):
+            t = threading.Thread(target=lambda: out.setdefault(
+                "r", self.j("POST", "/api/archive/talkgroups/commit", {})))
+            t.start()
+            self.assertTrue(entered.wait(5))
+            code, d = self.j("POST", "/api/archive/talkgroups/commit", {})
+            gate.set()
+            t.join(5)
+        self.assertEqual((code, d), (409, {"error": "commit in progress"}))
+        self.assertEqual(out["r"][0], 200)
+        with patch.object(pa.tg_http.tg_git, "commit_push", return_value=(True, "ok")):
+            self.assertEqual(self.j("POST", "/api/archive/talkgroups/commit", {})[0], 200)
 
     def test_status(self):
         code, d = self.j("GET", "/api/archive/talkgroups/status")
@@ -158,22 +218,24 @@ class TgHttpTest(unittest.TestCase):
             code, d = self.j("POST", "/api/archive/talkgroups/4241", {"alpha_tag": "X"})
         self.assertEqual((code, d["error"]), (500, "internal error"))
 
-    def test_rr_sync_valueerror_is_502_and_recorded(self):
+    def test_rr_sync_valueerror_is_recorded(self):
         with patch.object(pa.tg_http.rr_import, "client_from_env", return_value=object()), \
              patch.object(pa.tg_http.rr_import, "fetch_moswin", side_effect=ValueError("bad xml")):
             code, d = self.j("POST", "/api/archive/talkgroups/rr-sync", {})
-        self.assertEqual(code, 502)
-        code, d = self.j("GET", "/api/archive/talkgroups/status")
+            self.assertEqual(code, 202)
+            d = self.wait_sync()
         self.assertIn("bad xml", d["rr"]["last_error"]["error"])
+        self.assertIsNone(d["rr"]["last_sync"])
 
     def test_rr_sync_success_clears_error(self):
         with patch.object(pa.tg_http.rr_import, "client_from_env", return_value=object()), \
              patch.object(pa.tg_http.rr_import, "fetch_moswin", side_effect=OSError("net")):
             self.j("POST", "/api/archive/talkgroups/rr-sync", {})
+            self.assertIsNotNone(self.wait_sync()["rr"]["last_error"])
         with patch.object(pa.tg_http.rr_import, "client_from_env", return_value=object()), \
              patch.object(pa.tg_http.rr_import, "fetch_moswin", return_value=[]):
             self.j("POST", "/api/archive/talkgroups/rr-sync", {})
-        code, d = self.j("GET", "/api/archive/talkgroups/status")
+            d = self.wait_sync()
         self.assertIsNone(d["rr"]["last_error"])
 
     def test_bad_content_length_400(self):

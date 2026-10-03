@@ -122,11 +122,13 @@ function loadStatus(){api(API+'talkgroups/status').then(function(s){
  $('rrstat').innerHTML=(r.configured?'API key configured'+(r.sid?' · MOSWIN sid '+esc(r.sid):''):'RR API: no app key — use CSV import')+
   (ls?'<br>last import '+ago(ls.ts)+' ago via '+esc(ls.via)+': +'+ls.added+' added, '+ls.updated+' updated, '+ls.unchanged+' unchanged':'')+
   (r.last_error?'<br><span class="mis">last error: '+esc(r.last_error.error)+'</span>':'');
- $('syncnow').disabled=!r.configured;
+ $('syncnow').disabled=!r.configured||r.in_progress;
+ if(r.in_progress){$('rrstat').innerHTML+='<br>sync in progress&hellip;';clearTimeout(loadStatus._p);loadStatus._p=setTimeout(loadStatus,3000);loadStatus._was=true}
+ else if(loadStatus._was){loadStatus._was=false;toast(r.last_error&&(!ls||r.last_error.ts>=ls.ts)?'RR sync failed: '+r.last_error.error:'RR sync done')}
  var g=s.git;$('gitstat').innerHTML='branch <span class="mono">'+esc(g.branch)+'</span> · '+(g.key_present?'deploy key present':'<span class="mis">no deploy key</span>')+
   (g.last?'<br>last: '+esc(g.last.message)+' ('+ago(g.last.ts)+' ago)':'')+'<br><span class="dim">'+esc(s.overrides)+'</span>'}).catch(function(e){toast(e.message)})}
 function post(path,body,ctype){return api(API+path,{method:'POST',headers:{'Content-Type':ctype||'application/json'},body:body})}
-$('syncnow').onclick=function(){this.disabled=true;post('talkgroups/rr-sync','{}').then(function(c){toast('RR: +'+c.added+' / '+c.updated+' updated')}).catch(function(e){toast(e.message)}).then(loadStatus,loadStatus)};
+$('syncnow').onclick=function(){this.disabled=true;post('talkgroups/rr-sync','{}').then(function(d){if(d.started)toast('sync started')}).catch(function(e){toast(e.message)}).then(loadStatus,loadStatus)};
 $('importcsv').onclick=function(){var f=$('csvfile').files[0];if(!f)return toast('choose a CSV first');
  f.text().then(function(t){return post('talkgroups/import',t,'text/csv')}).then(function(c){
   toast('imported: +'+c.added+' added, '+c.updated+' updated, '+c.skipped.length+' skipped'+(c.skipped.length?' (line '+c.skipped[0].line+': '+c.skipped[0].error+')':''));loadStatus()}).catch(function(e){toast(e.message)})};

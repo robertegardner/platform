@@ -343,6 +343,16 @@ class TgTickTest(unittest.TestCase):
         self._rr(1e9 + 3600, f)
         self.assertEqual(f.call_count, 1)
 
+    def test_rr_tick_uses_cfg_zip_and_sid(self):
+        self.state = {}
+        self.cfg.rr_zip, self.cfg.rr_sid = "63755", "4321"
+        f = mock.Mock(return_value=[])
+        self._rr(1e9, f)
+        self.assertEqual(f.call_args.args[2:], ("63755", "4321"))
+
+    def test_cfg_rr_defaults(self):
+        self.assertEqual((self.cfg.rr_zip, self.cfg.rr_sid), ("63701", None))
+
     def _failure(self, exc):
         self.state = {}
         f = mock.Mock(side_effect=exc)

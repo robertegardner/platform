@@ -168,7 +168,8 @@ class RRClient:
             name, sid = _text(item, "sName"), _text(item, "sid")
             if sid.isascii() and sid.isdecimal() and MOSWIN_RE.search(name):
                 return int(sid)
-        raise RRError("MOSWIN not in this county's trunked-system list; set RR_SID")
+        raise RRError("MOSWIN not in this county's trunked-system list;"
+                      " set RR_SID in /etc/scanner-compute/p25-archive.env")
 
     def talkgroups(self, sid):
         cats = {}
