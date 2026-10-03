@@ -112,6 +112,13 @@ class TgHttpTest(unittest.TestCase):
         code, d = self.j("GET", "/api/archive/talkgroups/list?dirty=1")
         self.assertEqual(d["rows"], [])
 
+    def test_diff_export_does_not_call_detail(self):
+        self.j("POST", "/api/archive/talkgroups/4241", {"alpha_tag": "Cape Fire"})
+        with patch.object(pa.tg_store.TgStore, "detail", side_effect=AssertionError("detail")):
+            code, h, body = self.req("GET", "/api/archive/talkgroups/export.csv?set=diff")
+        self.assertEqual(code, 200)
+        self.assertIn(b"88124", body)
+
     def test_radios(self):
         code, d = self.j("POST", "/api/archive/radios/88124", {"label": "Engine 1"})
         self.assertEqual(code, 200)

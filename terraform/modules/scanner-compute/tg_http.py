@@ -67,9 +67,10 @@ def status(cfg, conn):
 def _export_rows(store, set_):
     rows = store.rows()
     if set_ == "diff":
-        for r in rows:
-            if r["source"] == "user":
-                r["top_rids"] = store.detail(r["tgid"])["rids"][:10]
+        user = [r for r in rows if r["source"] == "user"]
+        top = store.top_rids([r["tgid"] for r in user], 10)    # one grouped query
+        for r in user:
+            r["top_rids"] = top.get(r["tgid"], [])
     return rows
 
 

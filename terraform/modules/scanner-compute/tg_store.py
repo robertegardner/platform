@@ -109,9 +109,13 @@ class TgStore:
         self.tags_path = str(tags_path) if tags_path else None
 
     # ---- reads ----
-    def _flags(self):
+    def _flags(self, tgid=None):
         cols = ", ".join(["tgid"] + FLAG_COLS)
-        return {r["tgid"]: dict(r) for r in self.conn.execute(f"SELECT {cols} FROM talkgroups")}
+        if tgid is None:
+            cur = self.conn.execute(f"SELECT {cols} FROM talkgroups")
+        else:
+            cur = self.conn.execute(f"SELECT {cols} FROM talkgroups WHERE tgid=?", (int(tgid),))
+        return {r["tgid"]: dict(r) for r in cur}
 
     def _active_ids(self):
         return {r[0] for r in self.conn.execute("SELECT tgid FROM talkgroup_activity")}
@@ -123,7 +127,7 @@ class TgStore:
 
     def resolve(self, tgid):
         tgid = int(tgid)
-        return resolve(tgid, self.tg_over.load().get(tgid), self._flags().get(tgid), self.infer)
+        return resolve(tgid, self.tg_over.load().get(tgid), self._flags(tgid).get(tgid), self.infer)
 
     # ---- writes ----
     def _touch(self, tgid, **cols):
@@ -285,50 +289,62 @@ class TgStore:
         self.publish_tsv()
 
     # ---- views ----
-    def _links(self):
+    def _links(self, tgid=None):
+        q = "SELECT tgid, rid, count FROM tg_rid_links"
+        args = ()
+        if tgid is not None:
+            q, args = q + " WHERE tgid=?", (int(tgid),)
         out = {}
-        for r in self.conn.execute("SELECT tgid, rid, count FROM tg_rid_links"
-                                   " ORDER BY count DESC, last_seen DESC, rowid"):
+        for r in self.conn.execute(q + " ORDER BY count DESC, last_seen DESC, rowid", args):
             out.setdefault(r[0], []).append((r[1], r[2]))
         return out
+
+    @staticmethod
+    def _rid_info(lk, rid_ov):
+        return [{"rid": rid, "count": n, "label": rid_ov.get(rid, {}).get("label", ""),
+                 "county": moswin_inference.county_for_rid(rid)} for rid, n in lk]
+
+    def _row(self, r, fl, a, lk, rid_ov):
+        t = r["tgid"]
+        row = dict(r)
+        row.update({k: fl.get(k) for k in FLAG_COLS})
+        row["dirty"] = fl.get("dirty") or 0
+        row.update(hits=a.get("hits", 0), first_heard=a.get("first_heard"),
+                   last_heard=a.get("last_heard"), total_seconds=a.get("total_seconds", 0),
+                   encrypted_count=a.get("encrypted_count", 0))
+        row["top_rids"] = self._rid_info(lk[:3], rid_ov)
+        row["rid_count"] = len(lk)
+        row["inferred"] = moswin_inference.infer_tg(t)
+        row["mismatch"] = moswin_inference.mismatch(t, dict(lk))
+        return row
 
     def rows(self, now=None):
         res, flags = self.resolve_all(), self._flags()
         act = {r["tgid"]: dict(r) for r in self.conn.execute("SELECT * FROM talkgroup_activity")}
         links, rid_ov = self._links(), self.rid_over.load()
-        out = []
-        for t, r in res.items():
-            a, lk, fl = act.get(t, {}), links.get(t, []), flags.get(t, {})
-            row = dict(r)
-            row.update({k: fl.get(k) for k in FLAG_COLS})
-            row["dirty"] = fl.get("dirty") or 0
-            row.update(hits=a.get("hits", 0), first_heard=a.get("first_heard"),
-                       last_heard=a.get("last_heard"), total_seconds=a.get("total_seconds", 0),
-                       encrypted_count=a.get("encrypted_count", 0))
-            row["top_rids"] = [{"rid": rid, "count": n,
-                                "label": rid_ov.get(rid, {}).get("label", ""),
-                                "county": moswin_inference.county_for_rid(rid)}
-                               for rid, n in lk[:3]]
-            row["rid_count"] = len(lk)
-            row["inferred"] = moswin_inference.infer_tg(t)
-            row["mismatch"] = moswin_inference.mismatch(t, dict(lk))
-            out.append(row)
+        out = [self._row(r, flags.get(t, {}), act.get(t, {}), links.get(t, []), rid_ov)
+               for t, r in res.items()]
         out.sort(key=lambda r: (-r["hits"], r["tgid"]))
         return out
 
-    def detail(self, tgid):
-        tgid = int(tgid)
-        row = next((r for r in self.rows() if r["tgid"] == tgid), None)
-        if row is None:
-            r = self.resolve(tgid)
-            extra = {k: None for k in FLAG_COLS if k != 'dirty'}
-            row = dict(r, **extra, dirty=0, hits=0, first_heard=None,
-                         last_heard=None, total_seconds=0, encrypted_count=0, top_rids=[],
-                         rid_count=0, inferred=moswin_inference.infer_tg(tgid), mismatch=None)
+    def top_rids(self, tgids=None, n=10):
+        """{tgid: [rid info, ...n]} from ONE grouped tg_rid_links query."""
+        want = None if tgids is None else {int(t) for t in tgids}
         rid_ov = self.rid_over.load()
-        row["rids"] = [{"rid": rid, "count": n, "label": rid_ov.get(rid, {}).get("label", ""),
-                        "county": moswin_inference.county_for_rid(rid)}
-                       for rid, n in self._links().get(tgid, [])[:50]]
+        return {t: self._rid_info(lk[:n], rid_ov) for t, lk in self._links().items()
+                if want is None or t in want}
+
+    def detail(self, tgid):
+        """One talkgroup, built directly (never via rows(): the RR import makes
+        that O(all talkgroups))."""
+        tgid = int(tgid)
+        fl = self._flags(tgid).get(tgid, {})
+        r = resolve(tgid, self.tg_over.load().get(tgid), fl, self.infer)
+        a = self.conn.execute("SELECT * FROM talkgroup_activity WHERE tgid=?", (tgid,)).fetchone()
+        lk = self._links(tgid).get(tgid, [])
+        rid_ov = self.rid_over.load()
+        row = self._row(r, fl, dict(a) if a else {}, lk, rid_ov)
+        row["rids"] = self._rid_info(lk[:50], rid_ov)
         row["clips"] = [dict(c) for c in self.conn.execute(
             "SELECT id, start_ts, duration, radio, transcript FROM calls WHERE tgid=?"
             " ORDER BY start_ts DESC LIMIT 5", (tgid,))]
@@ -361,8 +377,9 @@ def filter_rows(rows, q, now):
         days = None
     out = []
     for r in rows:
-        if view == "unknown" and r["source"] == "user":
-            continue
+        if view == "unknown" and (r["source"] == "user" or
+                                  not (r["hits"] or r["encrypted_count"])):
+            continue                     # unknown = HEARD talkgroups without your label
         if q.get("source") and r["source"] != q["source"]:
             continue
         if q.get("category") and q["category"].lower() not in (r["category"] or "").lower():

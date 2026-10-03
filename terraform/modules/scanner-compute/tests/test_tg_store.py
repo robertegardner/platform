@@ -169,6 +169,48 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(f(days="7"), [4241, 6103])
         self.assertEqual(f(days="0.0001"), [])
 
+    DETAIL_KEYS = sorted([
+        'alpha_tag', 'category', 'clips', 'confidence', 'description', 'dirty',
+        'encrypted_count', 'first_heard', 'group', 'hits', 'inferred', 'label', 'last_heard',
+        'mismatch', 'mode', 'notes', 'rid_count', 'rids', 'rr_alpha_tag', 'rr_category',
+        'rr_description', 'rr_mode', 'rr_synced_at', 'rr_tag', 'source', 'submitted_at', 'tag',
+        'tgid', 'top_rids', 'total_seconds', 'user_modified_at'])
+
+    def test_unknown_view_only_heard_after_rr_import(self):
+        self._activity()
+        self.conn.execute("INSERT INTO talkgroup_activity(tgid,hits,encrypted_count)"
+                          " VALUES(7001,0,2)")
+        self.st.rr_apply([rr(t, f"RR {t}") for t in range(20000, 20500)], NOW)
+        ids = [r["tgid"] for r in ts.filter_rows(self.st.rows(), {"view": "unknown"}, NOW)]
+        self.assertEqual(sorted(ids), [4241, 6103, 7001])
+        self.assertEqual(len(ts.filter_rows(self.st.rows(), {}, NOW)), 503)
+
+    def test_detail_does_not_call_rows_and_keys_unchanged(self):
+        self._activity()
+        self.st.rr_apply([rr(4241, "Cape TG"), rr(30000, "Unheard")], NOW)
+        with patch.object(self.st, "rows", side_effect=AssertionError("rows() called")):
+            d = self.st.detail(4241)
+            u = self.st.detail(30000)
+            n = self.st.detail(9)
+        self.assertEqual(sorted(d), self.DETAIL_KEYS)
+        self.assertEqual(sorted(u), self.DETAIL_KEYS)
+        self.assertEqual(sorted(n), self.DETAIL_KEYS)
+        self.assertEqual((d["hits"], d["rid_count"], d["rr_alpha_tag"]), (10, 4, "Cape TG"))
+        self.assertEqual([x["rid"] for x in d["top_rids"]], [88124, 88094, 99556])
+        self.assertEqual([x["rid"] for x in d["rids"]], [88124, 88094, 99556, 4998])
+        self.assertEqual((u["source"], u["hits"], u["rids"]), ("rr", 0, []))
+        row = next(r for r in self.st.rows() if r["tgid"] == 4241)
+        for k in row:
+            self.assertEqual(row[k], d[k], k)
+
+    def test_top_rids_grouped(self):
+        self._activity()
+        self.rov.upsert(88124, {"label": "Engine 1"})
+        top = self.st.top_rids([4241, 6103], 2)
+        self.assertEqual([x["rid"] for x in top[4241]], [88124, 88094])
+        self.assertEqual(top[4241][0]["label"], "Engine 1")
+        self.assertEqual(top.get(6103, []), [])
+
     def test_publish_tsv_concurrent(self):
         """Two threads each calling publish_tsv 50 times; no exception, file parses, no temp files."""
         self.st.save_override(4229, {"alpha_tag": "Jackson PD"}, NOW)
