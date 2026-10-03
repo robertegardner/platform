@@ -200,5 +200,24 @@ class HttpTest(unittest.TestCase):
             self.assertEqual(d["error"], "could not delete incident")
 
 
+    def test_calls_carry_resolved_labels(self):
+        code, _, body = self.get(f"/api/archive/calls?from={NOW - 3600}&to={NOW}")
+        calls = {c["tgid"]: c for c in json.loads(body)["calls"]}
+        self.assertEqual(calls[4237]["label"], "Sheriff / Law Disp")
+        self.assertEqual(calls[4237]["label_source"], "user")
+        self.assertEqual(calls[4237]["talkgroup"], "Sheriff / Law Disp (Police)")   # stored, untouched
+
+    def test_talkgroups_shape(self):
+        code, _, body = self.get("/api/archive/talkgroups")
+        t = json.loads(body)["4237"]
+        self.assertEqual((t["label"], t["source"], t["category"], t["group"]),
+                         ("Sheriff / Law Disp", "user", "police", "police"))
+        self.assertEqual(t["name"], t["label"])
+
+    def test_bootstrap_migrated_and_published(self):
+        self.assertTrue(self.cfg.tg_over.exists())
+        self.assertIn("4237\tSheriff / Law Disp\tuser", self.cfg.tags.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

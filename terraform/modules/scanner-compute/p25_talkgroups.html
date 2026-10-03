@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>P25 Talkgroups</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--bg:#0b0c0e;--panel:#141518;--line:#26282d;--text:#e6e7ea;--dim:#9a9ea6;--faint:#62666e;
+--accent:#5aa9ff;--amber:#ffae3a;--red:#ff5a4f;--green:#3fcf8e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{display:flex;align-items:center;gap:1rem;padding:.6rem 1rem;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:1.05rem;margin:0}header nav{margin-left:auto;display:flex;gap:1rem}
+a{color:var(--accent);text-decoration:none}
+button,.btn,input,select{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:.35rem .6rem}
+button,.btn{cursor:pointer}.btn{display:inline-block;text-decoration:none;color:var(--text)}button.sel{border-color:var(--accent);color:var(--accent)}button:disabled{opacity:.4}
+#tabs{display:flex;gap:.4rem;padding:.6rem 1rem;border-bottom:1px solid var(--line);overflow-x:auto}
+.view{padding:.6rem 1rem}.view[hidden]{display:none}
+#flt{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:.6rem}#flt input[type=search]{flex:1;min-width:10rem}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.4rem;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--dim);font-weight:500;font-size:.8rem}
+.b{font-size:.72rem;border:1px solid var(--line);border-radius:4px;padding:0 .3rem;color:var(--dim);white-space:nowrap}
+.b.user{border-color:var(--green);color:var(--green)}.b.rr{border-color:var(--accent);color:var(--accent)}.b.inferred{border-color:var(--amber);color:var(--amber)}
+.mis{color:var(--amber)}.dim{color:var(--dim)}.mono{font-family:ui-monospace,monospace}
+.acts{display:flex;gap:.3rem;flex-wrap:wrap}.acts button{padding:.3rem .5rem}
+.clips{display:flex;gap:.2rem;flex-wrap:wrap}.clips button{padding:.1rem .45rem}
+.card h3{margin:.2rem 0;font-size:1rem}
+.export section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:.8rem;margin-bottom:.8rem}
+.export h2{font-size:.95rem;margin:.1rem 0 .5rem}.export .row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+#toast{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);background:#22252b;padding:.5rem 1rem;border-radius:8px;opacity:0;transition:opacity .3s;max-width:92vw}
+#toast.show{opacity:1}
+@media(max-width:700px){
+ table.cards thead{display:none}table.cards tr{display:block;border:1px solid var(--line);border-radius:10px;margin-bottom:.6rem;padding:.4rem;background:var(--panel)}
+ table.cards td{display:block;border:0;padding:.15rem .3rem}table.cards td:empty{display:none}table.cards td[data-l]::before{content:attr(data-l) ' ';color:var(--faint);font-size:.75rem}
+ .acts button{flex:1;min-height:2.4rem}input,select{font-size:16px}}
+</style></head><body>
+<header><h1>P25 Talkgroups</h1><span class="dim">MOSWIN · label &amp; submit</span>
+<nav><a href="/">live</a><a href="/archive">timeline</a></nav></header>
+<div id="tabs"><button data-v="unknown" class="sel">Unknown</button><button data-v="all">All</button>
+<button data-v="radios">Radios</button><button data-v="export">Export</button></div>
+<div id="v-unknown" class="view"><p class="dim">Talkgroups without your label, most-heard first. Tap ▶ to hear recent calls.</p>
+<table class="cards"><thead><tr><th>TG</th><th>Label</th><th>Hits</th><th>Last</th><th>Top RIDs</th><th>Guess</th><th>Calls</th><th></th></tr></thead><tbody id="unk"></tbody></table></div>
+<div id="v-all" class="view" hidden>
+<div id="flt"><input type="search" id="f-q" placeholder="search tgid / label / notes">
+<select id="f-source"><option value="">any source</option><option>user</option><option>rr</option><option>inferred</option><option>none</option></select>
+<input id="f-county" placeholder="county" size="9"><input id="f-category" placeholder="category" size="9">
+<select id="f-tag"><option value="">any tag</option></select>
+<select id="f-days"><option value="">any time</option><option value="1">24 h</option><option value="7">7 d</option><option value="30">30 d</option></select>
+<label class="dim"><input type="checkbox" id="f-dirty"> dirty only</label></div>
+<table class="cards"><thead><tr><th>TG</th><th>Label</th><th>Category</th><th>Tag</th><th>Hits</th><th>Last</th><th></th></tr></thead><tbody id="all"></tbody></table></div>
+<div id="v-radios" class="view" hidden>
+<table class="cards"><thead><tr><th>RID</th><th>Label</th><th>County</th><th>Hits</th><th>Talkgroups</th><th>Last</th></tr></thead><tbody id="rids"></tbody></table></div>
+<div id="v-export" class="view export" hidden>
+<section><h2>Download</h2><div class="row">
+<a class="btn" download href="/api/archive/talkgroups/export.csv?set=all">talkgroups (all)</a>
+<a class="btn" download href="/api/archive/talkgroups/export.csv?set=dirty">talkgroups (dirty)</a>
+<a class="btn" download href="/api/archive/talkgroups/export.csv?set=diff">diff vs RR (for submission)</a>
+<a class="btn" download href="/api/archive/radios/export.csv">radio IDs</a></div>
+<div class="row" style="margin-top:.6rem"><button id="markdirty">mark dirty as submitted</button><button id="markdiff">mark diff as submitted</button></div></section>
+<section><h2>RadioReference</h2><div id="rrstat" class="dim">&hellip;</div>
+<div class="row" style="margin-top:.5rem"><button id="syncnow" disabled>Sync now</button>
+<input type="file" id="csvfile" accept=".csv,text/csv"><button id="importcsv">Import CSV</button></div></section>
+<section><h2>Overrides file</h2><div id="gitstat" class="dim">&hellip;</div>
+<div class="row" style="margin-top:.5rem"><button id="commit">Commit overrides to git</button></div></section>
+</div>
+<div id="toast"></div>
+<script src="/archive/tg_edit.js"></script>
+<script>
+'use strict';
+var $=function(i){return document.getElementById(i)},API='/api/archive/',esc=TgEdit.esc,api=TgEdit.api;
+var view='unknown',rows=[],au=new Audio();
+function toast(m){var t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(function(){t.classList.remove('show')},3500)}
+function ago(ts){if(!ts)return '—';var s=Date.now()/1000-ts;return s<120?Math.round(s)+'s':s<7200?Math.round(s/60)+'m':s<172800?Math.round(s/3600)+'h':Math.round(s/86400)+'d'}
+function badge(r){return '<span class="b '+esc(r.source)+'">'+esc(r.source)+' '+esc(r.confidence)+'%</span>'+(r.dirty?' <span class="b">dirty</span>':'')}
+function hex(t){return '0x'+Number(t).toString(16)}
+function rid(x){return esc(x.label||x.rid)+(x.county?' <span class="dim">'+esc(x.county)+'</span>':'')}
+function show(v){view=v;document.querySelectorAll('#tabs button').forEach(function(b){b.classList.toggle('sel',b.dataset.v===v)});
+ ['unknown','all','radios','export'].forEach(function(k){$('v-'+k).hidden=k!==v});load()}
+document.querySelectorAll('#tabs button').forEach(function(b){b.onclick=function(){show(b.dataset.v)}});
+function qs(){var p=new URLSearchParams();if(view==='unknown'){p.set('view','unknown');return p}
+ [['q','f-q'],['source','f-source'],['county','f-county'],['category','f-category'],['tag','f-tag'],['days','f-days']].forEach(function(a){var v=$(a[1]).value;if(v)p.set(a[0],v)});
+ if($('f-dirty').checked)p.set('dirty','1');return p}
+function load(){if(view==='radios')return loadRids();if(view==='export')return loadStatus();
+ var my=load._n=(load._n||0)+1;
+ api(API+'talkgroups/list?'+qs()).then(function(d){if(my!==load._n)return;rows=d.rows;view==='unknown'?renderUnk():renderAll()}).catch(function(e){toast(e.message)})}
+function renderUnk(){
+ $('unk').innerHTML=rows.map(function(r){var inf=r.inferred||{};
+  return '<tr><td data-l="TG" class="mono">'+r.tgid+' <span class="dim">'+hex(r.tgid)+'</span></td>'+
+  '<td data-l=""><div class="card"><h3>'+esc(r.label)+'</h3>'+badge(r)+(r.encrypted_count?' <span class="b">enc '+r.encrypted_count+'</span>':'')+
+  (r.mismatch?'<div class="mis">&#9888; RIDs mostly '+esc(r.mismatch.observed)+' ('+Math.round(r.mismatch.share*100)+'%)</div>':'')+'</div></td>'+
+  '<td data-l="hits">'+r.hits+'</td><td data-l="last">'+ago(r.last_heard)+'</td>'+
+  '<td data-l="RIDs">'+(r.top_rids||[]).map(rid).join('<br>')+'</td>'+
+  '<td data-l="guess">'+esc(inf.alpha_tag||'')+(r.rr_alpha_tag?'<br><span class="dim">RR: '+esc(r.rr_alpha_tag)+'</span>':'')+'</td>'+
+  '<td data-l="calls"><div class="clips" data-clips="'+r.tgid+'"><button data-load="'+r.tgid+'">&#9654; recent</button></div></td>'+
+  '<td><div class="acts">'+(inf.alpha_tag?'<button data-acc="inferred" data-t="'+r.tgid+'">Accept guess</button>':'')+
+  (r.rr_alpha_tag?'<button data-acc="rr" data-t="'+r.tgid+'">Accept RR</button>':'')+
+  '<button data-edit="'+r.tgid+'">Edit</button></div></td></tr>'}).join('')||'<tr><td colspan="8" class="dim">nothing unlabelled — nice.</td></tr>'}
+function renderAll(){
+ $('all').innerHTML=rows.map(function(r){return '<tr><td data-l="TG" class="mono">'+r.tgid+'</td><td data-l="">'+esc(r.label)+' '+badge(r)+'</td>'+
+  '<td data-l="cat">'+esc(r.category)+'</td><td data-l="tag">'+esc(r.tag)+'</td><td data-l="hits">'+r.hits+'</td><td data-l="last">'+ago(r.last_heard)+'</td>'+
+  '<td><div class="acts"><button data-edit="'+r.tgid+'">Edit</button></div></td></tr>'}).join('')||'<tr><td colspan="7" class="dim">no matches</td></tr>'}
+document.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;
+ if(b.dataset.edit)return TgEdit.open(b.dataset.edit,function(){toast('saved');load()});
+ if(b.dataset.acc)return api(API+'talkgroups/'+b.dataset.t+'/accept',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({from:b.dataset.acc==='rr'?'rr':'inferred'})}).then(function(r){toast(r.tgid+' → '+r.label);load()}).catch(function(e){toast(e.message)});
+ if(b.dataset.load)return api(API+'talkgroups/'+b.dataset.load).then(function(d){
+  var box=document.querySelector('[data-clips="'+b.dataset.load+'"]');
+  box.innerHTML=(d.clips||[]).map(function(c,i){return '<button data-clip="'+c.id+'" title="'+esc(c.transcript||'')+'">&#9654;'+(i+1)+'</button>'}).join('')||'<span class="dim">no clips (pruned)</span>'}).catch(function(e){toast(e.message)});
+ if(b.dataset.clip){au.src=API+'clip/'+b.dataset.clip;au.play().catch(function(){});return}});
+['f-q','f-source','f-county','f-category','f-tag','f-days','f-dirty'].forEach(function(i){$(i).addEventListener(i==='f-q'?'input':'change',function(){clearTimeout(load._t);load._t=setTimeout(load,250)})});
+$('f-tag').innerHTML+=TgEdit.TAGS.map(function(t){return '<option>'+esc(t)+'</option>'}).join('');
+function loadRids(){api(API+'radios').then(function(d){
+ $('rids').innerHTML=d.radios.map(function(r){return '<tr><td data-l="RID" class="mono">'+r.rid+'</td>'+
+  '<td data-l="label"><input data-rid="'+r.rid+'" data-notes="'+esc(r.notes||'')+'" value="'+esc(r.label)+'" placeholder="label" maxlength="64" style="width:100%"></td>'+
+  '<td data-l="county">'+esc(r.inferred_agency||'')+'</td><td data-l="hits">'+r.hit_count+'</td>'+
+  '<td data-l="TGs">'+(r.talkgroups||[]).slice(0,4).map(function(t){return esc(t.label||t.tgid)+' <span class="dim">×'+t.count+'</span>'}).join(', ')+'</td>'+
+  '<td data-l="last">'+ago(r.last_heard)+'</td></tr>'}).join('')||'<tr><td colspan="6" class="dim">no radio IDs yet</td></tr>'}).catch(function(e){toast(e.message)})}
+$('rids').addEventListener('change',function(e){var i=e.target.closest('[data-rid]');if(!i)return;
+ api(API+'radios/'+i.dataset.rid,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:i.value,notes:i.dataset.notes||''})})
+  .then(function(){toast('RID '+i.dataset.rid+' saved')}).catch(function(e){toast(e.message)})});
+function loadStatus(){api(API+'talkgroups/status').then(function(s){
+ var r=s.rr,ls=r.last_sync;
+ $('rrstat').innerHTML=(r.configured?'API key configured'+(r.sid?' · MOSWIN sid '+esc(r.sid):''):'RR API: no app key — use CSV import')+
+  (ls?'<br>last import '+ago(ls.ts)+' ago via '+esc(ls.via)+': +'+ls.added+' added, '+ls.updated+' updated, '+ls.unchanged+' unchanged':'')+
+  (r.last_error?'<br><span class="mis">last error: '+esc(r.last_error.error)+'</span>':'');
+ $('syncnow').disabled=!r.configured||r.in_progress;
+ if(r.in_progress){$('rrstat').innerHTML+='<br>sync in progress&hellip;';clearTimeout(loadStatus._p);loadStatus._p=setTimeout(loadStatus,3000);loadStatus._was=true}
+ else if(loadStatus._was){loadStatus._was=false;toast(r.last_error&&(!ls||r.last_error.ts>=ls.ts)?'RR sync failed: '+r.last_error.error:'RR sync done')}
+ var g=s.git;$('gitstat').innerHTML='branch <span class="mono">'+esc(g.branch)+'</span> · '+(g.key_present?'deploy key present':'<span class="mis">no deploy key</span>')+
+  (g.last?'<br>last: '+esc(g.last.message)+' ('+ago(g.last.ts)+' ago)':'')+'<br><span class="dim">'+esc(s.overrides)+'</span>'}).catch(function(e){toast(e.message)})}
+function post(path,body,ctype){return api(API+path,{method:'POST',headers:{'Content-Type':ctype||'application/json'},body:body})}
+$('syncnow').onclick=function(){this.disabled=true;post('talkgroups/rr-sync','{}').then(function(d){if(d.started)toast('sync started')}).catch(function(e){toast(e.message)}).then(loadStatus,loadStatus)};
+$('importcsv').onclick=function(){var f=$('csvfile').files[0];if(!f)return toast('choose a CSV first');
+ f.text().then(function(t){return post('talkgroups/import',t,'text/csv')}).then(function(c){
+  toast('imported: +'+c.added+' added, '+c.updated+' updated, '+c.skipped.length+' skipped'+(c.skipped.length?' (line '+c.skipped[0].line+': '+c.skipped[0].error+')':''));loadStatus()}).catch(function(e){toast(e.message)})};
+$('markdirty').onclick=function(){if(confirm('Clear the dirty flag on every dirty talkgroup?'))post('talkgroups/mark-submitted',JSON.stringify({set:'dirty'})).then(function(d){toast(d.marked+' marked submitted')}).catch(function(e){toast(e.message)})};
+$('markdiff').onclick=function(){if(confirm('Mark every diff-vs-RR talkgroup as submitted?'))post('talkgroups/mark-submitted',JSON.stringify({set:'diff'})).then(function(d){toast(d.marked+' marked submitted')}).catch(function(e){toast(e.message)})};
+$('commit').onclick=function(){this.disabled=true;var b=this;post('talkgroups/commit','{}').then(function(d){toast(d.message)}).catch(function(e){toast(e.message)}).then(function(){b.disabled=false;loadStatus()})};
+function hashOpen(){var m=/#tg=(\d+)/.exec(location.hash);if(m)TgEdit.open(m[1],function(){toast('saved');load()})}
+window.addEventListener('hashchange',hashOpen);
+show('unknown');
+hashOpen();
+</script>
+</body></html>

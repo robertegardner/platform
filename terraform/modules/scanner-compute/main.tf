@@ -177,6 +177,16 @@ locals {
     p25_recorder_py         = file("${path.module}/p25_recorder.py")
     p25_archive_py          = file("${path.module}/p25_archive.py")
     p25_archive_html        = file("${path.module}/p25_archive.html")
+    moswin_inference_py     = file("${path.module}/moswin_inference.py")
+    tg_overrides_py         = file("${path.module}/tg_overrides.py")
+    tg_store_py             = file("${path.module}/tg_store.py")
+    tg_activity_py          = file("${path.module}/tg_activity.py")
+    rr_import_py            = file("${path.module}/rr_import.py")
+    tg_export_py            = file("${path.module}/tg_export.py")
+    tg_git_py               = file("${path.module}/tg_git.py")
+    tg_http_py              = file("${path.module}/tg_http.py")
+    tg_edit_js              = file("${path.module}/tg_edit.js")
+    p25_talkgroups_html     = file("${path.module}/p25_talkgroups.html")
   })
 }
 

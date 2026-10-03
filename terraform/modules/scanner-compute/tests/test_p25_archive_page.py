@@ -14,6 +14,9 @@ class PageTest(unittest.TestCase):
     def setUp(self):
         self.html = PAGE.read_text(encoding="utf-8")
 
+    def test_narrow_transcript_grid(self):
+        self.assertIn("@media(max-width:600px){.xl{grid-template-columns:4.6rem 1fr}.xl .tx{grid-column:1/-1}}", self.html)
+
     def test_required_ids(self):
         for i in ("tl", "q", "jump", "au", "xs", "keep", "results", "incidents", "keepdlg"):
             self.assertRegex(self.html, rf'id="{i}"', i)
@@ -42,6 +45,15 @@ class PageTest(unittest.TestCase):
             f.write(js)
         r = subprocess.run(["node", "--check", f.name], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_talkgroup_popover(self):
+        for i in ("pop", "chips"):
+            self.assertRegex(self.html, rf'id="{i}"', i)
+        self.assertIn('src="/archive/tg_edit.js"', self.html)
+        self.assertIn("function openPop(", self.html)
+        self.assertIn("data-tg=", self.html)
+        self.assertIn("TgEdit.open(", self.html)
+        self.assertIn("function renderChips(", self.html)
 
 
 if __name__ == "__main__":
