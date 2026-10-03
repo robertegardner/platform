@@ -42,8 +42,20 @@ def _rid(v):
 
 def aggregate(conn, batch=5000):
     last = int(tg_store.get_meta(conn, "agg_last_call_id", "0"))
-    rows = conn.execute("SELECT id, start_ts, end_ts, duration, tgid, radio FROM calls"
-                        " WHERE id>? ORDER BY id LIMIT ?", (last, batch)).fetchall()
+    last_start = float(tg_store.get_meta(conn, "agg_last_call_start", "0")) if last > 0 else 0.0
+
+    # Check if watermark row still exists with same timestamp (not reused)
+    where_clause = "WHERE id>?"
+    where_args = [last]
+    if last > 0:
+        wm_row = conn.execute("SELECT start_ts FROM calls WHERE id=?", (last,)).fetchone()
+        if wm_row is None or wm_row["start_ts"] != last_start:
+            # Watermark row is gone or reused → use fallback to catch both old-but-newer and new rows
+            where_clause = "WHERE id>? OR (id<=? AND start_ts>?)"
+            where_args = [last, last, last_start]
+
+    rows = conn.execute(f"SELECT id, start_ts, end_ts, duration, tgid, radio FROM calls"
+                        f" {where_clause} ORDER BY id LIMIT ?", where_args + [batch]).fetchall()
     if not rows:
         return {"calls": 0, "new_tgids": []}
     new = []
@@ -64,6 +76,7 @@ def aggregate(conn, batch=5000):
                 if t is not None:
                     conn.execute(_LINK, (t, rid, r["start_ts"]))
         tg_store.set_meta(conn, "agg_last_call_id", rows[-1]["id"])
+        tg_store.set_meta(conn, "agg_last_call_start", rows[-1]["start_ts"])
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")

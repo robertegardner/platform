@@ -106,6 +106,60 @@ class AggTest(unittest.TestCase):
         self.assertEqual(sum(r[0] for r in self.conn.execute(
             "SELECT hits FROM talkgroup_activity")), 200)
 
+    def test_table_emptied_then_reused_ids(self):
+        # Insert 3 calls, aggregate
+        self.add(NOW, 4241, "88124")
+        self.add(NOW + 1, 4241, "88124")
+        self.add(NOW + 2, 4241, "88124")
+        r1 = ta.aggregate(self.conn)
+        self.assertEqual(r1["calls"], 3)
+        self.assertEqual(self.act(4241)["hits"], 3)
+
+        # Delete ALL calls (simulates 7-day prune emptying the table)
+        self.conn.execute("DELETE FROM calls")
+
+        # Insert 2 new calls (SQLite reuses IDs 1, 2)
+        self.add(NOW + 100, 4241, "88124")
+        self.add(NOW + 101, 4241, "88124")
+
+        # Aggregate again → should find both new calls
+        r2 = ta.aggregate(self.conn)
+        self.assertEqual(r2["calls"], 2)
+        self.assertEqual(r2["new_tgids"], [])
+        self.assertEqual(self.act(4241)["hits"], 5)  # 3 + 2
+
+        # Third aggregate finds nothing (idempotent)
+        r3 = ta.aggregate(self.conn)
+        self.assertEqual(r3["calls"], 0)
+        self.assertEqual(self.act(4241)["hits"], 5)
+
+    def test_watermark_row_pruned_normally(self):
+        # Insert 3 calls
+        self.add(NOW, 4241, "88124")
+        self.add(NOW + 1, 4242, "88124")
+        self.add(NOW + 2, 4243, "88124")
+        r1 = ta.aggregate(self.conn)
+        self.assertEqual(r1["calls"], 3)
+
+        # Simulate normal prune: delete oldest 2 calls, keep watermark row and newer row
+        # Watermark row is the one with id=3
+        self.conn.execute("DELETE FROM calls WHERE id IN (1, 2)")
+
+        # Add new calls with higher IDs
+        self.add(NOW + 10, 4244, "88124")
+        self.add(NOW + 11, 4245, "88124")
+
+        # Aggregate should find the 2 new calls
+        r2 = ta.aggregate(self.conn)
+        self.assertEqual(r2["calls"], 2)
+        self.assertEqual(r2["new_tgids"], [4244, 4245])
+
+        # Verify no double-counting: only 4244 and 4245 have hits=1
+        for tgid in [4241, 4242, 4243]:
+            self.assertEqual(self.act(tgid)["hits"], 1)
+        for tgid in [4244, 4245]:
+            self.assertEqual(self.act(tgid)["hits"], 1)
+
 
 class EncryptedTest(unittest.TestCase):
     def setUp(self):
