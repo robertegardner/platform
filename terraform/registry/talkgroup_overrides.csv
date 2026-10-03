@@ -1,0 +1,9 @@
+tgid,alpha_tag,description,category,tag,mode,confidence,notes
+4206,CGPD Events,,Police,,,100,migrated from tags TSV
+4229,Jackson PD,,Police,,,100,migrated from tags TSV
+4237,Sheriff / Law Disp,,Police,,,100,migrated from tags TSV
+4242,Fire Paging,,Fire,,,100,migrated from tags TSV
+4244,SEMO Univ Police,,Police,,,100,migrated from tags TSV
+4246,Region E HSRT,,Interop,,,100,migrated from tags TSV
+4249,Fire Dispatch,,Fire,,,100,migrated from tags TSV
+4250,CGPD SWAT,,Police,,,100,migrated from tags TSV
