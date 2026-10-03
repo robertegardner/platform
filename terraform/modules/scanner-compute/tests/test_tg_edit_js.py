@@ -17,6 +17,10 @@ class EditJsTest(unittest.TestCase):
                   "maxlength=\"32\"", "16"):
             self.assertIn(s, self.js, s)
 
+    def test_inferred_prefill(self):
+        self.assertIn("replace(/\\?$/", self.js)
+        self.assertIn("rr_mode", self.js)
+
     def test_no_absolute_api_urls(self):
         self.assertNotRegex(self.js, r"https?://[^\"' ]*/api/")
 

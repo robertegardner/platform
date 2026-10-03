@@ -29,6 +29,13 @@ class TgPageTest(unittest.TestCase):
     def test_only_relative_api_urls(self):
         self.assertNotRegex(self.html, r"https?://[^\"' ]*/api/")
 
+    def test_fix_round_1(self):
+        self.assertIn("data-notes", self.html)
+        self.assertIn("hashchange", self.html)
+        self.assertNotRegex(self.html, r"<a[^>]*>\s*<button")
+        self.assertIn('class="btn" download', self.html)
+        self.assertRegex(self.html, r'id="syncnow" disabled')
+
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_script_parses(self):
         js = "\n".join(re.findall(r"<script>(.*?)</script>", self.html, re.S))

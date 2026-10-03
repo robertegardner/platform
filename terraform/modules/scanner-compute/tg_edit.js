@@ -25,17 +25,22 @@ function open(tgid,onSaved){
  api('/api/archive/talkgroups/'+encodeURIComponent(tgid)).then(function(t){render(d,t,onSaved)})
   .catch(function(e){d.innerHTML='<p class="err">'+esc(e.message)+'</p><div class="acts"><button onclick="this.closest(\'dialog\').close()">close</button></div>'})}
 function render(d,t,onSaved){
- var user=t.source==='user',v=function(k){return user?(t[k]||''):''},inf=t.inferred||{};
- var tagOpts='<option value=""></option>'+TAGS.map(function(x){return'<option'+(x===(user?t.tag:'')?' selected':'')+'>'+esc(x)+'</option>'}).join('');
- if(user&&t.tag&&TAGS.indexOf(t.tag)<0)tagOpts+='<option selected>'+esc(t.tag)+'</option>';
+ var user=t.source==='user',inf=t.inferred||{},pre={};
+ if(user){pre={alpha_tag:t.alpha_tag,description:t.description,category:t.category,tag:t.tag,mode:t.mode,notes:t.notes}}
+ else if(t.rr_alpha_tag){pre={alpha_tag:t.rr_alpha_tag,description:t.rr_description,category:t.rr_category,tag:t.rr_tag,mode:t.rr_mode}}
+ else if(inf.alpha_tag){pre={alpha_tag:String(inf.alpha_tag).replace(/\?$/,''),description:String(inf.description||'').replace(/ \(inferred\)$/,''),category:inf.category,tag:inf.tag}}
+ else if(t.source==='rr'){pre={alpha_tag:t.label}}
+ var v=function(k){return pre[k]||''};
+ var tagOpts='<option value=""></option>'+TAGS.map(function(x){return'<option'+(x===v('tag')?' selected':'')+'>'+esc(x)+'</option>'}).join('');
+ if(v('tag')&&TAGS.indexOf(v('tag'))<0)tagOpts+='<option selected>'+esc(v('tag'))+'</option>';
  var modes=['','D','DE','A'].map(function(m){return'<option'+(m===v('mode')?' selected':'')+'>'+m+'</option>'}).join('');
  d.innerHTML='<form method="dialog">'+
   '<strong>TG '+esc(t.tgid)+' &middot; 0x'+Number(t.tgid).toString(16)+'</strong>'+
   '<span style="color:var(--dim,#9a9ea6);font-size:.85rem">now: '+esc(t.label)+' ['+esc(t.source)+' '+esc(t.confidence)+'%]'+
   (inf.alpha_tag?' &middot; inferred: '+esc(inf.alpha_tag):'')+'</span>'+
-  '<label>Alpha tag <span id="te-n"></span><input id="te-alpha" maxlength="32" required value="'+esc(v('alpha_tag')||(t.source==='rr'?t.label:''))+'">'+rrNote(v('alpha_tag'),t.rr_alpha_tag)+'</label>'+
+  '<label>Alpha tag <span id="te-n"></span><input id="te-alpha" maxlength="32" required value="'+esc(v('alpha_tag'))+'">'+rrNote(v('alpha_tag'),t.rr_alpha_tag)+'</label>'+
   '<label>Description<input id="te-desc" maxlength="200" value="'+esc(v('description'))+'">'+rrNote(v('description'),t.rr_description)+'</label>'+
-  '<label>Category<input id="te-cat" maxlength="100" value="'+esc(v('category')||(inf.category||''))+'">'+rrNote(v('category'),t.rr_category)+'</label>'+
+  '<label>Category<input id="te-cat" maxlength="100" value="'+esc(v('category'))+'">'+rrNote(v('category'),t.rr_category)+'</label>'+
   '<div class="row"><label>Tag<select id="te-tag">'+tagOpts+'</select>'+rrNote(v('tag'),t.rr_tag)+'</label>'+
   '<label>Mode<select id="te-mode">'+modes+'</select></label>'+
   '<label>Confidence<input id="te-conf" type="number" min="0" max="100" value="'+esc(user?(t.confidence):100)+'"></label></div>'+
