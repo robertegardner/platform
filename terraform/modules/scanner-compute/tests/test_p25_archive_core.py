@@ -289,5 +289,43 @@ class TalkgroupTest(unittest.TestCase):
         self.assertEqual(len(tg), 3)
 
 
+class TgTickTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        (base / "tags.tsv").write_text("")
+        self.cfg = pa.Cfg(base, str(base / "a.db"), base / "h.jsonl", base / "tags.tsv",
+                          base / "p.html", events=base / "ev.jsonl")
+        pa.tg_bootstrap(self.cfg)
+        self.conn = p25_db.connect(self.cfg.db_path, init=False)
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def test_first_heard_publishes_and_logs(self):
+        p25_db.insert_call(self.conn, 100.0, 102.0, 2.0, 4241, "TG 4241", "88124", "/x.mp3")
+        with mock.patch.object(pa, "log") as lg:
+            pa.tg_tick(self.cfg, self.conn, {}, 200.0)
+        self.assertIn("4241\tCape TG?\tinferred", self.cfg.tags.read_text())
+        self.assertTrue(any("first heard 4241" in c.args[0] for c in lg.call_args_list))
+
+    def test_mismatch_logged_once(self):
+        for i in range(6):
+            p25_db.insert_call(self.conn, 100.0 + i, 101.0 + i, 1.0, 4241, "TG", "99556", "/x")
+        state = {}
+        with mock.patch.object(pa, "log") as lg:
+            pa.tg_tick(self.cfg, self.conn, state, 200.0)
+            pa.tg_tick(self.cfg, self.conn, state, 230.0)
+        msgs = [c.args[0] for c in lg.call_args_list if "mismatch" in c.args[0]]
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("Scott", msgs[0])
+
+    def test_rr_sync_skipped_without_key(self):
+        with mock.patch.object(pa.rr_import, "fetch_moswin") as f:
+            pa.tg_tick(self.cfg, self.conn, {}, 200.0)
+        f.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

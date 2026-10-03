@@ -35,6 +35,10 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import p25_db  # noqa: E402
+import rr_import  # noqa: E402
+import tg_activity  # noqa: E402
+import tg_overrides  # noqa: E402
+import tg_store  # noqa: E402
 
 BASE = Path(os.environ.get("P25ARCH_DIR", "/var/lib/p25-archive"))
 PORT = int(os.environ.get("P25ARCH_PORT", "8083"))
@@ -50,6 +54,22 @@ TGID_TAGS = Path(os.environ.get("TGID_TAGS", "/opt/scanner-compute/moswin-tgid-t
 HTML_PATH = Path(os.environ.get("P25ARCH_HTML",
                                 os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                              "p25_archive.html")))
+TG_HTML_PATH = Path(os.environ.get("P25ARCH_TG_HTML", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "p25_talkgroups.html")))
+TG_JS_PATH = Path(os.environ.get("P25ARCH_TG_JS", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "tg_edit.js")))
+TG_OVERRIDES = os.environ.get("TG_OVERRIDES")            # default: <base>/talkgroup_overrides.csv
+RID_OVERRIDES = os.environ.get("RID_OVERRIDES")          # default: <base>/rid_overrides.csv
+INFER_ENABLED = os.environ.get("INFER_ENABLED", "true").lower() not in ("0", "false", "no")
+RR_ENV = os.environ.get("RR_ENV", "/etc/scanner-compute/rr.env")
+RR_SYNC_DAYS = float(os.environ.get("RR_SYNC_DAYS", "7"))
+RR_ZIP = os.environ.get("RR_ZIP", "63701")
+RR_SID = os.environ.get("RR_SID") or None
+EVENTS_PATH = os.environ.get("EVENTS_PATH", "/var/lib/scanner-compute/call-events.jsonl")
+TG_GIT = {"repo": os.environ.get("TG_GIT_REPO", "/var/lib/p25-archive/git"),
+          "url": os.environ.get("TG_GIT_URL", "git@github.com:robertegardner/platform.git"),
+          "key": os.environ.get("TG_GIT_KEY", "/etc/scanner-compute/p25-deploy_key"),
+          "branch": os.environ.get("TG_GIT_BRANCH", "talkgroup-overrides")}
 MIN_TRANSCRIBE_SEC = 1.0
 MAX_ATTEMPTS = 3
 WHISPER_COOLDOWN = 60
@@ -347,9 +367,89 @@ def load_talkgroups(path=TGID_TAGS):
 
 # ---- HTTP ------------------------------------------------------------------
 class Cfg:
-    def __init__(self, base, db_path, history, tags, html):
+    def __init__(self, base, db_path, history, tags, html, tg_overrides_path=None,
+                 rid_overrides_path=None, infer=True, events=None, rr_env=None, tg_html=None,
+                 tg_js=None, git=None):
         self.base, self.db_path = Path(base), str(db_path)
         self.history, self.tags, self.html = Path(history), Path(tags), Path(html)
+        self.tg_over = tg_overrides.OverrideFile(
+            tg_overrides_path or self.base / "talkgroup_overrides.csv", tg_overrides.TG_FIELDS)
+        self.rid_over = tg_overrides.OverrideFile(
+            rid_overrides_path or self.base / "rid_overrides.csv", tg_overrides.RID_FIELDS)
+        self.infer = infer
+        self.events = Path(events) if events else None
+        self.rr_env = rr_env or str(self.base / "rr.env")
+        self.tg_html = Path(tg_html) if tg_html else self.html.with_name("p25_talkgroups.html")
+        self.tg_js = Path(tg_js) if tg_js else self.html.with_name("tg_edit.js")
+        self.git = git or {"repo": str(self.base / "git"), "url": "", "key": None,
+                           "branch": "talkgroup-overrides"}
+
+    def store(self, conn):
+        return tg_store.TgStore(conn, self.tg_over, self.rid_over, self.infer, self.tags)
+
+
+def tg_bootstrap(cfg):
+    conn = p25_db.connect(cfg.db_path)
+    try:
+        tg_store.init(conn)
+        n = tg_overrides.migrate_tags_tsv(cfg.tags, cfg.tg_over)
+        if n is not None:
+            log(f"tg: migrated {n} hand label(s) from {cfg.tags} -> {cfg.tg_over.path}")
+        cfg.store(conn).after_change()
+    finally:
+        conn.close()
+
+
+def tg_tick(cfg, conn, state, now):
+    store = cfg.store(conn)
+    changed = False
+    while True:
+        r = tg_activity.aggregate(conn)
+        for t in r["new_tgids"]:
+            log(f"tg: first heard {t} ({store.resolve(t)['label']})")
+            changed = True
+        if not r["calls"]:
+            break
+    if cfg.events:
+        tg_activity.ingest_encrypted(conn, cfg.events)
+    seen = state.setdefault("mismatch", {})
+    for row in store.rows():
+        m = row["mismatch"]
+        key = (m["observed"] if m else None)
+        if seen.get(row["tgid"]) != key:
+            if m:
+                log(f"tg: mismatch {row['tgid']} prefix={m['expected']} RIDs mostly"
+                    f" {m['observed']} ({m['share']:.0%})")
+            seen[row["tgid"]] = key
+    last = float(tg_store.get_meta(conn, "rr_last_sync_ts", "0"))
+    if now - last >= RR_SYNC_DAYS * 86400:
+        client = rr_import.client_from_env(cfg.rr_env)
+        if client:
+            try:
+                rows = rr_import.fetch_moswin(client, conn, RR_ZIP, RR_SID)
+                c = store.rr_apply(rows, now)
+                tg_store.set_meta(conn, "rr_last_sync", json.dumps(dict(c, ts=now, via="api")))
+                log(f"tg: RR sync added={c['added']} updated={c['updated']}"
+                    f" unchanged={c['unchanged']}")
+                changed = False                  # rr_apply already published
+            except rr_import.RRError as e:
+                tg_store.set_meta(conn, "rr_last_error", json.dumps({"ts": now, "error": str(e)}))
+                log(f"tg: RR sync failed: {e}")
+            tg_store.set_meta(conn, "rr_last_sync_ts", now)
+    if changed:
+        store.after_change()
+
+
+def tg_loop(cfg, stop, period=30):
+    conn, state = None, {}
+    while not stop.is_set():
+        try:
+            if conn is None:
+                conn = p25_db.connect(cfg.db_path, init=False)
+            tg_tick(cfg, conn, state, time.time())
+        except Exception as e:  # noqa: BLE001
+            log(f"tg loop: {e}")
+        stop.wait(period)
 
 
 def _float(v, default=None):
@@ -474,8 +574,13 @@ class Handler(BaseHTTPRequestHandler):
                     t0, t1 = _range(q, now)
                     tg = [int(x) for x in q.get("tg", [""])[0].split(",")
                           if re.fullmatch(r"\d+", x.strip(), re.ASCII)]
-                    return self._json(200, {"from": t0, "to": t1,
-                                            "calls": p25_db.calls_between(conn, t0, t1, tg or None)})
+                    calls = p25_db.calls_between(conn, t0, t1, tg or None)
+                    res = cfg.store(conn).resolve_all()
+                    for c in calls:
+                        lr = res.get(c["tgid"]) if c["tgid"] is not None else None
+                        c["label"] = lr["label"] if lr else c["talkgroup"]
+                        c["label_source"] = lr["source"] if lr else None
+                    return self._json(200, {"from": t0, "to": t1, "calls": calls})
                 if r == "search":
                     limit = int(min(500, max(1, _float(q.get("limit", ["50"])[0], 50))))
                     text = q.get("q", [""])[0]
@@ -484,7 +589,12 @@ class Handler(BaseHTTPRequestHandler):
                     t0, t1 = _range(q, now)
                     return self._json(200, coverage(conn, cfg.base, t0, t1, cfg.history, now))
                 if r == "talkgroups":
-                    return self._json(200, load_talkgroups(cfg.tags))
+                    res = cfg.store(conn).resolve_all()
+                    return self._json(200, {str(t): {"name": v["label"], "label": v["label"],
+                                                     "source": v["source"],
+                                                     "confidence": v["confidence"],
+                                                     "category": v["group"], "group": v["group"]}
+                                            for t, v in res.items()})
                 if r == "incidents":
                     return self._json(200, {"incidents": p25_db.list_incidents(conn)})
                 if r == "continuous":
@@ -569,6 +679,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def make_server(cfg, bind=BIND, port=PORT):
     p25_db.connect(cfg.db_path).close()          # ensure schema before serving
+    tg_bootstrap(cfg)
     srv = ThreadingHTTPServer((bind, port), Handler)
     srv.daemon_threads = True
     srv.cfg = cfg
@@ -612,12 +723,16 @@ def prune_loop(cfg, stop):
 def main():
     for sub in ("clips", "continuous", "incidents"):
         (BASE / sub).mkdir(parents=True, exist_ok=True)
-    cfg = Cfg(BASE, p25_db.DB_PATH, R2_HISTORY, TGID_TAGS, HTML_PATH)
+    cfg = Cfg(BASE, p25_db.DB_PATH, R2_HISTORY, TGID_TAGS, HTML_PATH,
+              tg_overrides_path=TG_OVERRIDES, rid_overrides_path=RID_OVERRIDES,
+              infer=INFER_ENABLED, events=EVENTS_PATH, rr_env=RR_ENV, tg_html=TG_HTML_PATH,
+              tg_js=TG_JS_PATH, git=TG_GIT)
     srv = make_server(cfg)
     stop = threading.Event()
     threading.Thread(target=transcribe_loop, args=(cfg, stop), daemon=True,
                      name="transcribe").start()
     threading.Thread(target=prune_loop, args=(cfg, stop), daemon=True, name="prune").start()
+    threading.Thread(target=tg_loop, args=(cfg, stop), daemon=True, name="talkgroups").start()
     log(f"serving {BIND}:{PORT}, archive {BASE}, whisper {WHISPER_URL or '(none)'}")
     try:
         srv.serve_forever()
