@@ -7,10 +7,12 @@ key -> disabled; CSV import still works. Respect RR terms: one sync per
 RR_SYNC_DAYS, results cached in archive.db, no polling.
 """
 import csv
+import http.client
 import io
 import os
 import re
 import sys
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
@@ -37,25 +39,29 @@ def parse_csv(text):
     text = (text or "").lstrip("﻿")
     rows, skipped = [], []
     reader = csv.reader(io.StringIO(text))
-    cols, line = None, 0
+    cols = None
     for rec in reader:
-        line += 1
         if not rec or not any(c.strip() for c in rec):
             continue
         if cols is None:
             mapped = [_HEADER_MAP.get(c.strip().lower()) for c in rec]
-            if "tgid" in mapped and not rec[0].strip().isdigit():
+            if "tgid" in mapped and not rec[0].strip().isascii() or not rec[0].strip().isdecimal():
                 cols = mapped
                 continue
             cols = COLUMNS
         d = {k: rec[i].strip() for i, k in enumerate(cols) if k and i < len(rec)}
-        if not d.get("tgid", "").isdigit():
-            skipped.append({"line": line, "error": "Decimal is not a number"})
+        tgid_str = d.get("tgid", "")
+        if not tgid_str.isascii() or not tgid_str.isdecimal():
+            skipped.append({"line": reader.line_num, "error": "Decimal is not a number"})
+            continue
+        tgid = int(tgid_str)
+        if tgid < 1 or tgid > 65535:
+            skipped.append({"line": reader.line_num, "error": "Decimal out of range 1-65535"})
             continue
         if not d.get("alpha_tag"):
-            skipped.append({"line": line, "error": "Alpha Tag empty"})
+            skipped.append({"line": reader.line_num, "error": "Alpha Tag empty"})
             continue
-        rows.append({"tgid": int(d["tgid"]), "alpha_tag": d["alpha_tag"][:32],
+        rows.append({"tgid": tgid, "alpha_tag": d["alpha_tag"][:32],
                      "mode": _norm_mode(d.get("mode")),
                      "description": d.get("description", "")[:200],
                      "tag": d.get("tag", "")[:50], "category": d.get("category", "")[:100]})
@@ -70,8 +76,15 @@ def load_creds(path):
                 line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue
+                if line.startswith("export "):
+                    line = line[7:].strip()
                 k, v = line.split("=", 1)
-                out[k.strip()] = v.strip().strip("'\"")
+                v = v.strip()
+                # Strip only ONE matching pair of quotes
+                if (v.startswith('"') and v.endswith('"') and len(v) >= 2) or \
+                   (v.startswith("'") and v.endswith("'") and len(v) >= 2):
+                    v = v[1:-1]
+                out[k.strip()] = v
     except OSError:
         return None
     if all(out.get(k) for k in ("RR_USER", "RR_PASS", "RR_APP_KEY")):
@@ -116,7 +129,25 @@ class RRClient:
             "User-Agent": "p25-archive/1.0 (homelab scanner)"})
         try:
             with self.opener(req, timeout=60) as resp:
-                root = ET.fromstring(resp.read())
+                data = resp.read(20 * 1024 * 1024 + 1)
+                if len(data) > 20 * 1024 * 1024:
+                    raise RRError(f"{method}: response too large")
+                root = ET.fromstring(data)
+        except urllib.error.HTTPError as e:
+            # RR returns faults with HTTP 500; parse the body for Fault
+            try:
+                fault_data = e.read(20 * 1024 * 1024 + 1)
+                if len(fault_data) > 20 * 1024 * 1024:
+                    raise RRError(f"{method}: HTTP {e.code} (response too large)")
+                fault_root = ET.fromstring(fault_data)
+                fault = _find(fault_root, "Fault")
+                if fault:
+                    raise RRError(f"{method}: {_text(fault[0], 'faultstring') or 'SOAP fault'}")
+            except ET.ParseError:
+                pass
+            raise RRError(f"{method}: HTTP {e.code}") from e
+        except http.client.HTTPException as e:
+            raise RRError(f"{method}: {e}") from e
         except ET.ParseError as e:
             raise RRError(f"{method}: bad XML ({e})") from e
         except OSError as e:
@@ -134,7 +165,7 @@ class RRClient:
         c = self.call("getCountyInfo", [("ctid", ctid)])
         for item in _find(c, "item"):
             name, sid = _text(item, "sName"), _text(item, "sid")
-            if sid.isdigit() and MOSWIN_RE.search(name):
+            if sid.isascii() and sid.isdecimal() and MOSWIN_RE.search(name):
                 return int(sid)
         raise RRError("MOSWIN not in this county's trunked-system list; set RR_SID")
 
@@ -150,10 +181,13 @@ class RRClient:
         rows = []
         for item in _find(tgs, "item"):
             dec = _text(item, "tgDec")
-            if not dec.isdigit():
+            if not dec.isascii() or not dec.isdecimal():
+                continue
+            tgid = int(dec)
+            if tgid < 1 or tgid > 65535:
                 continue
             tag_ids = [e.text.strip() for e in _find(item, "tagId") if e.text]
-            rows.append({"tgid": int(dec), "alpha_tag": _text(item, "tgAlpha")[:32],
+            rows.append({"tgid": tgid, "alpha_tag": _text(item, "tgAlpha")[:32],
                          "mode": _norm_mode(_text(item, "tgMode")),
                          "description": _text(item, "tgDescr")[:200],
                          "tag": tag_names.get(tag_ids[0], "") if tag_ids else "",

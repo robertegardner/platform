@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -50,6 +51,24 @@ class CsvTest(unittest.TestCase):
     def test_empty(self):
         self.assertEqual(rr.parse_csv(""), ([], []))
 
+    def test_unicode_digits_skipped(self):
+        rows, sk = rr.parse_csv(RR_HDR + "²,1,X,D,,,\n4203,106b,Y,D,,,\n")
+        self.assertEqual([r["tgid"] for r in rows], [4203])
+        self.assertEqual(len(sk), 1)
+        self.assertIn("not a number", sk[0]["error"])
+
+    def test_tgid_out_of_range(self):
+        rows, sk = rr.parse_csv(RR_HDR + "0,1,Zero,D,,,\n4203,106b,Good,D,,,\n70000,1,Big,D,,,\n")
+        self.assertEqual([r["tgid"] for r in rows], [4203])
+        errors = [s["error"] for s in sk]
+        self.assertIn("Decimal out of range 1-65535", errors)
+
+    def test_multiline_description_line_numbers(self):
+        csv_text = RR_HDR + '4203,106b,Cape,"D","Line\nOne",Tag,Cat\n4229,1085,PD,D,Desc,Tag,Cat\n'
+        rows, sk = rr.parse_csv(csv_text)
+        self.assertEqual([r["tgid"] for r in rows], [4203, 4229])
+        self.assertEqual(sk, [])
+
 
 class CredsTest(unittest.TestCase):
     def test_load(self):
@@ -64,6 +83,19 @@ class CredsTest(unittest.TestCase):
         finally:
             os.unlink(f.name)
         self.assertIsNone(rr.load_creds("/nonexistent"))
+
+    def test_creds_quote_handling(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as f:
+            f.write('export RR_USER=alice\n')
+            f.write('RR_PASS=p"x"\n')
+            f.write('RR_APP_KEY="ab"\n')
+        try:
+            creds = rr.load_creds(f.name)
+            self.assertEqual(creds["RR_USER"], "alice")
+            self.assertEqual(creds["RR_PASS"], 'p"x"')
+            self.assertEqual(creds["RR_APP_KEY"], "ab")
+        finally:
+            os.unlink(f.name)
 
 
 def env(body):
@@ -143,6 +175,15 @@ class SoapTest(unittest.TestCase):
         self.assertFalse(any("getZipcodeInfo" in s for s in self.sent[n:]))
         conn.close()
         tmp.cleanup()
+
+    def test_http_500_fault(self):
+        fault = env("<SOAP-ENV:Fault><faultcode>x</faultcode><faultstring>Invalid appKey"
+                    "</faultstring></SOAP-ENV:Fault>")
+        def opener_500(req, timeout=None):
+            raise urllib.error.HTTPError("http://test", 500, "Server Error", {}, io.BytesIO(fault))
+        c = rr.RRClient("u", "p", "k", opener=opener_500)
+        with self.assertRaisesRegex(rr.RRError, "Invalid appKey"):
+            c.call("getTag", [])
 
 
 if __name__ == "__main__":
