@@ -3,9 +3,9 @@ platform-managed — terraform re-apply rewrites it.
 
 Source: RadioReference wiki, "MOSWIN Talkgroup Blocks"
   https://wiki.radioreference.com/index.php/MOSWIN_Talkgroup_Blocks
-(fetched 2026-10-03). VERIFY against RR: the page has known oddities (72xx is
-listed for both St. Louis City and Ste. Genevieve; a "2200xxx" St. Louis City
-block is assumed to be a typo for 220xxx). Edit BLOCKS freely.
+(fetched 2026-10-03). Verified against RR table ground truth. St. Louis City has
+no talkgroup prefix but has RID blocks; these are stored with prefix=None.
+The literal "2200xxx" RID block is kept as-is from the page. Edit BLOCKS freely.
 
 Inference is LOW confidence by design: counties don't all follow the suffix
 template, and statewide/regional talkgroups have no county prefix.
@@ -47,10 +47,6 @@ BLOCKS = [
     (70, "St. Francois", 3, "C", ["70xxx"]),
     (71, "St. Louis", 3, "C", ["71xxx", "72xxx", "73xxx", "74xxx", "75xxx", "76xxx",
                                "77xxx", "78xxx", "79xxx", "80xxx"]),
-    (72, "St. Louis City", 3, "C", ["200xxx", "201xxx", "202xxx", "204xxx", "205xxx",
-                                    "206xxx", "207xxx", "208xxx", "209xxx", "210xxx",
-                                    "212xxx", "215xxx", "216xxx", "217xxx", "218xxx",
-                                    "2200xxx", "221xxx", "222xxx", "223xxx"]),
     (72, "Ste. Genevieve", 3, "C", ["82xxx"]),
     (73, "Stoddard", 3, "E", ["100xxx"]),
     (74, "Texas", 3, "G", ["114xxx"]),
@@ -133,6 +129,10 @@ BLOCKS = [
     (312, "Vernon", 1, "D", []),
     (313, "Webster", 1, "D", ["1136xxx"]),
     (314, "Worth", 5, "H", []),
+    (None, "St. Louis City", 3, "C", ["200xxx", "201xxx", "202xxx", "204xxx", "205xxx",
+                                      "206xxx", "207xxx", "208xxx", "209xxx", "210xxx",
+                                      "212xxx", "215xxx", "216xxx", "217xxx", "218xxx",
+                                      "2200xxx", "221xxx", "222xxx", "223xxx"]),
 ]
 
 # Short forms so "<abbr> <role>?" fits RR's 16-char alpha tag.
@@ -168,7 +168,8 @@ def _parse_block(b):
 _TG = {}
 _RID = []          # (width, lo, hi, county)
 for _prefix, _county, _zone, _region, _rids in BLOCKS:
-    _TG.setdefault(_prefix, []).append(_county)
+    if _prefix is not None:  # Skip entries with None prefix (e.g., St. Louis City)
+        _TG.setdefault(_prefix, []).append(_county)
     for _b in _rids:
         _lo, _hi = _parse_block(_b)
         _RID.append((_hi - _lo, _lo, _hi, _county))

@@ -2,6 +2,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import moswin_inference as mi  # noqa: E402
@@ -25,11 +26,20 @@ class TgTest(unittest.TestCase):
     def test_five_digit_prefix(self):
         self.assertEqual(mi.infer_tg(26903)["county"], "Greene")
 
-    def test_72xx_collision(self):
+    def test_7203_is_ste_genevieve(self):
+        # 7203 is prefix 72, which is only Ste. Genevieve (no real collision)
         r = mi.infer_tg(7203)
-        self.assertEqual(r["county"], "St. Louis City/Ste. Genevieve")
-        self.assertEqual(r["confidence"], 25)
-        self.assertEqual(set(mi.tg_counties(7203)), {"Ste. Genevieve", "St. Louis City"})
+        self.assertEqual(r["county"], "Ste. Genevieve")
+        self.assertEqual(r["confidence"], 40)
+        self.assertEqual(set(mi.tg_counties(7203)), {"Ste. Genevieve"})
+
+    def test_collision_with_mock(self):
+        # Test multi-county collision behavior via mocking
+        with mock.patch.dict(mi._TG, {72: ["Ste. Genevieve", "St. Louis City"]}):
+            r = mi.infer_tg(7203)
+            self.assertEqual(r["county"], "Ste. Genevieve/St. Louis City")
+            self.assertEqual(r["confidence"], 25)
+            self.assertEqual(set(mi.tg_counties(7203)), {"Ste. Genevieve", "St. Louis City"})
 
     def test_statewide(self):
         for t in (55, 57, 3412, 3525):
@@ -83,7 +93,9 @@ class MismatchTest(unittest.TestCase):
         self.assertIsNone(mi.mismatch(55, {99556: 50}))
 
     def test_collision_either_county_ok(self):
-        self.assertIsNone(mi.mismatch(7203, {82001: 20}))       # Ste. Genevieve RIDs
+        # When a TG is a collision, RIDs from either county should not trigger a mismatch
+        with mock.patch.dict(mi._TG, {72: ["Ste. Genevieve", "St. Louis City"]}):
+            self.assertIsNone(mi.mismatch(7203, {82001: 20}))       # Ste. Genevieve RID
 
 
 if __name__ == "__main__":
