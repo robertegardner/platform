@@ -45,7 +45,8 @@ def parse_csv(text):
             continue
         if cols is None:
             mapped = [_HEADER_MAP.get(c.strip().lower()) for c in rec]
-            if "tgid" in mapped and not rec[0].strip().isascii() or not rec[0].strip().isdecimal():
+            first = rec[0].strip()
+            if "tgid" in mapped and not (first.isascii() and first.isdecimal()):
                 cols = mapped
                 continue
             cols = COLUMNS

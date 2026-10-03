@@ -69,6 +69,25 @@ class CsvTest(unittest.TestCase):
         self.assertEqual([r["tgid"] for r in rows], [4203, 4229])
         self.assertEqual(sk, [])
 
+    def test_headerless_csv_unicode_digit_first_cell(self):
+        """Headerless CSV with ² in first cell: skip line 1, import line 2"""
+        rows, sk = rr.parse_csv('²,1,X,D,,,\n4203,1,Y,D,,,\n')
+        self.assertEqual([r["tgid"] for r in rows], [4203])
+        self.assertEqual([s["line"] for s in sk], [1])
+
+    def test_headerless_csv_alpha_first_cell(self):
+        """Headerless CSV with abc in first cell: skip line 1, import line 2"""
+        rows, sk = rr.parse_csv('abc,1,X,D,,,\n4203,1,Y,D,,,\n')
+        self.assertEqual([r["tgid"] for r in rows], [4203])
+        self.assertEqual([s["line"] for s in sk], [1])
+
+    def test_multiline_then_bad_row_line_numbers(self):
+        """Bad row after multiline quoted field: line_num is physical line where record ends"""
+        csv_text = RR_HDR + '4203,106b,Cape,"D","Line\nOne",Tag,Cat\nabc,1,Bad,D,,,\n4229,1085,Good,D,,,\n'
+        rows, sk = rr.parse_csv(csv_text)
+        self.assertEqual([r["tgid"] for r in rows], [4203, 4229])
+        self.assertEqual([s["line"] for s in sk], [4])  # Bad row is on line 4 (after multiline record)
+
 
 class CredsTest(unittest.TestCase):
     def test_load(self):
