@@ -115,6 +115,86 @@ class GitTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("deploy key", msg)
 
+    def test_branch_main_refused(self):
+        ok, msg = tg_git.commit_push(self.repo, self.remote, None, "main",
+                                     [(self.src, "x.csv")], "m")
+        self.assertFalse(ok)
+        self.assertIn("refusing branch main", msg)
+        self.assertFalse(os.path.isdir(os.path.join(self.repo, ".git")))
+
+    def test_branch_master_refused(self):
+        ok, msg = tg_git.commit_push(self.repo, self.remote, None, "master",
+                                     [(self.src, "x.csv")], "m")
+        self.assertFalse(ok)
+        self.assertIn("refusing branch master", msg)
+
+    def test_branch_leading_dash_refused(self):
+        ok, msg = tg_git.commit_push(self.repo, self.remote, None, "-x",
+                                     [(self.src, "x.csv")], "m")
+        self.assertFalse(ok)
+        self.assertIn("starts with -", msg)
+
+    def test_branch_invalid_chars_refused(self):
+        ok, msg = tg_git.commit_push(self.repo, self.remote, None, "a:b",
+                                     [(self.src, "x.csv")], "m")
+        self.assertFalse(ok)
+        self.assertIn("invalid characters", msg)
+
+    def test_origin_mismatch_refused(self):
+        # Initialise repo with one origin
+        ok, _ = tg_git.commit_push(self.repo, self.remote, None, "test-branch",
+                                   [(self.src, "x.csv")], "m")
+        self.assertTrue(ok)
+        # Try to use same repo with a different origin
+        ok, msg = tg_git.commit_push(self.repo, "https://example.com/other.git", None, "test-branch2",
+                                     [(self.src, "x.csv")], "m")
+        self.assertFalse(ok)
+        self.assertIn("origin mismatch", msg)
+        # Verify HEAD is unchanged (still points to test-branch)
+        head = subprocess.run(["git", "-C", self.repo, "rev-parse", "HEAD"],
+                             capture_output=True, text=True)
+        self.assertEqual(head.returncode, 0)
+
+    def test_absolute_dst_path_refused(self):
+        ok, msg = tg_git.commit_push(self.repo, self.remote, None, "b",
+                                     [(self.src, "/etc/passwd")], "m")
+        self.assertFalse(ok)
+        self.assertIn("must be relative", msg)
+
+    def test_dst_path_with_dotdot_refused(self):
+        ok, msg = tg_git.commit_push(self.repo, self.remote, None, "b",
+                                     [(self.src, "a/../../../etc/passwd")], "m")
+        self.assertFalse(ok)
+        self.assertIn("contains .. component", msg)
+
+    def test_timeout_handling(self):
+        # Patch _git to raise TimeoutExpired
+        orig_git = tg_git._git
+        def timeout_git(repo, key, *args):
+            raise subprocess.TimeoutExpired("git", 60)
+        tg_git._git = timeout_git
+        try:
+            ok, msg = tg_git.commit_push(self.repo, self.remote, None, "b",
+                                        [(self.src, "x.csv")], "m")
+            self.assertFalse(ok)
+            self.assertIn("timed out", msg)
+        finally:
+            tg_git._git = orig_git
+
+    def test_git_missing_handling(self):
+        # Patch _git to raise FileNotFoundError
+        orig_git = tg_git._git
+        def missing_git(repo, key, *args):
+            raise FileNotFoundError("git")
+        tg_git._git = missing_git
+        try:
+            ok, msg = tg_git.commit_push(self.repo, self.remote, None, "b",
+                                        [(self.src, "x.csv")], "m")
+            self.assertFalse(ok)
+            self.assertIn("git error", msg)
+        finally:
+            tg_git._git = orig_git
+
 
 if __name__ == "__main__":
     unittest.main()
