@@ -25,10 +25,11 @@ function open(tgid,onSaved){
  api('/api/archive/talkgroups/'+encodeURIComponent(tgid)).then(function(t){render(d,t,onSaved)})
   .catch(function(e){d.innerHTML='<p class="err">'+esc(e.message)+'</p><div class="acts"><button onclick="this.closest(\'dialog\').close()">close</button></div>'})}
 function render(d,t,onSaved){
- var user=t.source==='user',inf=t.inferred||{},pre={};
- if(user){pre={alpha_tag:t.alpha_tag,description:t.description,category:t.category,tag:t.tag,mode:t.mode,notes:t.notes}}
+ var user=t.source==='user',inf=t.inferred||{},pre={},conf=100;
+ // confidence default follows the prefill source (accept() uses rr=100, inferred=60)
+ if(user){conf=t.confidence;pre={alpha_tag:t.alpha_tag,description:t.description,category:t.category,tag:t.tag,mode:t.mode,notes:t.notes}}
  else if(t.rr_alpha_tag){pre={alpha_tag:t.rr_alpha_tag,description:t.rr_description,category:t.rr_category,tag:t.rr_tag,mode:t.rr_mode}}
- else if(inf.alpha_tag){pre={alpha_tag:String(inf.alpha_tag).replace(/\?$/,''),description:String(inf.description||'').replace(/ \(inferred\)$/,''),category:inf.category,tag:inf.tag}}
+ else if(inf.alpha_tag){conf=60;pre={alpha_tag:String(inf.alpha_tag).replace(/\?$/,''),description:String(inf.description||'').replace(/ \(inferred\)$/,''),category:inf.category,tag:inf.tag}}
  else if(t.source==='rr'){pre={alpha_tag:t.label}}
  var v=function(k){return pre[k]||''};
  var tagOpts='<option value=""></option>'+TAGS.map(function(x){return'<option'+(x===v('tag')?' selected':'')+'>'+esc(x)+'</option>'}).join('');
@@ -43,7 +44,7 @@ function render(d,t,onSaved){
   '<label>Category<input id="te-cat" maxlength="100" value="'+esc(v('category'))+'">'+rrNote(v('category'),t.rr_category)+'</label>'+
   '<div class="row"><label>Tag<select id="te-tag">'+tagOpts+'</select>'+rrNote(v('tag'),t.rr_tag)+'</label>'+
   '<label>Mode<select id="te-mode">'+modes+'</select></label>'+
-  '<label>Confidence<input id="te-conf" type="number" min="0" max="100" value="'+esc(user?(t.confidence):100)+'"></label></div>'+
+  '<label>Confidence<input id="te-conf" type="number" min="0" max="100" value="'+esc(conf)+'"></label></div>'+
   '<label>Notes<textarea id="te-notes" rows="2" maxlength="2000">'+esc(v('notes'))+'</textarea></label>'+
   '<div class="err" id="te-err"></div>'+
   '<div class="acts">'+(user?'<button type="button" id="te-rev">revert to '+(t.rr_alpha_tag?'RR':'inferred')+'</button>':'')+
