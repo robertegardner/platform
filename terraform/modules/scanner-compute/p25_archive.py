@@ -436,6 +436,7 @@ def tg_tick(cfg, conn, state, now):
                 c = store.rr_apply(rows, now)
                 tg_store.set_meta(conn, "rr_last_sync", json.dumps(dict(c, ts=now, via="api")))
                 tg_store.set_meta(conn, "rr_last_sync_ts", now)
+                tg_store.set_meta(conn, "rr_last_error", "null")
                 log(f"tg: RR sync added={c['added']} updated={c['updated']}"
                     f" unchanged={c['unchanged']}")
                 changed = False                  # rr_apply already published

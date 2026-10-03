@@ -146,6 +146,49 @@ class TgHttpTest(unittest.TestCase):
                          ctype="text/csv")
         self.assertEqual(code, 413)
 
+    def test_save_internal_error_is_500(self):
+        with patch.object(pa.tg_overrides.OverrideFile, "upsert", side_effect=OSError("disk")):
+            code, d = self.j("POST", "/api/archive/talkgroups/4241", {"alpha_tag": "X"})
+        self.assertEqual((code, d["error"]), (500, "internal error"))
+
+    def test_rr_sync_valueerror_is_502_and_recorded(self):
+        with patch.object(pa.tg_http.rr_import, "client_from_env", return_value=object()), \
+             patch.object(pa.tg_http.rr_import, "fetch_moswin", side_effect=ValueError("bad xml")):
+            code, d = self.j("POST", "/api/archive/talkgroups/rr-sync", {})
+        self.assertEqual(code, 502)
+        code, d = self.j("GET", "/api/archive/talkgroups/status")
+        self.assertIn("bad xml", d["rr"]["last_error"]["error"])
+
+    def test_rr_sync_success_clears_error(self):
+        with patch.object(pa.tg_http.rr_import, "client_from_env", return_value=object()), \
+             patch.object(pa.tg_http.rr_import, "fetch_moswin", side_effect=OSError("net")):
+            self.j("POST", "/api/archive/talkgroups/rr-sync", {})
+        with patch.object(pa.tg_http.rr_import, "client_from_env", return_value=object()), \
+             patch.object(pa.tg_http.rr_import, "fetch_moswin", return_value=[]):
+            self.j("POST", "/api/archive/talkgroups/rr-sync", {})
+        code, d = self.j("GET", "/api/archive/talkgroups/status")
+        self.assertIsNone(d["rr"]["last_error"])
+
+    def test_bad_content_length_400(self):
+        import http.client
+        for val in ("abc", "-5"):
+            c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1])
+            c.putrequest("POST", "/api/archive/talkgroups/import")
+            c.putheader("Content-Length", val)
+            c.endheaders()
+            self.assertEqual(c.getresponse().status, 400)
+            c.close()
+
+    def test_oversize_413_then_server_alive(self):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1])
+        c.putrequest("POST", "/api/archive/talkgroups/import")
+        c.putheader("Content-Length", str(pa.tg_http.MAX_BODY + 1))
+        c.endheaders()
+        self.assertEqual(c.getresponse().status, 413)
+        c.close()
+        self.assertEqual(self.req("GET", "/api/archive/radios")[0], 200)
+
     def test_unknown_route_404(self):
         self.assertEqual(self.req("GET", "/api/archive/talkgroups/abc")[0], 404)
         self.assertEqual(self.req("POST", "/api/archive/nope", {})[0], 404)

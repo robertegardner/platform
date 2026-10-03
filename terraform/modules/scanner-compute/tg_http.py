@@ -102,11 +102,25 @@ def handle_get(h, cfg, r, q, conn, now):
 
 
 def _read(h):
-    n = int(h.headers.get("Content-Length") or 0)
+    """-> (raw, None) or (None, (code, message))."""
+    try:
+        n = int(h.headers.get("Content-Length") or 0)
+    except ValueError:
+        return None, (400, "bad Content-Length")
+    if n < 0:
+        return None, (400, "bad Content-Length")
     if n > MAX_BODY:
-        h.rfile.read(n)   # drain so the client sees the 413, not a reset
-        return None, 413
-    return (h.rfile.read(n) if n else b""), 200
+        h.close_connection = True   # don't buffer the declared size
+        return None, (413, "body too large (1 MB max)")
+    return (h.rfile.read(n) if n else b""), None
+
+
+def _internal(h, route, e):
+    log(f"{route} failed: {e}")
+    if not getattr(h, "_started", False):
+        return h._json(500, {"error": "internal error"}) or True
+    h.close_connection = True
+    return True
 
 
 def _json_body(raw):
@@ -121,12 +135,13 @@ def handle_post(h, cfg, path):
     if not (path.startswith("/api/archive/talkgroups") or path.startswith("/api/archive/radios")):
         return False
     r = path[len("/api/archive/"):]
-    raw, code = _read(h)
-    if code != 200:
-        return h._json(413, {"error": "body too large (1 MB max)"}) or True
+    raw, err = _read(h)
+    if err:
+        return h._json(err[0], {"error": err[1]}) or True
     now = time.time()
-    conn = p25_db.connect(cfg.db_path, init=False)
+    conn = None
     try:
+        conn = p25_db.connect(cfg.db_path, init=False)
         store = cfg.store(conn)
         try:
             if r == "talkgroups/import":
@@ -140,17 +155,19 @@ def handle_post(h, cfg, path):
             if d is None:
                 return h._json(400, {"error": "JSON object body required"}) or True
             if r == "talkgroups/rr-sync":
-                client = rr_import.client_from_env(cfg.rr_env)
-                if client is None:
-                    return h._json(409, {"error": "RR API: no app key — use CSV import"}) or True
                 try:
+                    client = rr_import.client_from_env(cfg.rr_env)
+                    if client is None:
+                        return h._json(409, {"error": "RR API: no app key — use CSV import"}) or True
                     rows = rr_import.fetch_moswin(client, conn)
-                except rr_import.RRError as e:
+                except Exception as e:  # noqa: BLE001 - RRError, URLError, ValueError...
                     tg_store.set_meta(conn, "rr_last_error", json.dumps({"ts": now, "error": str(e)}))
+                    log(f"RR sync (manual) failed: {e}")
                     return h._json(502, {"error": str(e)}) or True
                 c = store.rr_apply(rows, now)
                 tg_store.set_meta(conn, "rr_last_sync", json.dumps(dict(c, ts=now, via="api")))
                 tg_store.set_meta(conn, "rr_last_sync_ts", now)
+                tg_store.set_meta(conn, "rr_last_error", "null")
                 log(f"RR sync (manual) added={c['added']} updated={c['updated']}")
                 return h._json(200, c) or True
             if r == "talkgroups/mark-submitted":
@@ -178,18 +195,25 @@ def handle_post(h, cfg, path):
             return h._json(404, {"error": "not found"}) or True
         except ValueError as e:
             return h._json(400, {"error": str(e)}) or True
+    except Exception as e:  # noqa: BLE001
+        return _internal(h, "POST " + r, e)
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def handle_delete(h, cfg, path):
     m = re.fullmatch(r"/api/archive/talkgroups/(\d+)/override", path)
     if not m:
         return False
-    conn = p25_db.connect(cfg.db_path, init=False)
+    conn = None
     try:
+        conn = p25_db.connect(cfg.db_path, init=False)
         store = cfg.store(conn)
         store.delete_override(int(m[1]))
         return h._json(200, store.resolve(int(m[1]))) or True
+    except Exception as e:  # noqa: BLE001
+        return _internal(h, "DELETE override", e)
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
