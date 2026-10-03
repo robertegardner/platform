@@ -326,6 +326,56 @@ class TgTickTest(unittest.TestCase):
             pa.tg_tick(self.cfg, self.conn, {}, 200.0)
         f.assert_not_called()
 
+    def _rr(self, now, fetch):
+        with mock.patch.object(pa.rr_import, "client_from_env", return_value=object()), \
+                mock.patch.object(pa.rr_import, "fetch_moswin", fetch), \
+                mock.patch.object(pa, "log"):
+            pa.tg_tick(self.cfg, self.conn, self.state, now)
+
+    def _meta(self, k):
+        return pa.tg_store.get_meta(self.conn, k)
+
+    def test_rr_success_stamps_and_waits_a_week(self):
+        self.state = {}
+        f = mock.Mock(return_value=[])
+        self._rr(1e9, f)
+        self.assertEqual(float(self._meta("rr_last_sync_ts")), 1e9)
+        self._rr(1e9 + 3600, f)
+        self.assertEqual(f.call_count, 1)
+
+    def _failure(self, exc):
+        self.state = {}
+        f = mock.Mock(side_effect=exc)
+        self._rr(1e9, f)
+        self.assertIsNone(self._meta("rr_last_sync_ts"))
+        self.assertEqual(json.loads(self._meta("rr_last_error"))["ts"], 1e9)
+        self._rr(1e9 + 3600, f)
+        self.assertEqual(f.call_count, 1)
+        self._rr(1e9 + 7 * 3600, f)
+        self.assertEqual(f.call_count, 2)
+
+    def test_rr_failure_rrerror_backs_off(self):
+        self._failure(pa.rr_import.RRError("boom"))
+
+    def test_rr_failure_unexpected_backs_off(self):
+        self._failure(ValueError("odd"))
+
+    def test_make_server_survives_bootstrap_failure(self):
+        with mock.patch.object(pa.tg_store, "init", side_effect=RuntimeError("locked")), \
+                mock.patch.object(pa, "log") as lg:
+            srv = pa.make_server(self.cfg, "127.0.0.1", 0)
+        self.assertTrue(any("bootstrap failed" in c.args[0] for c in lg.call_args_list))
+        import threading
+        import urllib.request
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/api/archive/calls"
+            with urllib.request.urlopen(url, timeout=5) as r:
+                self.assertEqual(r.status, 200)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

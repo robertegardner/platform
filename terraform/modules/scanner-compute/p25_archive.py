@@ -63,6 +63,7 @@ RID_OVERRIDES = os.environ.get("RID_OVERRIDES")          # default: <base>/rid_o
 INFER_ENABLED = os.environ.get("INFER_ENABLED", "true").lower() not in ("0", "false", "no")
 RR_ENV = os.environ.get("RR_ENV", "/etc/scanner-compute/rr.env")
 RR_SYNC_DAYS = float(os.environ.get("RR_SYNC_DAYS", "7"))
+RR_RETRY_HOURS = float(os.environ.get("RR_RETRY_HOURS", "6"))
 RR_ZIP = os.environ.get("RR_ZIP", "63701")
 RR_SID = os.environ.get("RR_SID") or None
 EVENTS_PATH = os.environ.get("EVENTS_PATH", "/var/lib/scanner-compute/call-events.jsonl")
@@ -422,20 +423,24 @@ def tg_tick(cfg, conn, state, now):
                     f" {m['observed']} ({m['share']:.0%})")
             seen[row["tgid"]] = key
     last = float(tg_store.get_meta(conn, "rr_last_sync_ts", "0"))
-    if now - last >= RR_SYNC_DAYS * 86400:
+    try:
+        err_ts = float(json.loads(tg_store.get_meta(conn, "rr_last_error", "{}")).get("ts", 0))
+    except (ValueError, TypeError, AttributeError):
+        err_ts = 0.0
+    if now - last >= RR_SYNC_DAYS * 86400 and now - err_ts >= RR_RETRY_HOURS * 3600:
         client = rr_import.client_from_env(cfg.rr_env)
         if client:
             try:
                 rows = rr_import.fetch_moswin(client, conn, RR_ZIP, RR_SID)
                 c = store.rr_apply(rows, now)
                 tg_store.set_meta(conn, "rr_last_sync", json.dumps(dict(c, ts=now, via="api")))
+                tg_store.set_meta(conn, "rr_last_sync_ts", now)
                 log(f"tg: RR sync added={c['added']} updated={c['updated']}"
                     f" unchanged={c['unchanged']}")
                 changed = False                  # rr_apply already published
-            except rr_import.RRError as e:
+            except Exception as e:  # noqa: BLE001
                 tg_store.set_meta(conn, "rr_last_error", json.dumps({"ts": now, "error": str(e)}))
                 log(f"tg: RR sync failed: {e}")
-            tg_store.set_meta(conn, "rr_last_sync_ts", now)
     if changed:
         store.after_change()
 
@@ -444,6 +449,9 @@ def tg_loop(cfg, stop, period=30):
     conn, state = None, {}
     while not stop.is_set():
         try:
+            if not state.get("bootstrapped"):
+                tg_bootstrap(cfg)
+                state["bootstrapped"] = True
             if conn is None:
                 conn = p25_db.connect(cfg.db_path, init=False)
             tg_tick(cfg, conn, state, time.time())
@@ -679,7 +687,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def make_server(cfg, bind=BIND, port=PORT):
     p25_db.connect(cfg.db_path).close()          # ensure schema before serving
-    tg_bootstrap(cfg)
+    try:
+        tg_bootstrap(cfg)
+    except Exception as e:  # noqa: BLE001
+        log(f"tg: bootstrap failed: {e}")
     srv = ThreadingHTTPServer((bind, port), Handler)
     srv.daemon_threads = True
     srv.cfg = cfg
