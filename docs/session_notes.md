@@ -4,6 +4,47 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-10-04 — AIS001 dead on the attic hub; hub NIC disabled (PR #53); AIS + Meteor PAUSED
+
+**Trigger:** each PoE USB hub on radio.srvr embeds an RTL8153 NIC (`0bda:8153`: `eth1`@`3-2.4`,
+`eth2`@`1-1.4`). Neither NIC is used: TX 0, no IP; the Pi networks over onboard `eth0`. On 10-03
+at 22:25 and 22:28 CDT, `r8152 eth1: Stop submitting intr, status -71` reset the whole `3-2` hub
+twice. After the second reset AIS001 (port 3) hit `-110`/`-62` → `3-2-port3: unable to
+enumerate`. ops-bot diagnosed this correctly (read upward from the dongle to the hub), but its
+reboot proposals `_8vfc2` and `JMRmJV` sat unapproved, and AIS was dark for about 11 h.
+
+**Fix (PR #53, merged; live; template rsynced to thebeast):** `pi-acquisition` writes
+`/etc/udev/rules.d/60-disable-hub-nic.rules`, which sets `authorized=0` on 0bda:8153. The hubs
+can't be removed because their ethernet is their power feed. The live deauth caused no hub reset,
+and the rule held through a reboot and two power cycles.
+
+**AIS001 did NOT recover:** port-3 disable/enable toggle → reboot → p8 power cycle → p8 OFF for
+minutes all ended in `-62`/unable to enumerate, while every other device on the hub came back. A
+failure that survives a full root-power cut means a failed **dongle or hub port 3**, not a wedge.
+Next (attic trip): move AIS001 to the empty hub port 2. If it enumerates there, port 3 is bad
+(no config change; serial-pinned). If it still fails, the dongle is dead.
+
+**Power topology (corrected):** USW Flex Radio Attic p2 = the Pi only. That Flex's p3 = the hub
+link, PoE **off**. **Attic Camera Flex 2.5G p8 = the root power for the Pi + hubs** (it feeds the
+Flex Radio Attic). Cutting p8 drops FM/P25/AM for about 3 min; all came back on their own each
+time. The p8 cycle button may be too short to clear a latch, so turn p8 off for minutes instead.
+
+**PAUSED (disabled + stopped):**
+- AIS: radio.srvr `rtltcp@rtl-v4-ais-attic`; .83 `ais.service` + `ais-watch.timer`.
+- Meteor (antenna out of commission; user reconsidering placement): poolpi `wxsat-scheduler`,
+  `wxsat-rtltcp`, `wxsat-orbcomm`, `wxsat-downtime`. `wxsat-http`, `wxsat-prune.timer` and .84
+  `wxsat-sync.timer` are left running.
+- Resume = `systemctl enable --now` the same units. **Don't apply `pi-acquisition` or `pi_wxsat`
+  while paused**: both would re-enable them (AIS001 is still `present:true`).
+
+**ops-bot** (homelab-monitor `25b2206` on `fix/unifi-api-monitoring`): SdrDongleMissing runbook
+gains the hub-sibling read, rung 1b (per-port toggle), the p8 power map, the "survives a
+root-power cut = hardware" stop rule, and "operator-paused consumers are not incidents";
+`poe_ports.json` note corrected (p8 deliberately NOT allowlisted).
+
+Also seen: the HF+ (`1-1.1`) self-disconnects every few hours (6× in ~20 h). No sibling error
+precedes these, so it's a separate fault; watch it.
+
 ## 2026-10-03 — P25 talkgroup labeling LIVE + merged (platform 9c6eb06, scanner 87a8e15)
 
 Built via brainstorm → spec → plan → subagent-driven execution (13 tasks, per-task + whole-branch

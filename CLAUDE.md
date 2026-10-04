@@ -9,7 +9,20 @@ lives in the sibling repos `radio` (v2) and `scanner` (v2); this repo owns the
 device registry, the source/mount contracts, and the Terraform that stands the
 whole thing up.
 
-## Current state (2026-07-11: Meteor→attic radio.srvr + AIS watchdog; NOAA reorg; full V2 platform LIVE)
+## Current state (2026-10-04: AIS + Meteor paused; full V2 platform otherwise LIVE)
+
+- **2026-10-04: AIS + Meteor PAUSED; attic hub NIC disabled (PR #53).** The attic PoE USB hubs'
+  built-in RTL8153 NIC (`0bda:8153`, unused) reset hub `3-2` with `r8152 -71` errors and stranded
+  AIS001. It is now deauthorized by `/etc/udev/rules.d/60-disable-hub-nic.rules`
+  (`pi-acquisition`). The hubs can't be removed: their ethernet is their power feed. AIS001 then
+  failed to enumerate on hub port 3 even after a full root-power cut, so the dongle or port has
+  failed → **move it to hub port 2** on the next attic trip. **Root power for the radio Pi + hubs
+  = Attic Camera Flex 2.5G p8** (USW Flex Radio Attic p2 = the Pi only; its p3 = the hub link,
+  PoE off).
+  **PAUSED (disabled):** AIS = radio.srvr `rtltcp@rtl-v4-ais-attic` + .83 `ais.service`/
+  `ais-watch.timer`. Meteor (antenna out, placement TBD) = poolpi `wxsat-{scheduler,rtltcp,
+  orbcomm,downtime}`. Resume = `enable --now` the same units. **Do not apply `pi-acquisition` /
+  `pi_wxsat` while paused** (it re-enables them). Detail: `docs/session_notes.md` 2026-10-04.
 
 - **2026-10-03: P25 talkgroup labeling LIVE at `ems.rg2.io/archive/talkgroups`** (spec/plan
   `docs/superpowers/{specs,plans}/2026-10-03-p25-talkgroup-labeling*`; merged to main —
