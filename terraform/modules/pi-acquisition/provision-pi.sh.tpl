@@ -49,6 +49,26 @@ net.core.wmem_max=104857600
 EOF
 /sbin/sysctl -p /etc/sysctl.d/10-sdr-source.conf
 
+echo "==> disable the PoE USB hubs' built-in NIC"
+# Both attic SDR hubs are PoE-powered and embed an RTL8153 NIC (0bda:8153) — the
+# hub's ethernet is its POWER feed, so the hubs can't be swapped or the NIC
+# unplugged. The NIC itself is unused (Pi networking is onboard eth0), but its
+# interrupt errors (r8152 status -71) reset the WHOLE hub; on 2026-10-03 the
+# second reset left AIS001 unable to re-enumerate (port abandoned, AIS dark).
+# Deauthorize it so it is never configured or polled. PoE/hub power is
+# unaffected. Only radio.srvr runs this module — do NOT copy this rule to a host
+# that uses an RTL8153 for real networking.
+cat > /etc/udev/rules.d/60-disable-hub-nic.rules <<'EOF'
+# platform-managed (pi-acquisition): deauthorize the PoE USB hubs' unused RTL8153 NIC.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="8153", ATTR{authorized}="0"
+EOF
+udevadm control --reload
+for d in /sys/bus/usb/devices/*; do
+  if [ "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" = "0bda:8153" ]; then
+    echo 0 > "$d/authorized"
+  fi
+done
+
 echo "==> SDRplay loader path fix"
 # SoapySDRPlay3 lives in /usr/local/lib and needs libsdrplay_api.so.3 (also in
 # /usr/local/lib), which is not on this host's default loader path. Without this,
