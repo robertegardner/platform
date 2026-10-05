@@ -250,7 +250,7 @@ whole thing up.
 Name-resolution quirks (codeserver): use **`radio.srvr` = 192.168.6.18** (bare
 `radio`/`pi-attic` don't resolve); **thebeast only by IP** (192.168.6.163).
 **`wol.srvr` (192.168.6.24) is a DIFFERENT, unrelated Pi 4** — an ARP/OUI sweep
-finds it first; never provision it. NPMplus = 192.168.6.49 (manual LXC, not
+finds it first; never provision it. NPMplus = 192.168.40.49, DMZ VLAN 40 since 2026-10-04 (manual LXC, not
 Terraform-managed). Ship the tree to thebeast with
 `rsync -az terraform tools docs deploy@192.168.6.163:/home/deploy/platform/`.
 LXC SSH goes through thebeast (`ssh deploy@163 'ssh -i ~/.ssh/id_rsa_homelab

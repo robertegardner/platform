@@ -613,7 +613,7 @@ Gotchas surfaced:
    `/ems*.mp3` + `/monitor.mp3` sourced on the rack.
 2. **radio-compute phase:** same for the FM publisher (`stream.sh` /
    `/etc/sdr-streams/*.env`) → `/fm.mp3` on the rack.
-3. **When all mounts are rack-side:** in NPMplus (192.168.6.49, admin :81)
+3. **When all mounts are rack-side:** in NPMplus (192.168.40.49, admin :81)
    change the `icecast.rg2.io` proxy host target Pi:8000 → 192.168.6.82:8000.
    Verify every mount through the public name, then disable the Pi's `icecast2`
    (`systemctl disable --now icecast2` on the Pi — only after listeners confirm).

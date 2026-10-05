@@ -12,7 +12,7 @@ Usage:
                      (new host copying the source's cert/SSL/websocket settings)
 
 Credentials come from the environment (never commit them):
-  NPM_URL       default https://192.168.6.49:81
+  NPM_URL       default https://192.168.40.49:81
   NPM_IDENTITY  admin email
   NPM_SECRET    admin password
 e.g. keep them in ~/.config/npm-proxy.env (chmod 600) and run:
@@ -26,7 +26,7 @@ import ssl
 import sys
 import urllib.request
 
-NPM_URL = os.environ.get("NPM_URL", "https://192.168.6.49:81").rstrip("/")
+NPM_URL = os.environ.get("NPM_URL", "https://192.168.40.49:81").rstrip("/")
 CTX = ssl.create_default_context()
 CTX.check_hostname = False
 CTX.verify_mode = ssl.CERT_NONE
