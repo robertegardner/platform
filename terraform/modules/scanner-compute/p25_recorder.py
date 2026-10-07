@@ -25,7 +25,14 @@ opens the DB (+ salvage) itself and retries every P25REC_DB_RETRY_SEC; until it
 succeeds the recording copies are drained and dropped while audio flows.
 A talkgroup change in the first RELABEL_SEC of a call relabels it (scanner-api
 can still report the previous call briefly) instead of splitting it.
+
+A second, independent sink feeds /ems-filtered.mp3 (spec 2026-10-07): its own
+queue + Segmenter + DelayTap, so it works with the archive down. Every frame
+waits P25FILT_DELAY_SEC, then goes to :23462/3 only if its call passes the
+shared live filter (live_filter.py) AT EMIT TIME — the ~1 s tag lag is absorbed,
+so muted calls don't leak their first frames and allowed ones aren't clipped.
 """
+import collections
 import json
 import os
 import queue
@@ -42,6 +49,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import p25_db  # noqa: E402
+import live_filter  # noqa: E402
 
 IN_PORT = int(os.environ.get("P25REC_IN_PORT", "23456"))
 OUT_PORT = int(os.environ.get("P25REC_OUT_PORT", "23460"))
@@ -55,6 +63,12 @@ BYTES_PER_SEC = 16000            # s16le mono @ 8 kHz
 CLIP_BITRATE = "16k"
 CLIP_BYTES_PER_SEC = 2000        # 16 kbps, for salvage duration estimates
 FRAME_SEC = 0.02
+FILT_ENABLE = os.environ.get("P25FILT_ENABLE", "true").lower() not in ("0", "false", "no")
+FILT_OUT_PORT = int(os.environ.get("P25FILT_OUT_PORT", "23462"))
+FILT_DELAY_SEC = float(os.environ.get("P25FILT_DELAY_SEC", "2.0"))
+FILT_PATH = os.environ.get("P25FILT_PATH", str(ARCHIVE_DIR / "live_filter.json"))
+DRAIN = (0).to_bytes(2, "little", signed=True)
+_END = object()                  # delay-line marker: the call closed
 
 
 def log(msg):
@@ -62,7 +76,7 @@ def log(msg):
 
 
 class Call:
-    __slots__ = ("port", "start", "last", "nbytes", "tag", "path", "enc")
+    __slots__ = ("port", "start", "last", "nbytes", "tag", "path", "enc", "fwd")
 
     def __init__(self, port, start):
         self.port, self.start, self.last = port, start, start
@@ -70,6 +84,7 @@ class Call:
         self.tag = None
         self.path = None
         self.enc = None
+        self.fwd = False
 
     @property
     def duration(self):
@@ -236,6 +251,36 @@ def salvage(base_dir, conn, min_sec=MIN_SEC):
     return n
 
 
+class DelayTap:
+    """Segmenter sink for /ems-filtered.mp3: a fixed delay line. Each frame is
+    due at recv + delay and is sent (to its slot's port) only if its call's
+    talkgroup passes allows() when it comes due; a closed call gets a drain
+    flag iff any of its frames went out."""
+
+    def __init__(self, send, allows, delay=FILT_DELAY_SEC):
+        self.send, self.allows, self.delay = send, allows, delay
+        self.line = collections.deque()
+
+    def opened(self, c):
+        c.fwd = False
+
+    def frame(self, c, data):
+        self.line.append((c.last + self.delay, c, data))
+
+    def closed(self, c):
+        self.line.append((c.last + FRAME_SEC + self.delay, c, _END))
+
+    def pump(self, now):
+        while self.line and self.line[0][0] <= now:
+            _, c, data = self.line.popleft()
+            if data is _END:
+                if c.fwd:
+                    self.send(c.port, DRAIN)
+            elif self.allows(_int((c.tag or {}).get("tgid"))):
+                c.fwd = True
+                self.send(c.port, data)
+
+
 def fetch_tag(url=STATUS_URL, timeout=2):
     try:
         with urllib.request.urlopen(url, timeout=timeout) as r:
@@ -249,7 +294,7 @@ def fetch_tag(url=STATUS_URL, timeout=2):
             "radio": call.get("radio")}
 
 
-def forward_loop(socks, out_sock, out_addrs, q, stop):
+def forward_loop(socks, out_sock, out_addrs, q, stop, fq=None):
     """Forward every datagram FIRST, then offer it to the recorder queue.
     Never blocks on the recorder: a full queue drops only the recording copy."""
     while not stop.is_set():
@@ -264,10 +309,16 @@ def forward_loop(socks, out_sock, out_addrs, q, stop):
                 out_sock.sendto(data, out_addrs[i])
             except OSError:
                 pass
+            ts = time.time()
             try:
-                q.put_nowait(("pcm", i, data, time.time()))
+                q.put_nowait(("pcm", i, data, ts))
             except queue.Full:
                 pass
+            if fq is not None:
+                try:
+                    fq.put_nowait(("pcm", i, data, ts))
+                except queue.Full:
+                    pass
 
 
 def open_archive(base_dir=None, connect=None):
@@ -313,7 +364,7 @@ def record_loop(q, seg, stop, make_seg=None, retry_sec=DB_RETRY_SEC):
         seg.close_all()
 
 
-def tag_loop(q, stop, period=1.0):
+def tag_loop(q, stop, period=1.0, fq=None):
     while not stop.is_set():
         observed = time.time()          # stamp BEFORE the request: conservative
         tag = fetch_tag()
@@ -321,7 +372,34 @@ def tag_loop(q, stop, period=1.0):
             q.put_nowait(("tag", tag, observed))
         except queue.Full:
             pass
+        if fq is not None:
+            try:
+                fq.put_nowait(("tag", tag, observed))
+            except queue.Full:
+                pass
         stop.wait(period)
+
+
+def filter_loop(q, stop, seg, tap):
+    """Drive the /ems-filtered.mp3 delay line: feed the segmenter from the
+    filtered-copy queue and pump due frames at least every 10 ms. Errors are
+    logged per item — this path must never take the recorder down."""
+    while not stop.is_set():
+        try:
+            item = q.get(timeout=0.01)
+        except queue.Empty:
+            item = None
+        try:
+            if item is None:
+                seg.tick(time.time())
+            elif item[0] == "pcm":
+                seg.feed(item[1], item[2], item[3])
+                seg.tick(item[3])
+            else:
+                seg.set_tag(item[1], item[2])
+            tap.pump(time.time())
+        except Exception as e:  # noqa: BLE001
+            log(f"filtered stream: {e}")
 
 
 def bind_udp(port):
@@ -332,17 +410,35 @@ def bind_udp(port):
 
 
 def serve(socks, out_sock, out_addrs, stop, make_seg=open_archive,
-          retry_sec=DB_RETRY_SEC, tags=True):
-    """Start the recorder (which opens the archive itself, with retry) and run
-    the forwarder in this thread until stop. Forwarding starts immediately."""
+          retry_sec=DB_RETRY_SEC, tags=True, filt_addrs=None, filt_path=FILT_PATH,
+          filt_delay=FILT_DELAY_SEC):
+    """Start the recorder (which opens the archive itself, with retry), the
+    optional filtered-stream sink, and run the forwarder in this thread until
+    stop. Forwarding starts immediately."""
     q = queue.Queue(maxsize=50000)
+    fq = None
+    if filt_addrs:
+        fq = queue.Queue(maxsize=50000)
+        fsock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        watcher = live_filter.Watcher(filt_path)
+
+        def send(slot, data):
+            try:
+                fsock.sendto(data, filt_addrs[slot])
+            except OSError:
+                pass
+
+        tap = DelayTap(send, lambda tgid: watcher.current().allows(tgid), filt_delay)
+        threading.Thread(target=filter_loop, args=(fq, stop, Segmenter(tap), tap),
+                         name="filter", daemon=True).start()
     recorder = threading.Thread(target=record_loop, args=(q, None, stop, make_seg, retry_sec),
                                 name="record", daemon=True)
     recorder.start()
     if tags:
-        threading.Thread(target=tag_loop, args=(q, stop), name="tag", daemon=True).start()
+        threading.Thread(target=tag_loop, args=(q, stop), kwargs={"fq": fq},
+                         name="tag", daemon=True).start()
     try:
-        forward_loop(socks, out_sock, out_addrs, q, stop)
+        forward_loop(socks, out_sock, out_addrs, q, stop, fq=fq)
     except KeyboardInterrupt:
         stop.set()
     recorder.join(10)
@@ -356,7 +452,12 @@ def main():
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     log(f"tapping :{IN_PORT}/{IN_PORT + 1} -> :{OUT_PORT}/{OUT_PORT + 1}, archive {ARCHIVE_DIR}")
-    serve(socks, out, out_addrs, stop)
+    filt_addrs = ([("127.0.0.1", FILT_OUT_PORT), ("127.0.0.1", FILT_OUT_PORT + 1)]
+                  if FILT_ENABLE else None)
+    if filt_addrs:
+        log(f"filtered stream -> :{FILT_OUT_PORT}/{FILT_OUT_PORT + 1}, "
+            f"delay {FILT_DELAY_SEC:g}s, filter {FILT_PATH}")
+    serve(socks, out, out_addrs, stop, filt_addrs=filt_addrs)
 
 
 if __name__ == "__main__":
