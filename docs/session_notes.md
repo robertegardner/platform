@@ -4,6 +4,26 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-10-07 — P25 live talkgroup filter LIVE (ems.rg2.io Filtered + /ems-filtered.mp3)
+
+- Spec/plan `docs/superpowers/{specs,plans}/2026-10-07-p25-live-talkgroup-filter*`; built via
+  subagent-driven development (7 tasks + final review + 1 fix wave). Branches
+  `feat/p25-live-tg-filter` (platform 7d79373..HEAD, scanner 36afee7..ed8bc55).
+- Shared filter `live_filter.json` (p25-archive writes, p25-recorder `Watcher` reads, ≤1 s
+  reload). p25-archive: `GET/POST /api/archive/filter`, `GET /api/archive/live?after=`.
+- p25-recorder: second independent queue + Segmenter + `DelayTap` → :23462/3 →
+  `ems-filtered.service` → `/ems-filtered.mp3`. Delay raised 2.0 → **3.0 s** after final
+  review: the tag reaches the recorder via two chained 1 s polls (+ relabel window).
+- Deployed 14:36 UTC (`-target=module.scanner_compute`, 1 add/1 destroy) + scanner
+  `deploy.sh`. Headless check: drawer lists 42 TGs in groups; call-by-call played a clip.
+- On-air A/B (only TG 4241, 600 s, silencedetect on the mount vs archive calls): all 14
+  allowed calls present (durations match), **0 of 11** muted-TG calls leaked; constant
+  stream offset ⇒ ~3-4 s behind live. Gotcha: Icecast's burst-on-connect replays ~60 s
+  to a new client, so the first minute of any capture is pre-change audio.
+- Known follow-ups (minor): bad-tgid HTTP test now 400s on missing `default` (add
+  `"default":"play"`); iOS may need a second Listen tap; fPoll `.catch` can write a stale
+  `#fstat` after switching modes.
+
 ## 2026-10-04 — AIS001 dead on the attic hub; hub NIC disabled (PR #53); AIS + Meteor PAUSED
 
 **Trigger:** each PoE USB hub on radio.srvr embeds an RTL8153 NIC (`0bda:8153`: `eth1`@`3-2.4`,
