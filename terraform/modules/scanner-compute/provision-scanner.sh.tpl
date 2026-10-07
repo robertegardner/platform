@@ -754,6 +754,39 @@ if grep -E -- '-u[[:space:]]*23456([^0-9]|$)' /opt/scanner-compute/ems.liq >/dev
   echo "FATAL: /opt/scanner-compute/ems.liq still binds -u 23456 (p25-recorder owns it); edit it to -u 23460"
   exit 1
 fi
+# /ems-filtered.mp3: p25-recorder's live-filter delay line (:23462/3) ->
+# liquidsoap -> rack Icecast (spec 2026-10-07). Keep-if-absent like ems.liq.
+if [ -f /opt/scanner-compute/ems-filtered.liq ]; then
+  echo "    ems-filtered.liq exists - keeping it"
+else
+  cat > /opt/scanner-compute/ems-filtered.liq <<'EOF'
+#!/usr/bin/liquidsoap
+# Filtered EMS publish: p25-recorder delay line (:23462/3) -> rack Icecast
+# /ems-filtered.mp3 (hand-tunable; written-if-absent). Filter lives in
+# /var/lib/p25-archive/live_filter.json (edit at ems.rg2.io, P25 -> Filtered).
+
+settings.log.stdout.set(true)
+settings.log.file.set(false)
+settings.log.level.set(2)
+settings.frame.audio.size.set(8000)
+
+input = input.external.rawaudio(buffer=0.25, channels=2, samplerate=8000,
+  restart_on_error=false,
+  "python3 /opt/op25/op25/gr-op25_repeater/apps/audio.py -u 23462 -x 1.35 -s")
+
+input = compress(input, attack = 2.0, gain = 0.0, knee = 13.0, ratio = 2.0, release = 12.3, threshold = -18.0)
+input = normalize(input, gain_max = 6.0, gain_min = -6.0, target = -16.0, threshold = -65.0)
+input_safe = mksafe(input)
+
+output.icecast(%mp3(bitrate=32, samplerate=22050, stereo=true, internal_quality=0),
+  description="Cape County MOSWIN (op25) - live talkgroup filter", genre="Public Safety", url="",
+  fallible=false, host="${icecast_host}", port=${icecast_port}, mount="/ems-filtered.mp3",
+  name="MOSWIN Filtered",
+  password=environment.get(default="hackme", "ICECAST_SOURCE_PASSWORD"),
+  input_safe)
+EOF
+  chown scanner:scanner /opt/scanner-compute/ems-filtered.liq
+fi
 
 echo "==> scanner-api env (platform-managed — ALWAYS rewritten)"
 # The V1-contract REST bridge for the Android app / V1 clients (:8081, fed by
@@ -905,6 +938,25 @@ Group=scanner
 # only — the script/liq must NOT try to read it itself as the scanner user).
 EnvironmentFile=/etc/scanner-compute/icecast.env
 ExecStart=/usr/bin/liquidsoap /opt/scanner-compute/ems.liq
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > /etc/systemd/system/ems-filtered.service <<'EOF'
+[Unit]
+Description=Filtered EMS publish: p25-recorder live-filter delay line -> rack Icecast /ems-filtered.mp3
+After=p25-recorder.service
+Wants=p25-recorder.service
+
+[Service]
+Type=simple
+User=scanner
+Group=scanner
+EnvironmentFile=/etc/scanner-compute/icecast.env
+ExecStart=/usr/bin/liquidsoap /opt/scanner-compute/ems-filtered.liq
 Restart=always
 RestartSec=5s
 
@@ -1177,7 +1229,7 @@ WantedBy=timers.target
 EOF
 
 systemctl daemon-reload
-systemctl enable p25-recorder.service p25-continuous.service p25-archive.service r2-return.timer >/dev/null 2>&1
+systemctl enable p25-recorder.service p25-continuous.service p25-archive.service r2-return.timer ems-filtered.service >/dev/null 2>&1
 if [ -n "$EMS_LIQ_MIGRATED" ]; then
   # audio.py still holds :23456 — stop it, let the recorder bind, restart it on :23460.
   # Only restart ems-stream if it was running: it Wants op25-ems, so an
@@ -1193,8 +1245,9 @@ else
   systemctl restart p25-recorder.service
 fi
 systemctl restart p25-continuous.service p25-archive.service r2-return.timer
+systemctl restart ems-filtered.service
 [ -n "$TRANSCRIBE_MIGRATED" ] && { systemctl restart scanner-transcribe.service || true; }
-echo "    p25-recorder: $(systemctl is-active p25-recorder) · p25-continuous: $(systemctl is-active p25-continuous) · p25-archive: $(systemctl is-active p25-archive) · r2-return.timer: $(systemctl is-active r2-return.timer)"
+echo "    p25-recorder: $(systemctl is-active p25-recorder) · p25-continuous: $(systemctl is-active p25-continuous) · p25-archive: $(systemctl is-active p25-archive) · r2-return.timer: $(systemctl is-active r2-return.timer) · ems-filtered: $(systemctl is-active ems-filtered)"
 
 systemctl daemon-reload
 # Boot model (2026-07-11): NOAA is RETIRED from the discone (dedicated indoor-whip

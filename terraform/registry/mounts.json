@@ -33,6 +33,10 @@
       "domain": "scanner",
       "source": "on-demand FM/AM monitor (the V1 tuner — NOAA WX/Marine/EMS NFM, aviation AM) on the R2 (discone); preempts P25 when active, not continuous"
     },
+    "/ems-filtered.mp3": {
+      "domain": "scanner",
+      "source": "MOSWIN P25 through the shared live talkgroup filter (p25-recorder 2 s delay line :23462/3 -> ems-filtered.service on scanner-compute); mksafe = always published, silent when nothing passes. Filter edited at ems.rg2.io (P25 -> Filtered)"
+    },
     "/fm-duck.mp3": {
       "domain": "radio",
       "source": "server-side talk-ducked relay of /fm.mp3 (fm-duck.service on distribution) — for GUI-less streamers (WiiM); duck by URL choice"
