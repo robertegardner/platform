@@ -998,9 +998,9 @@ class DelayTapTest(unittest.TestCase):
     def call(self, tag, n=100, tag_at=0.99, port=0, t0=100.0):
         for i in range(n):
             t = t0 + i * 0.02
+            self.seg.feed(port, FRAME, t)               # feed first: tags only apply to OPEN calls
             if tag is not None and abs(t - (t0 + tag_at)) < 0.01:
                 self.seg.set_tag(tag, t)
-            self.seg.feed(port, FRAME, t)
         self.seg.feed(port, DRAIN, t0 + n * 0.02)
 
     def test_muted_call_dropped_whole_including_pre_tag_frames(self):
@@ -1050,6 +1050,7 @@ class DelayTapTest(unittest.TestCase):
         self.assertEqual([d for p, d in self.sent].count(rec.DRAIN), 1)
 
     def test_filter_edit_applies_at_emit_time(self):
+        self.untagged = False                           # prove it is the TAG that passes
         self.call(TAG_A, tag_at=0.0)
         self.tap.pump(102.5)                            # frames received <= 100.5 out
         n = len(self.frames())
