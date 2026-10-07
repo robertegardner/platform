@@ -65,7 +65,7 @@ CLIP_BYTES_PER_SEC = 2000        # 16 kbps, for salvage duration estimates
 FRAME_SEC = 0.02
 FILT_ENABLE = os.environ.get("P25FILT_ENABLE", "true").lower() not in ("0", "false", "no")
 FILT_OUT_PORT = int(os.environ.get("P25FILT_OUT_PORT", "23462"))
-FILT_DELAY_SEC = float(os.environ.get("P25FILT_DELAY_SEC", "2.0"))
+FILT_DELAY_SEC = float(os.environ.get("P25FILT_DELAY_SEC", "3.0"))
 FILT_PATH = os.environ.get("P25FILT_PATH", str(ARCHIVE_DIR / "live_filter.json"))
 DRAIN = (0).to_bytes(2, "little", signed=True)
 _END = object()                  # delay-line marker: the call closed

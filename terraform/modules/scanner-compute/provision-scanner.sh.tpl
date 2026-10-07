@@ -1138,7 +1138,7 @@ if [ ! -f /etc/scanner-compute/p25-archive.env ]; then
 #P25REC_MIN_SEC=0.5
 #P25FILT_PATH=/var/lib/p25-archive/live_filter.json
 #P25FILT_ENABLE=true
-#P25FILT_DELAY_SEC=2.0
+#P25FILT_DELAY_SEC=3.0
 EOF
   chmod 0644 /etc/scanner-compute/p25-archive.env
 fi

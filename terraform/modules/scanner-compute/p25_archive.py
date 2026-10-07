@@ -711,8 +711,13 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.server.cfg
         path = urlparse(self.path).path
         if path == "/api/archive/filter":
+            body = self._body()
+            if isinstance(body, dict):
+                if "default" not in body:
+                    return self._json(400, {"error": "default required"})
+                body.pop("updated", None)  # save() stamps it; never trust the client
             try:
-                filt = live_filter.validate(self._body())
+                filt = live_filter.validate(body)
             except live_filter.FilterError as e:
                 return self._json(400, {"error": str(e)})
             try:

@@ -72,7 +72,7 @@ write-temp-then-rename):
 - **Filtered:** polls `/api/archive/live` every 1.5 s, queues new calls, plays them
   back-to-back in one `<audio>` element. Now-playing line:
   `<label> · HH:MM:SS · 0:07` + queue depth. If the head of the queue is > 2 min old,
-  drop to the newest call and show "skipped N". Latency ≈ one transmission + ~2 s.
+  drop to the newest call and show "skipped N". Latency ≈ one transmission + ~3 s.
 - **Filter drawer** (button "Filter · N muted"/"Filter · only N"):
   - "Unlisted talkgroups: play / mute" switch.
   - Talkgroups grouped by their label `group` (Fire / EMS / Law / …, ungrouped
@@ -94,7 +94,7 @@ write-temp-then-rename):
   filtered copy, never live audio). `tag_loop` posts tags to both queues.
 - A `filter` thread owns its own `Segmenter` with a `DelaySink` — independent of the
   archive DB, so the filtered stream works with the archive down.
-- **Fixed delay line** (`P25FILT_DELAY_SEC`, default 2.0): each frame is stamped with
+- **Fixed delay line** (`P25FILT_DELAY_SEC`, default 3.0): each frame is stamped with
   its call and emitted at `recv_ts + delay`, decided **at emit time** by
   `filter.allows(call.tag.tgid)` (call still untagged at emit → `default`). The
   ~1 s tag lag is absorbed, so a muted call's first frames are not leaked and an
@@ -158,7 +158,11 @@ write-temp-then-rename):
 - Phase B: p25-recorder + ems-filtered unit via `taint` + `apply` of
   `module.scanner_compute`.
 - Rollback B: `systemctl disable --now ems-filtered`; `P25FILT_ENABLE=false` in the
-  recorder env + restart p25-recorder. Rollback A: the panel's Live mode is the
+  recorder env + restart p25-recorder. NOTE: the provisioner re-enables and restarts
+  ems-filtered on every scanner-compute apply, so a durable rollback is
+  `P25FILT_ENABLE=false` in `/etc/scanner-compute/p25-archive.env` (keep-if-absent,
+  survives re-apply; the mount then publishes mksafe silence) — `systemctl disable --now
+  ems-filtered` alone is undone by the next apply. Rollback A: the panel's Live mode is the
   existing player; remove the switch via scanner redeploy.
 
 ## Out of scope

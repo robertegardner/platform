@@ -87,6 +87,19 @@ class LiveFilterHttpTest(unittest.TestCase):
             self.assertIn("error", d)
         self.assertFalse(self.cfg.filter_path.exists())
 
+    def test_filter_post_ignores_client_updated(self):
+        code, d = self.req("POST", "/api/archive/filter",
+                           {"default": "play", "tg": {}, "updated": 10**400})
+        self.assertEqual(code, 200)
+        self.assertIsInstance(d["updated"], float)
+        self.assertLess(abs(d["updated"] - time.time()), 30)
+
+    def test_filter_post_requires_default(self):
+        code, d = self.req("POST", "/api/archive/filter", {})
+        self.assertEqual(code, 400)
+        self.assertEqual(d, {"error": "default required"})
+        self.assertFalse(self.cfg.filter_path.exists())
+
     # ---- /live ----
     def test_live_without_after_returns_only_last_id(self):
         cid = self.add(4237, 10)
