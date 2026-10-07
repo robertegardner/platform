@@ -11,6 +11,8 @@ Data (P25ARCH_DIR, default /var/lib/p25-archive):
   incidents/<id>/                 kept spans: clips/, continuous/, incident.json
                                   — copies, so the pruner never has to care
 
+  live_filter.json                shared live talkgroup filter (live_filter.py)
+
 Threads: a transcriber (newest-first, backfills the 7-day window when the
 sometimes-on Whisper GPU host returns; gives up on a clip after MAX_ATTEMPTS
 rejections), an hourly pruner (age + P25ARCH_MAX_BYTES cap), and the HTTP API +
@@ -34,6 +36,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import live_filter  # noqa: E402
 import p25_db  # noqa: E402
 import rr_import  # noqa: E402
 import tg_activity  # noqa: E402
@@ -78,6 +81,8 @@ WHISPER_COOLDOWN = 60
 LIVE_JSONL_MAX_AGE = 900
 CONT_BYTES_PER_SEC = 4000        # /ems.mp3 is 32 kbps CBR
 CONT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(\d{2})(\d{2})(\d{2})\.mp3$")
+FILTER_PATH = os.environ.get("P25FILT_PATH")             # default: <base>/live_filter.json
+LIVE_WINDOW_SEC = 300            # /api/archive/live never reaches further back
 NAME_RE = re.compile(r"^[\w.-]+\.mp3$")
 MAX_SPAN = 8 * 86400
 MAX_INCIDENT_SPAN = 12 * 3600
@@ -368,10 +373,49 @@ def load_talkgroups(path=TGID_TAGS):
 
 
 # ---- HTTP ------------------------------------------------------------------
+def filter_payload(conn, cfg, now):
+    """The live filter + every talkgroup worth showing in the drawer: listed in
+    the filter or heard in the last 7 days, newest-heard first."""
+    filt = live_filter.load(cfg.filter_path)
+    recent = p25_db.tg_recent(conn, now - 7 * 86400, now - 86400)
+    res = cfg.store(conn).resolve_all()
+    rows = []
+    for t in set(filt.tg) | set(recent):
+        r = res.get(t) or tg_store.resolve(t, infer=cfg.infer)
+        a = recent.get(t, {})
+        rows.append({"tgid": t, "label": r["label"], "group": r["group"],
+                     "last_heard": a.get("last_heard"), "calls_24h": a.get("calls_24h", 0),
+                     "state": filt.tg.get(t)})
+    rows.sort(key=lambda x: (x["last_heard"] is None, -(x["last_heard"] or 0), x["tgid"]))
+    d = filt.to_dict()
+    d["talkgroups"] = rows
+    return d
+
+
+def live_payload(conn, cfg, after, now):
+    """New finished calls for the call-by-call player. after=None (fresh player)
+    or an id past the end (DB recreated / stale tab) -> just the resync point."""
+    top = p25_db.max_call_id(conn)
+    if after is None or after > top:
+        return {"calls": [], "last_id": top}
+    rows = p25_db.calls_after(conn, after, now - LIVE_WINDOW_SEC)
+    filt = live_filter.load(cfg.filter_path)
+    keep = [c for c in rows if filt.allows(c["tgid"])]
+    res = cfg.store(conn).resolve_all() if keep else {}
+    out = []
+    for c in keep:
+        lr = res.get(c["tgid"]) if c["tgid"] is not None else None
+        out.append({"id": c["id"], "start_ts": c["start_ts"], "duration": c["duration"],
+                    "tgid": c["tgid"],
+                    "label": lr["label"] if lr else (c["talkgroup"] or "unknown talkgroup"),
+                    "url": f"/api/archive/clip/{c['id']}"})
+    return {"calls": out, "last_id": rows[-1]["id"] if rows else after}
+
+
 class Cfg:
     def __init__(self, base, db_path, history, tags, html, tg_overrides_path=None,
                  rid_overrides_path=None, infer=True, events=None, rr_env=None, tg_html=None,
-                 tg_js=None, git=None, rr_zip="63701", rr_sid=None):
+                 tg_js=None, git=None, rr_zip="63701", rr_sid=None, filter_path=None):
         self.base, self.db_path = Path(base), str(db_path)
         self.history, self.tags, self.html = Path(history), Path(tags), Path(html)
         self.tg_over = tg_overrides.OverrideFile(
@@ -386,6 +430,7 @@ class Cfg:
         self.tg_js = Path(tg_js) if tg_js else self.html.with_name("tg_edit.js")
         self.git = git or {"repo": str(self.base / "git"), "url": "", "key": None,
                            "branch": "talkgroup-overrides"}
+        self.filter_path = Path(filter_path) if filter_path else self.base / "live_filter.json"
 
     def store(self, conn):
         return tg_store.TgStore(conn, self.tg_over, self.rid_over, self.infer, self.tags)
@@ -597,6 +642,12 @@ class Handler(BaseHTTPRequestHandler):
         conn = p25_db.connect(cfg.db_path, init=False)
         try:
             try:
+                if r == "filter":
+                    return self._json(200, filter_payload(conn, cfg, now))
+                if r == "live":
+                    a = q.get("after", [""])[0]
+                    after = int(a) if re.fullmatch(r"\d+", a, re.ASCII) else None
+                    return self._json(200, live_payload(conn, cfg, after, now))
                 if tg_http.handle_get(self, cfg, r, q, conn, now):
                     return
                 if r == "calls":
@@ -659,6 +710,22 @@ class Handler(BaseHTTPRequestHandler):
         self._started = False
         cfg = self.server.cfg
         path = urlparse(self.path).path
+        if path == "/api/archive/filter":
+            body = self._body()
+            if isinstance(body, dict):
+                if "default" not in body:
+                    return self._json(400, {"error": "default required"})
+                body.pop("updated", None)  # save() stamps it; never trust the client
+            try:
+                filt = live_filter.validate(body)
+            except live_filter.FilterError as e:
+                return self._json(400, {"error": str(e)})
+            try:
+                live_filter.save(cfg.filter_path, filt)
+            except OSError as e:
+                log(f"filter save failed: {e}")
+                return self._json(500, {"error": "filter save failed"})
+            return self._json(200, filt.to_dict())
         if tg_http.handle_post(self, cfg, path):
             return
         if path != "/api/archive/incidents":
@@ -763,7 +830,8 @@ def main():
     cfg = Cfg(BASE, p25_db.DB_PATH, R2_HISTORY, TGID_TAGS, HTML_PATH,
               tg_overrides_path=TG_OVERRIDES, rid_overrides_path=RID_OVERRIDES,
               infer=INFER_ENABLED, events=EVENTS_PATH, rr_env=RR_ENV, tg_html=TG_HTML_PATH,
-              tg_js=TG_JS_PATH, git=TG_GIT, rr_zip=RR_ZIP, rr_sid=RR_SID)
+              tg_js=TG_JS_PATH, git=TG_GIT, rr_zip=RR_ZIP, rr_sid=RR_SID,
+              filter_path=FILTER_PATH)
     srv = make_server(cfg)
     stop = threading.Event()
     threading.Thread(target=transcribe_loop, args=(cfg, stop), daemon=True,

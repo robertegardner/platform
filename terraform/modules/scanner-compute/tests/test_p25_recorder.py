@@ -1,6 +1,7 @@
 """p25_recorder: segmentation, tagging, clip lifecycle, forwarding. No ffmpeg needed
 (a fake encoder), real UDP sockets on loopback for the forwarding test.
 Run: python3 -m unittest discover -s tests   (from the scanner-compute module dir)"""
+import json
 import os
 import queue
 import socket
@@ -326,6 +327,168 @@ class ServeTest(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             rec.open_archive(tmp.name, boom)
+        tmp.cleanup()
+
+
+class DelayTapTest(unittest.TestCase):
+    """/ems-filtered.mp3: frames wait `delay`, then pass only if the call's
+    talkgroup is allowed AT EMIT TIME. TAG_A=4237 allowed, TAG_B=4229 not."""
+
+    def setUp(self):
+        self.sent = []
+        self.allow = {4237}
+        self.untagged = True
+        self.tap = rec.DelayTap(lambda p, d: self.sent.append((p, d)), self.allows, delay=2.0)
+        self.seg = rec.Segmenter(self.tap, gap_sec=1.5)
+
+    def allows(self, tgid):
+        return self.untagged if tgid is None else tgid in self.allow
+
+    def frames(self):
+        return [p for p, d in self.sent if len(d) == 320]
+
+    def call(self, tag, n=100, tag_at=1.0, port=0, t0=100.0):
+        for i in range(n):
+            t = t0 + i * 0.02
+            self.seg.feed(port, FRAME, t)               # feed first: tags only apply to OPEN calls
+            if tag is not None and abs(t - (t0 + tag_at)) < 0.005:
+                self.seg.set_tag(tag, t)
+        self.seg.feed(port, DRAIN, t0 + n * 0.02)
+
+    def test_muted_call_dropped_whole_including_pre_tag_frames(self):
+        self.call(TAG_B)
+        self.tap.pump(120.0)
+        self.assertEqual(self.sent, [])
+
+    def test_allowed_call_passes_whole_then_drain(self):
+        self.call(TAG_A)
+        self.tap.pump(120.0)
+        self.assertEqual(len(self.frames()), 100)
+        self.assertEqual(self.sent[-1], (0, rec.DRAIN))
+
+    def test_frames_held_for_delay(self):
+        self.call(TAG_A, n=10, tag_at=0.0)
+        self.tap.pump(101.99)
+        self.assertEqual(self.sent, [])
+        self.tap.pump(102.05)                           # due = recv + 2.0 -> frames 0..2
+        self.assertEqual(len(self.frames()), 3)
+
+    def test_untagged_follows_default(self):
+        self.call(None)
+        self.tap.pump(120.0)
+        self.assertEqual(len(self.frames()), 100)
+        self.sent.clear()
+        self.untagged = False
+        self.call(None, t0=200.0)
+        self.tap.pump(220.0)
+        self.assertEqual(self.sent, [])
+
+    def test_string_tgid_from_status_matches(self):
+        self.call({"tgid": "4237", "talkgroup": "x", "radio": "1"})
+        self.tap.pump(120.0)
+        self.assertEqual(len(self.frames()), 100)
+
+    def test_mid_call_talkgroup_change_flips_at_split(self):
+        for i in range(300):
+            t = 100.0 + i * 0.02
+            if i == 25:
+                self.seg.set_tag(TAG_A, t)
+            if i == 160:                                # 3.2 s in: past RELABEL_SEC -> split
+                self.seg.set_tag(TAG_B, t)
+            self.seg.feed(0, FRAME, t)
+        self.seg.feed(0, DRAIN, 106.0)
+        self.tap.pump(130.0)
+        self.assertEqual(len(self.frames()), 160)
+        self.assertEqual([d for p, d in self.sent].count(rec.DRAIN), 1)
+
+    def test_filter_edit_applies_at_emit_time(self):
+        self.untagged = False                           # prove it is the TAG that passes
+        self.call(TAG_A, tag_at=0.0)
+        self.tap.pump(102.51)                          # frames received <= 100.5 out
+        n = len(self.frames())
+        self.assertEqual(n, 26)
+        self.allow.clear()
+        self.tap.pump(130.0)
+        self.assertEqual(len(self.frames()), n)
+        self.assertEqual(self.sent[-1], (0, rec.DRAIN))  # started, so it is ended cleanly
+
+    def test_slots_go_to_their_own_port(self):
+        self.seg.set_tag(TAG_A, 100.0)
+        for i in range(10):
+            self.seg.feed(0, FRAME, 100.0 + i * 0.02)
+            self.seg.feed(1, FRAME, 100.0 + i * 0.02)
+        self.tap.pump(120.0)
+        self.assertEqual(sorted(set(self.frames())), [0, 1])
+
+
+class FilteredForwardTest(unittest.TestCase):
+    def test_full_filter_queue_never_blocks_live_forwarding(self):
+        ins = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+        outs = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+        for s in ins + outs:
+            s.bind(("127.0.0.1", 0))
+            s.settimeout(2)
+        q, fq = queue.Queue(maxsize=1), queue.Queue(maxsize=1)   # both "stuck"
+        stop = threading.Event()
+        fwd = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        t = threading.Thread(target=rec.forward_loop,
+                             args=(ins, fwd, [o.getsockname() for o in outs], q, stop),
+                             kwargs={"fq": fq}, daemon=True)
+        t.start()
+        tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sent = [bytes([i % 256]) * 320 for i in range(200)] + [DRAIN]
+        for p in sent:
+            tx.sendto(p, ins[0].getsockname())
+        self.assertEqual([outs[0].recv(4096) for _ in sent], sent)
+        stop.set()
+        t.join(2)
+
+    def _serve(self, filt):
+        tmp = tempfile.TemporaryDirectory()
+        path = Path(tmp.name) / "live_filter.json"
+        path.write_text(json.dumps(filt))
+        ins = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+        outs = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(4)]
+        for s in ins + outs:
+            s.bind(("127.0.0.1", 0))
+            s.settimeout(2)
+        stop = threading.Event()
+
+        def no_archive():
+            raise RuntimeError("no archive in this test")
+
+        t = threading.Thread(
+            target=rec.serve,
+            args=(ins, socket.socket(socket.AF_INET, socket.SOCK_DGRAM),
+                  [o.getsockname() for o in outs[:2]], stop),
+            kwargs={"make_seg": no_archive, "retry_sec": 60, "tags": False,
+                    "filt_addrs": [o.getsockname() for o in outs[2:]],
+                    "filt_path": str(path), "filt_delay": 0.1},
+            daemon=True)
+        t.start()
+        tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sent = [FRAME] * 20 + [DRAIN]
+        for p in sent:
+            tx.sendto(p, ins[0].getsockname())
+        live = [outs[0].recv(4096) for _ in sent]
+        return tmp, stop, t, outs[2], live, sent
+
+    def test_serve_publishes_untagged_audio_when_default_play(self):
+        tmp, stop, t, fout, live, sent = self._serve({"default": "play", "tg": {}})
+        self.assertEqual(live, sent)
+        self.assertEqual([fout.recv(4096) for _ in sent], sent)
+        stop.set()
+        t.join(5)
+        tmp.cleanup()
+
+    def test_serve_filtered_output_silent_when_default_mute(self):
+        tmp, stop, t, fout, live, sent = self._serve({"default": "mute", "tg": {}})
+        self.assertEqual(live, sent)                    # live never filtered
+        fout.settimeout(1.0)
+        with self.assertRaises(socket.timeout):
+            fout.recv(4096)
+        stop.set()
+        t.join(5)
         tmp.cleanup()
 
 

@@ -85,6 +85,25 @@ def calls_between(conn, t0, t1, tgids=None, limit=50000):
     return _rows(conn.execute(q, args + [limit]))
 
 
+def calls_after(conn, after_id, since_ts, limit=200):
+    """Calls with id > after_id that started at/after since_ts, in id (= close) order."""
+    return _rows(conn.execute(
+        f"SELECT {_cols()} FROM calls WHERE id > ? AND start_ts >= ? ORDER BY id LIMIT ?",
+        (after_id, since_ts, limit)))
+
+
+def max_call_id(conn):
+    return conn.execute("SELECT COALESCE(MAX(id), 0) FROM calls").fetchone()[0]
+
+
+def tg_recent(conn, since_ts, day_ts):
+    """tgid -> {last_heard, calls_24h} over tagged calls since since_ts."""
+    cur = conn.execute(
+        "SELECT tgid, MAX(start_ts), SUM(start_ts >= ?) FROM calls"
+        " WHERE start_ts >= ? AND tgid IS NOT NULL GROUP BY tgid", (day_ts, since_ts))
+    return {r[0]: {"last_heard": r[1], "calls_24h": int(r[2] or 0)} for r in cur}
+
+
 def fts_query(text):
     """User text -> a safe FTS5 MATCH string: every word must appear, prefix on
     the last. Only \\w+ runs survive, so punctuation never becomes FTS syntax."""

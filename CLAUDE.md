@@ -9,7 +9,21 @@ lives in the sibling repos `radio` (v2) and `scanner` (v2); this repo owns the
 device registry, the source/mount contracts, and the Terraform that stands the
 whole thing up.
 
-## Current state (2026-10-04: AIS + Meteor paused; full V2 platform otherwise LIVE)
+## Current state (2026-10-07: P25 live talkgroup filter LIVE; AIS + Meteor paused; full V2 platform otherwise LIVE)
+
+- **2026-10-07: P25 live talkgroup filter LIVE** (spec/plan
+  `docs/superpowers/{specs,plans}/2026-10-07-p25-live-talkgroup-filter*`; branches
+  `feat/p25-live-tg-filter` in platform + scanner). ONE shared filter
+  `/var/lib/p25-archive/live_filter.json` (`live_filter.py`: `default` play|mute + per-TG
+  overrides; edited at ems.rg2.io P25 → **Filtered** → Filter drawer; off-LAN writes need
+  `homelab-admin`). Browser **call-by-call** player polls `/api/archive/live` (plays each
+  call as it finishes). Stream **`/ems-filtered.mp3`**: p25-recorder's **3 s** delay line
+  (`P25FILT_DELAY_SEC`) decides each frame at emit time (tag lag absorbed — no leaked or
+  clipped openings) → :23462/3 → `ems-filtered.service` (liquidsoap, keep-if-absent
+  `ems-filtered.liq`). Live `/ems.mp3` untouched (forward-first invariant tested). On-air
+  A/B 10-07: 14/14 allowed-TG calls, 0/11 muted leaked, ~3-4 s behind live. **Rollback
+  (durable):** `P25FILT_ENABLE=false` in `/etc/scanner-compute/p25-archive.env` + restart
+  p25-recorder (`disable --now ems-filtered` alone is undone by the next apply).
 
 - **2026-10-04: AIS + Meteor PAUSED; attic hub NIC disabled (PR #53).** The attic PoE USB hubs'
   built-in RTL8153 NIC (`0bda:8153`, unused) reset hub `3-2` with `r8152 -71` errors and stranded
