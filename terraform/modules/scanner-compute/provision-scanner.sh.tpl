@@ -997,6 +997,9 @@ P25RECEOF
 cat > /opt/scanner-compute/p25_archive.py <<'P25ARCHEOF'
 ${p25_archive_py}
 P25ARCHEOF
+cat > /opt/scanner-compute/live_filter.py <<'LIVEFILTEOF'
+${live_filter_py}
+LIVEFILTEOF
 cat > /opt/scanner-compute/p25_archive.html <<'P25HTMLEOF'
 ${p25_archive_html}
 P25HTMLEOF
@@ -1069,7 +1072,8 @@ install -d -o scanner -g scanner -m 0750 /var/lib/p25-archive/git
 command -v git >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -q git
 chmod 0755 /opt/scanner-compute/p25_recorder.py /opt/scanner-compute/p25_archive.py
 chown scanner:scanner /opt/scanner-compute/p25_db.py /opt/scanner-compute/p25_recorder.py \
-  /opt/scanner-compute/p25_archive.py /opt/scanner-compute/p25_archive.html
+  /opt/scanner-compute/p25_archive.py /opt/scanner-compute/p25_archive.html \
+  /opt/scanner-compute/live_filter.py
 
 if [ ! -f /etc/scanner-compute/p25-archive.env ]; then
   cat > /etc/scanner-compute/p25-archive.env <<'EOF'
@@ -1080,6 +1084,9 @@ if [ ! -f /etc/scanner-compute/p25-archive.env ]; then
 #P25ARCH_MAX_BYTES=4e9
 #P25REC_GAP_SEC=1.5
 #P25REC_MIN_SEC=0.5
+#P25FILT_PATH=/var/lib/p25-archive/live_filter.json
+#P25FILT_ENABLE=true
+#P25FILT_DELAY_SEC=2.0
 EOF
   chmod 0644 /etc/scanner-compute/p25-archive.env
 fi

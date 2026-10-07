@@ -176,6 +176,7 @@ locals {
     p25_db_py               = file("${path.module}/p25_db.py")
     p25_recorder_py         = file("${path.module}/p25_recorder.py")
     p25_archive_py          = file("${path.module}/p25_archive.py")
+    live_filter_py          = file("${path.module}/live_filter.py")
     p25_archive_html        = file("${path.module}/p25_archive.html")
     moswin_inference_py     = file("${path.module}/moswin_inference.py")
     tg_overrides_py         = file("${path.module}/tg_overrides.py")
