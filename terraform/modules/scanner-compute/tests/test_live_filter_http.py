@@ -81,10 +81,13 @@ class LiveFilterHttpTest(unittest.TestCase):
         self.assertEqual([r["tgid"] for r in d["talkgroups"]], [4237, 5000, 999])
 
     def test_filter_post_rejects_bad_body(self):
-        for body in ({"default": "loud"}, {"tg": {"abc": "play"}}, ["x"]):
+        cases = (({"default": "loud"}, "default"),
+                 ({"default": "play", "tg": {"abc": "play"}}, "talkgroup id"),
+                 (["x"], "object"))
+        for body, why in cases:
             code, d = self.req("POST", "/api/archive/filter", body)
             self.assertEqual(code, 400, body)
-            self.assertIn("error", d)
+            self.assertIn(why, d["error"], body)       # rejected for the RIGHT reason
         self.assertFalse(self.cfg.filter_path.exists())
 
     def test_filter_post_ignores_client_updated(self):
