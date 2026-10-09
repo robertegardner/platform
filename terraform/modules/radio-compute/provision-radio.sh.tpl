@@ -490,7 +490,7 @@ fi
 
 cat > /etc/systemd/system/fm-watch.service <<'EOF'
 [Unit]
-Description=FM mount watchdog (restart sdr-fm@active if the mount vanishes)
+Description=FM watchdog (mount presence + RDS content; restart/bounce sdr-fm@active)
 
 [Service]
 Type=oneshot

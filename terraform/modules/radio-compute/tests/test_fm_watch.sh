@@ -18,6 +18,13 @@ setup() {
   export FM_WATCH_COOLDOWN=300
   export FAKE_DIR="$T"
   export FAKE_STATE=active FAKE_CODE=200 FAKE_JOURNAL="" FAKE_SSH_RC=0
+  # content check: no now_playing file by default -> content check is a no-op
+  export FM_WATCH_ENV_FILE="$T/active.env"
+  export FM_WATCH_NOW_PLAYING="$T/now_playing.json"
+  export FM_WATCH_LEARN_FILE="$T/learn/fm-rds-freqs"
+  export FM_WATCH_NOW=1000000
+  export FM_WATCH_NTFY_URL="http://ntfy.invalid"
+  printf 'MODE=wbfm\nFREQ=100.7M\nICECAST_PASS=x\n' > "$T/active.env"
 
   cat > "$T/bin/systemctl" <<'SHIM'
 #!/usr/bin/env bash
@@ -26,11 +33,16 @@ case "$1" in
     echo "${FAKE_STATE}"
     [ "${FAKE_STATE}" = active ] && exit 0 || exit 3;;
   restart) echo "$2" >> "$FAKE_DIR/calls/restarts.log";;
+  stop)    echo "$2" >> "$FAKE_DIR/calls/stops.log"
+           echo "stop $2" >> "$FAKE_DIR/calls/order.log";;
+  start)   echo "$2" >> "$FAKE_DIR/calls/starts.log"
+           echo "start $2" >> "$FAKE_DIR/calls/order.log";;
 esac
 exit 0
 SHIM
   cat > "$T/bin/curl" <<'SHIM'
 #!/usr/bin/env bash
+case "$*" in *ntfy.invalid*) echo "$*" >> "$FAKE_DIR/calls/ntfy.log"; exit 0;; esac
 echo "$*" >> "$FAKE_DIR/calls/curl.log"
 printf '%s' "${FAKE_CODE}"
 exit 0
@@ -42,6 +54,7 @@ SHIM
   cat > "$T/bin/ssh" <<'SHIM'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE_DIR/calls/ssh.log"
+echo "ssh bounce" >> "$FAKE_DIR/calls/order.log"
 exit "${FAKE_SSH_RC}"
 SHIM
   cat > "$T/bin/timeout" <<'SHIM'
@@ -130,6 +143,123 @@ run_watch
 check "no curl"          '[ "$(count curl)" = 0 ]'
 check "no restart"       '[ "$(count restarts)" = 0 ]'
 check "strikes cleared"  '[ "$(strikes)" = none ]'
+rm -rf "$T"
+
+# ---- content (RDS) check -------------------------------------------------
+# np <pi|null> <started_at> [rds_seen|-] [freq]
+np() {
+  local pi="$1" st="$2" seen="${3:--}" fq="${4:-100.7}"
+  local pij=null seenj=""
+  [ "$pi" != null ] && pij="\"$pi\""
+  [ "$seen" != - ] && seenj=", \"rds_seen\": $seen"
+  printf '{"pi": %s, "freq_mhz": "%s", "started_at": %s, "last_update": %s%s}\n' \
+    "$pij" "$fq" "$st" "$st" "$seenj" > "$T/now_playing.json"
+}
+learn() { mkdir -p "$T/learn"; echo "$1" >> "$T/learn/fm-rds-freqs"; }
+bounced() { [ "$(count ssh)" = 1 ] && [ "$(count stops)" = 1 ] && [ "$(count starts)" = 1 ]; }
+NOW=1000000
+
+echo "# i. RDS fresh (heartbeat) -> healthy + freq learned"
+setup; np 0x211E $((NOW-3600)) $((NOW-20))
+run_watch
+check "no bounce"        '[ "$(count ssh)" = 0 ] && [ "$(count stops)" = 0 ]'
+check "freq learned"     'grep -qx "100.7" "$T/learn/fm-rds-freqs"'
+run_watch
+check "learned once only" '[ "$(grep -c . "$T/learn/fm-rds-freqs")" = 1 ]'
+rm -rf "$T"
+
+echo "# j. no heartbeat field, PI decoded -> healthy + learned (old rds_watcher)"
+setup; np 0x211E $((NOW-3600))
+run_watch
+check "no bounce"    '[ "$(count ssh)" = 0 ]'
+check "freq learned" 'grep -qx "100.7" "$T/learn/fm-rds-freqs"'
+rm -rf "$T"
+
+echo "# k. learned freq, PI never decoded for 1 h -> ordered bounce (the 2026-10-05 incident)"
+setup; learn 100.7; np null $((NOW-3600))
+run_watch
+check "ordered bounce (stop, ssh, start)" 'bounced'
+check "order is stop->bounce->start" '[ "$(tr "\n" "|" < "$T/calls/order.log")" = "stop sdr-fm@active|ssh bounce|start sdr-fm@active|" ]'
+check "ssh passes bounce"   'grep -q " bounce$" "$T/calls/ssh.log"'
+check "no plain restart"    '[ "$(count restarts)" = 0 ]'
+check "logged no-RDS"       'grep -q "fm-watch: no RDS" "$T/calls/out.log"'
+check "content stamp written" '[ -s "$T/state/fm-watch.last-content-bounce" ]'
+check "first bounce: no ntfy" '[ "$(count ntfy)" = 0 ]'
+rm -rf "$T"
+
+echo "# l. learned freq, heartbeat stale 10 min -> bounce (mid-stream rot)"
+setup; learn 100.7; np 0x211E $((NOW-7200)) $((NOW-600))
+run_watch
+check "bounced" 'bounced'
+rm -rf "$T"
+
+echo "# m. stale but inside startup grace -> no bounce"
+setup; learn 100.7; np null $((NOW-120))
+run_watch
+check "no bounce" '[ "$(count ssh)" = 0 ] && [ "$(count stops)" = 0 ]'
+rm -rf "$T"
+
+echo "# n. stale on a freq never seen with RDS -> no bounce"
+setup; learn 99.3; np null $((NOW-3600))
+run_watch
+check "no bounce" '[ "$(count ssh)" = 0 ] && [ "$(count stops)" = 0 ]'
+rm -rf "$T"
+
+echo "# o. stale, inside content cooldown -> no bounce"
+setup; learn 100.7; np null $((NOW-3600))
+echo $((NOW-600)) > "$T/state/fm-watch.last-content-bounce"
+run_watch
+check "no bounce" '[ "$(count ssh)" = 0 ] && [ "$(count stops)" = 0 ]'
+rm -rf "$T"
+
+echo "# p. AM mode -> content check skipped"
+setup; learn 100.7; np null $((NOW-3600))
+printf 'MODE=am\nFREQ=960k\n' > "$T/active.env"
+run_watch
+check "no bounce" '[ "$(count ssh)" = 0 ]'
+rm -rf "$T"
+
+echo "# q. now_playing for a different freq (stale file) -> skipped"
+setup; learn 100.7; learn 99.3; np null $((NOW-3600)) - 99.3
+run_watch
+check "no bounce" '[ "$(count ssh)" = 0 ]'
+rm -rf "$T"
+
+echo "# r. second consecutive bounce escalates to ntfy sdr-critical; recovery clears + notifies"
+setup; learn 100.7; np null $((NOW-3600))
+echo 1 > "$T/state/fm-watch.content-bounces"
+run_watch
+check "ntfy pushed"            '[ "$(count ntfy)" -ge 1 ]'
+check "ntfy hits sdr-critical" 'grep -q "ntfy.invalid/sdr-critical" "$T/calls/ntfy.log"'
+check "counter=2"              '[ "$(cat "$T/state/fm-watch.content-bounces")" = 2 ]'
+rm -f "$T/calls/ntfy.log"
+np 0x211E $((NOW-60)) $((NOW-5))
+FM_WATCH_NOW=$((NOW+60)) run_watch
+check "counter cleared"        '[ ! -f "$T/state/fm-watch.content-bounces" ]'
+check "recovery pushed"        'grep -q "sdr-critical" "$T/calls/ntfy.log"'
+rm -rf "$T"
+
+echo "# r2. escalation throttled: bounce 3 silent, bounce 14 reminds"
+setup; learn 100.7; np null $((NOW-3600))
+echo 2 > "$T/state/fm-watch.content-bounces"
+run_watch
+check "3rd bounce: no ntfy" '[ "$(count ntfy)" = 0 ]'
+echo 13 > "$T/state/fm-watch.content-bounces"; rm -f "$T/state/fm-watch.last-content-bounce"
+run_watch
+check "14th bounce: reminder" 'grep -q "sdr-critical" "$T/calls/ntfy.log"'
+rm -rf "$T"
+
+echo "# s. ssh fails during content bounce -> FM still restarted, WARN"
+setup; learn 100.7; np null $((NOW-3600)); FAKE_SSH_RC=255
+run_watch
+check "WARN logged"   'grep -q "WARN Pi bounce failed (rc=255)" "$T/calls/out.log"'
+check "FM restarted"  '[ "$(count starts)" = 1 ]'
+rm -rf "$T"
+
+echo "# t. mount missing -> content check not reached"
+setup; learn 100.7; np null $((NOW-3600)); FAKE_CODE=404
+run_watch
+check "no content bounce" '[ "$(count ssh)" = 0 ] && [ "$(count stops)" = 0 ]'
 rm -rf "$T"
 
 echo
