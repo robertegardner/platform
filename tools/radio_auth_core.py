@@ -5,6 +5,7 @@ docs/superpowers/specs/2026-10-01-radio-authentik-access-design.md
 """
 import ipaddress
 import json
+from urllib.parse import urlsplit
 
 ACCESS_LEVELS = ("listen", "admin")
 TEMPLATE_KEYS = ("authorization_flow", "invalidation_flow", "property_mappings",
@@ -83,6 +84,10 @@ def load_registry(path):
         for p in entry.get("public_paths", []):
             if not p.startswith("/"):
                 raise ValueError(f"{host}: public path {p!r} must start with /")
+        for p, target in entry.get("proxy_paths", {}).items():
+            if not p.startswith("/"):
+                raise ValueError(f"{host}: proxy path {p!r} must start with /")
+            parse_target(f"{host} proxy {p}", target)
     clients = reg.setdefault("oauth_clients", {})
     for name, c in clients.items():
         if c.get("access") not in ACCESS_LEVELS:
@@ -138,15 +143,42 @@ def _public_location(live, path):
             "npmplus_access_list_type": "public"}
 
 
+def parse_target(what, url):
+    """'http://host:port' -> (scheme, host, port); ValueError otherwise."""
+    u = urlsplit(url) if isinstance(url, str) else None
+    try:
+        port = u.port if u else None
+    except ValueError:
+        port = None
+    if not u or u.scheme not in ("http", "https") or not u.hostname or not port \
+            or u.path not in ("", "/"):
+        raise ValueError(f"{what}: target {url!r} must be http(s)://host:port")
+    return u.scheme, u.hostname, port
+
+
+def _proxy_location(path, target, auth, acl_ids, acl_type):
+    """A location forwarded to a DIFFERENT backend than the host (proxy_paths),
+    e.g. radio.rg2.io/fm.mp3 -> Icecast so the page's crossorigin=anonymous
+    <audio> stays same-origin and rides the host's own session."""
+    scheme, host, port = parse_target(path, target)
+    return {"path": path, "forward_scheme": scheme, "forward_host": host,
+            "forward_port": port, "npmplus_auth_request": auth,
+            "npmplus_access_list_ids": acl_ids, "npmplus_access_list_type": acl_type}
+
+
 def _strip(loc):
     return {k: loc.get(k) for k in LOCATION_KEYS}
 
 
 def npm_enable_patch(live, entry, acl_id):
     public = entry.get("public_paths", [])
+    proxied = entry.get("proxy_paths", {})
     existing = live.get("locations") or []
-    foreign = [loc for loc in existing if loc.get("path") not in public]
+    foreign = [loc for loc in existing if loc.get("path") not in public
+               and loc.get("path") not in proxied]
     locations = foreign + [_public_location(live, p) for p in public]
+    locations += [_proxy_location(p, t, "authentik", [acl_id], "custom")
+                  for p, t in proxied.items()]
     patch = {"npmplus_auth_request": "authentik", "npmplus_access_list_ids": [acl_id],
              "npmplus_access_list_type": "custom", "locations": locations,
              "advanced_config": with_strip(live.get("advanced_config"))}
@@ -160,11 +192,15 @@ def npm_enable_patch(live, entry, acl_id):
 
 def npm_disable_patch(live, entry):
     public = entry.get("public_paths", [])
+    proxied = entry.get("proxy_paths", {})
     existing = live.get("locations") or []
-    locations = [loc for loc in existing if loc.get("path") not in public]
+    # Proxy paths stay (open, like the host) so the page keeps its stream.
+    locations = [loc for loc in existing if loc.get("path") not in public
+                 and loc.get("path") not in proxied]
+    locations += [_proxy_location(p, t, "none", [], "public") for p, t in proxied.items()]
     if (live.get("npmplus_auth_request") == "none"
             and not live.get("npmplus_access_list_ids")
-            and len(locations) == len(existing)):
+            and [_strip(l) for l in existing] == [_strip(l) for l in locations]):
         return None
     return {"npmplus_auth_request": "none", "npmplus_access_list_ids": [],
             "npmplus_access_list_type": "public", "locations": locations}
