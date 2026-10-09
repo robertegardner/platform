@@ -18,6 +18,25 @@
 #    journal shows the RSP error, first bounce the Pi (sdrplay, then
 #    sdr-source@dx-r2) over SSH, then restart sdr-fm@active as usual.
 #
+# 2026-10-05 incident (content check, below): a ~1 min network blip between
+# .84 and radio.srvr left the Pi's long-running sdr-source@dx-r2 degraded
+# (sdrplay_api_Update(Tuner_Gr) OutOfRange on every reopen). sdr-fm@active
+# reconnected and published /fm.mp3 happily - but it was demodulated NOISE.
+# The mount-presence check saw a 200 and FM was static for ~3.5 days. A
+# client restart can't cure it; only the ordered bounce (stop client -> Pi
+# source bounce -> start client) does. So when the mount is up we also check
+# the CONTENT: noise never decodes RDS. If a frequency known to carry RDS
+# (learned the first time RDS is seen on it, so RDS-less stations are never
+# judged) has decoded no RDS for FM_WATCH_RDS_STALE seconds - past a
+# startup grace - do the ordered bounce, at most once per
+# FM_WATCH_CONTENT_COOLDOWN. A 2nd consecutive bounce that didn't cure it
+# pushes ntfy sdr-critical (self-hosted ntfy.bobgardner.org - NEVER ntfy.sh);
+# recovery after an escalation pushes an all-clear.
+# RDS evidence: now_playing.json (rds_watcher.py). `rds_seen` is a heartbeat
+# refreshed while groups decode; older rds_watchers lack it, so then fall
+# back to "pi still null since this stream started" (catches the incident:
+# every reconnect resets pi to null).
+#
 # SECURITY: the SSH key ($FM_WATCH_KEY) is a forced-command key on the Pi
 # (rgardner@radio.srvr authorized_keys: command="/usr/local/sbin/fm-source-bounce"),
 # so it can only run that one helper. The provisioner generates the key and
@@ -30,9 +49,100 @@ KEY="${FM_WATCH_KEY:-/root/.ssh/id_fm_bounce}"
 PI="${FM_WATCH_PI:-rgardner@radio.srvr}"
 WINDOW="${FM_WATCH_WINDOW:-3 min ago}"
 COOLDOWN="${FM_WATCH_COOLDOWN:-300}"
+ENV_FILE="${FM_WATCH_ENV_FILE:-/etc/sdr-streams/active.env}"
+NOW_PLAYING="${FM_WATCH_NOW_PLAYING:-/run/sdr-streams/now_playing.json}"
+LEARN_FILE="${FM_WATCH_LEARN_FILE:-/var/lib/radio-compute/fm-rds-freqs}"
+RDS_STALE="${FM_WATCH_RDS_STALE:-300}"                    # no RDS this long -> unhealthy
+CONTENT_COOLDOWN="${FM_WATCH_CONTENT_COOLDOWN:-1800}"     # between content bounces
+ESCALATE_BOUNCES="${FM_WATCH_ESCALATE_BOUNCES:-2}"        # consecutive bounces -> ntfy
+REMIND_BOUNCES="${FM_WATCH_REMIND_BOUNCES:-12}"           # then re-push every N (~6 h)
+NTFY_URL="${FM_WATCH_NTFY_URL:-https://ntfy.bobgardner.org}"
+CRIT_TOPIC="${FM_WATCH_CRIT_TOPIC-sdr-critical}"          # empty = journal-only
+NOW="${FM_WATCH_NOW:-$(date +%s)}"
 
 STRIKES="$STATE_DIR/fm-watch.strikes"
 STAMP="$STATE_DIR/fm-watch.last-bounce"
+CSTAMP="$STATE_DIR/fm-watch.last-content-bounce"
+CBOUNCES="$STATE_DIR/fm-watch.content-bounces"
+
+push_crit() { # <title> <tags> <priority> <body>
+  [ -n "$CRIT_TOPIC" ] || return 0
+  curl -fsS -m 8 -H "Title: $1" -H "Tags: $2" -H "Priority: $3" \
+    -d "$4" "$NTFY_URL/$CRIT_TOPIC" >/dev/null 2>&1 || true
+}
+
+num() { case "$1" in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
+
+pi_bounce() {
+  timeout 40 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i "$KEY" "$PI" bounce
+  rc=$?
+  [ "$rc" -ne 0 ] && echo "fm-watch: WARN Pi bounce failed (rc=$rc)"
+  return 0
+}
+
+# Content check - only reached when the unit is active and the mount is up.
+content_check() {
+  [ "$state" = active ] || return 0
+  [ -r "$ENV_FILE" ] && [ -r "$NOW_PLAYING" ] || return 0
+  local mode freq
+  mode=$(sed -n 's/^MODE=//p' "$ENV_FILE" | tail -1 | tr -d '"')
+  case "$mode" in wbfm|fm) ;; *) return 0 ;; esac
+  freq=$(sed -n 's/^FREQ=//p' "$ENV_FILE" | tail -1 | tr -d '"' | sed 's/[Mm]$//')
+  [ -n "$freq" ] || return 0
+
+  # -> "<freq_mhz> <started_at> <pi:0|1> <rds_seen|->"
+  local np npfreq started pi seen
+  np=$(python3 - "$NOW_PLAYING" <<'PYEOF' 2>/dev/null
+import json, sys
+d = json.load(open(sys.argv[1]))
+s = d.get("rds_seen")
+print(str(d.get("freq_mhz") or "-").rstrip("Mm"), int(float(d.get("started_at") or 0)),
+      1 if d.get("pi") else 0, int(float(s)) if s else "-")
+PYEOF
+) || return 0
+  read -r npfreq started pi seen <<< "$np"
+  # now_playing.json belongs to another tune (e.g. AM left it behind) - can't judge
+  awk -v a="$npfreq" -v b="$freq" 'BEGIN{exit !(a+0==b+0 && a!="-")}' || return 0
+
+  local last
+  if [ "$seen" != "-" ]; then last="$seen"
+  elif [ "$pi" = 1 ]; then last="$NOW"          # old rds_watcher: PI decoded this session
+  else last=""; fi
+
+  if [ -n "$last" ] && [ $((NOW - last)) -lt "$RDS_STALE" ]; then
+    mkdir -p "$(dirname "$LEARN_FILE")"
+    grep -qx "$freq" "$LEARN_FILE" 2>/dev/null || echo "$freq" >> "$LEARN_FILE"
+    if [ -f "$CBOUNCES" ]; then
+      local n; n=$(num "$(cat "$CBOUNCES")")
+      rm -f "$CBOUNCES"
+      echo "fm-watch: RDS back on $freq MHz after $n content bounce(s)"
+      [ "$n" -ge "$ESCALATE_BOUNCES" ] && push_crit "FM recovered" "radio,white_check_mark" default \
+        "RDS decoding again on $freq MHz after $n source bounces."
+    fi
+    return 0
+  fi
+
+  # No (fresh) RDS. Judge only frequencies known to carry RDS, past the grace.
+  grep -qx "$freq" "$LEARN_FILE" 2>/dev/null || return 0
+  started=$(num "$started")
+  [ $((NOW - started)) -ge "$RDS_STALE" ] || return 0
+  local lastb; lastb=$(num "$(cat "$CSTAMP" 2>/dev/null)")
+  [ $((NOW - lastb)) -ge "$CONTENT_COOLDOWN" ] || return 0
+
+  local age="never this session"
+  [ -n "$last" ] && age="$((NOW - last))s ago"
+  echo "fm-watch: no RDS on $freq MHz (last: $age) - stream is likely noise; ordered bounce (stop FM, bounce Pi source, start FM)"
+  echo "$NOW" > "$CSTAMP"
+  local n; n=$(( $(num "$(cat "$CBOUNCES" 2>/dev/null)") + 1 ))
+  echo "$n" > "$CBOUNCES"
+  systemctl stop sdr-fm@active
+  pi_bounce
+  systemctl start sdr-fm@active
+  if [ "$n" -ge "$ESCALATE_BOUNCES" ] && [ $(( (n - ESCALATE_BOUNCES) % REMIND_BOUNCES )) -eq 0 ]; then
+    push_crit "FM is noise - bounces not curing it" "radio,warning" high \
+      "/fm.mp3 on $freq MHz has decoded no RDS ($age); $n ordered source bounces have not fixed it. Check the dx-R2 / Antenna A / radio.srvr."
+  fi
+}
 
 state=$(systemctl is-active sdr-fm@active 2>/dev/null)
 case "$state" in
@@ -45,7 +155,7 @@ esac
 # watchdog restart-looped a healthy stream (bit us 2026-06-10). curl's -w
 # prints 000 by itself when the connection truly fails.
 code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$URL/fm.mp3")
-if [ "$code" = "200" ]; then rm -f "$STRIKES"; exit 0; fi
+if [ "$code" = "200" ]; then rm -f "$STRIKES"; content_check; exit 0; fi
 
 n=$(($(cat "$STRIKES" 2>/dev/null || echo 0) + 1))
 if [ "$n" -lt 2 ]; then
@@ -60,10 +170,8 @@ if journalctl -u sdr-fm@active --since "$WINDOW" --no-pager 2>/dev/null | grep '
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   if [ $((now - last)) -ge "$COOLDOWN" ]; then
     echo "fm-watch: dx-R2 driver stale on Pi (no available RSP devices) - bouncing Pi sdrplay + source"
-    timeout 40 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i "$KEY" "$PI" bounce
-    rc=$?
+    pi_bounce
     echo "$now" > "$STAMP"
-    [ "$rc" -ne 0 ] && echo "fm-watch: WARN Pi bounce failed (rc=$rc)"
   fi
 fi
 
