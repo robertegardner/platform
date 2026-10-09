@@ -228,5 +228,63 @@ class AndroidSigninTest(unittest.TestCase):
             {"grant_types": ["refresh_token", "authorization_code"]}, want))
 
 
+RADIO = {"npm_id": 38, "access": "listen",
+         "proxy_paths": {"/fm.mp3": "http://192.168.6.82:8000"}}
+
+
+class ProxyPathTest(unittest.TestCase):
+    """proxy_paths: a gated location forwarded to ANOTHER backend (same-origin
+    stream for radio.rg2.io - a crossorigin=anonymous <audio> sends no cookie
+    to icecast.rg2.io, so off-LAN it got the Authentik 302)."""
+
+    def test_real_registry_radio_proxies_fm(self):
+        reg = core.load_registry(REGISTRY)
+        self.assertEqual(reg["hosts"]["radio.rg2.io"]["proxy_paths"],
+                         {"/fm.mp3": "http://192.168.6.82:8000"})
+
+    def test_enable_adds_gated_proxy_location(self):
+        p = core.npm_enable_patch(live_host(), RADIO, 5)
+        self.assertEqual(p["locations"], [{
+            "path": "/fm.mp3", "forward_scheme": "http", "forward_host": "192.168.6.82",
+            "forward_port": 8000, "npmplus_auth_request": "authentik",
+            "npmplus_access_list_ids": [5], "npmplus_access_list_type": "custom"}])
+
+    def test_proxy_converges(self):
+        first = core.npm_enable_patch(live_host(), RADIO, 5)
+        self.assertIsNone(core.npm_enable_patch(live_host(**first), RADIO, 5))
+
+    def test_proxy_reconverges_on_acl_change(self):
+        first = core.npm_enable_patch(live_host(), RADIO, 5)
+        p = core.npm_enable_patch(live_host(**first), RADIO, 6)
+        self.assertEqual(p["locations"][0]["npmplus_access_list_ids"], [6])
+
+    def test_proxy_and_public_paths_coexist(self):
+        entry = dict(GOES, proxy_paths={"/fm.mp3": "https://ice:8443"})
+        p = core.npm_enable_patch(live_host(), entry, 5)
+        self.assertEqual([l["path"] for l in p["locations"]],
+                         ["/api/goes/latest", "/api/goes/image/", "/fm.mp3"])
+        fm = p["locations"][2]
+        self.assertEqual((fm["forward_scheme"], fm["forward_host"], fm["forward_port"]),
+                         ("https", "ice", 8443))
+
+    def test_disable_keeps_proxy_path_open(self):
+        enabled = live_host(**core.npm_enable_patch(live_host(), RADIO, 5))
+        p = core.npm_disable_patch(enabled, RADIO)
+        self.assertEqual(len(p["locations"]), 1)
+        self.assertEqual(p["locations"][0]["forward_host"], "192.168.6.82")
+        self.assertEqual(p["locations"][0]["npmplus_auth_request"], "none")
+        self.assertEqual(p["locations"][0]["npmplus_access_list_type"], "public")
+
+    def test_bad_proxy_paths_rejected(self):
+        for bad in ({"fm.mp3": "http://h:1"}, {"/fm.mp3": "h:1"},
+                    {"/fm.mp3": "http://h"}, {"/fm.mp3": "ftp://h:1"}):
+            reg = json.load(open(REGISTRY))
+            reg["hosts"]["radio.rg2.io"]["proxy_paths"] = bad
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+                json.dump(reg, fh)
+            with self.assertRaises(ValueError, msg=str(bad)):
+                core.load_registry(fh.name)
+
+
 if __name__ == "__main__":
     unittest.main()
