@@ -4,6 +4,38 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-10-12 — /fm.mp3 dark ~35 h: Pi SoapySDRServer (dx-R2) wedged; fm-watch fix (PR #58)
+
+**Outage:** 2026-10-11 03:38 CDT → 10-12 14:36 CDT. At 08:36 UTC the IQ from the Pi
+stopped mid-stream, and ffmpeg broke its pipe at 08:38. After that, every reconnect from .84 failed.
+First it failed with `SoapyRPCUnpacker::recv() TIMEOUT`, then with `connect FAIL ... [110: Connection timed out]`.
+
+**Diagnosis:** the network was fine: .84 → radio.srvr ping and DNS worked, and :55002/:55003 answered.
+The Pi's `SoapySDRServer --bind=0.0.0.0:55001` (`sdr-source@dx-r2`, up since the 10-09 bounce)
+was hung while systemd still showed it `active`:
+- one thread was spinning in state R at ~46% CPU;
+- the listen socket had `Recv-Q 101` against a backlog of 100, so the accept queue was full and SYNs were dropped;
+- ~100 `CLOSE-WAIT` sockets from .84 had piled up.
+
+`fm-watch` restarted `sdr-fm@active` every ~2 min for 35 h. It bounces the Pi only on
+`no available RSP devices`, so it never cured this and never alerted.
+
+**Recovery:** an ordered bounce by hand on .84: `systemctl stop sdr-fm@active`, then
+`ssh -i /root/.ssh/id_fm_bounce rgardner@radio.srvr bounce`, then `systemctl start sdr-fm@active`.
+The mount came back in about 30 s with RDS (PI 0x211E KGMO).
+
+**Fix (PR #58, merged db5e382; live on .84 `/opt/radio-compute/fm-watch.sh`, backup
+`fm-watch.sh.pre-wedge`):**
+- `connect FAIL` or `SoapyRPCUnpacker::recv() TIMEOUT` in the `sdr-fm@active` journal now
+  also triggers the Pi bounce (same 300 s cooldown).
+- A mount still missing after 5 consecutive restarts (~10 min) pushes ntfy `sdr-critical`.
+  It re-pushes every 180 restarts (~6 h) and sends an all-clear on return
+  (`FM_WATCH_ESCALATE_RESTARTS`/`FM_WATCH_REMIND_RESTARTS`). Tests: 65/65.
+
+**Open:** the root cause of the server-side hang is not pinned. Next time, capture a stack
+(`gdb -p`/`eu-stack`) or strace the spinning thread before bouncing. Also note that `pilot_rms≈0.0048` in the
+`stereo_decode` lines is NORMAL on KGMO, not a noise signature; trust RDS.
+
 ## 2026-10-07 — P25 live talkgroup filter LIVE (ems.rg2.io Filtered + /ems-filtered.mp3)
 
 - Spec/plan `docs/superpowers/{specs,plans}/2026-10-07-p25-live-talkgroup-filter*`; built via
