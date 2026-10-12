@@ -262,6 +262,42 @@ run_watch
 check "no content bounce" '[ "$(count ssh)" = 0 ] && [ "$(count stops)" = 0 ]'
 rm -rf "$T"
 
+echo "# u. two misses with connect timeout (wedged Pi source, 2026-10-11 incident)"
+setup; FAKE_CODE=404 FAKE_JOURNAL="RuntimeError: SoapyRemoteDevice(tcp://radio.srvr:55001) -- connect FAIL: connect(tcp://radio.srvr:55001) [110: Connection timed out]"
+run_watch; run_watch
+check "ssh bounce"              '[ "$(count ssh)" = 1 ]'
+check "restarted sdr-fm@active" '[ "$(count restarts)" = 1 ]'
+check "logged wedged source"    'grep -q "Pi source not answering" "$T/calls/out.log"'
+check "stamp written"           '[ -s "$T/state/fm-watch.last-bounce" ]'
+rm -rf "$T"
+
+echo "# v. two misses with RPC recv TIMEOUT -> ssh bounce"
+setup; FAKE_CODE=404 FAKE_JOURNAL="RuntimeError: SoapyRPCUnpacker::recv() TIMEOUT"
+run_watch; run_watch
+check "ssh bounce" '[ "$(count ssh)" = 1 ]'
+rm -rf "$T"
+
+echo "# w. mount missing across many restarts -> ntfy sdr-critical once, then recovery"
+setup; FAKE_CODE=404
+for i in 1 2 3 4; do run_watch; run_watch; done
+check "4 restarts: no ntfy yet"  '[ "$(count ntfy)" = 0 ]'
+run_watch; run_watch
+check "5th restart: ntfy"        'grep -q "ntfy.invalid/sdr-critical" "$T/calls/ntfy.log"'
+run_watch; run_watch
+check "6th restart: no repeat"   '[ "$(count ntfy)" = 1 ]'
+FAKE_CODE=200 run_watch
+check "counter cleared"          '[ ! -f "$T/state/fm-watch.mount-restarts" ]'
+check "recovery pushed"          '[ "$(count ntfy)" = 2 ]'
+rm -rf "$T"
+
+echo "# x. mount back after a short outage -> no ntfy"
+setup; FAKE_CODE=404
+run_watch; run_watch
+FAKE_CODE=200 run_watch
+check "no ntfy"         '[ "$(count ntfy)" = 0 ]'
+check "counter cleared" '[ ! -f "$T/state/fm-watch.mount-restarts" ]'
+rm -rf "$T"
+
 echo
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" = 0 ]

@@ -37,6 +37,16 @@
 # back to "pi still null since this stream started" (catches the incident:
 # every reconnect resets pi to null).
 #
+# 2026-10-11 incident: the Pi's SoapySDRServer for the dx-R2 hung mid-stream
+# (a thread spinning, accept queue full, ~100 CLOSE-WAIT sockets) while
+# systemd still reported it active. Every reconnect from .84 failed with
+# "connect FAIL ... Connection timed out" / "SoapyRPCUnpacker::recv() TIMEOUT",
+# never "no available RSP devices", so the Pi bounce never fired and this
+# script restarted the client every 2 min for ~35 h. Fixed: those errors now
+# trigger the Pi bounce too, and a mount that stays missing across
+# FM_WATCH_ESCALATE_RESTARTS restarts pushes ntfy sdr-critical (re-pushed every
+# FM_WATCH_REMIND_RESTARTS), with an all-clear when it returns.
+#
 # SECURITY: the SSH key ($FM_WATCH_KEY) is a forced-command key on the Pi
 # (rgardner@radio.srvr authorized_keys: command="/usr/local/sbin/fm-source-bounce"),
 # so it can only run that one helper. The provisioner generates the key and
@@ -56,6 +66,8 @@ RDS_STALE="${FM_WATCH_RDS_STALE:-300}"                    # no RDS this long -> 
 CONTENT_COOLDOWN="${FM_WATCH_CONTENT_COOLDOWN:-1800}"     # between content bounces
 ESCALATE_BOUNCES="${FM_WATCH_ESCALATE_BOUNCES:-2}"        # consecutive bounces -> ntfy
 REMIND_BOUNCES="${FM_WATCH_REMIND_BOUNCES:-12}"           # then re-push every N (~6 h)
+ESCALATE_RESTARTS="${FM_WATCH_ESCALATE_RESTARTS:-5}"      # mount-missing restarts -> ntfy (~10 min)
+REMIND_RESTARTS="${FM_WATCH_REMIND_RESTARTS:-180}"        # then re-push every N (~6 h)
 NTFY_URL="${FM_WATCH_NTFY_URL:-https://ntfy.bobgardner.org}"
 CRIT_TOPIC="${FM_WATCH_CRIT_TOPIC-sdr-critical}"          # empty = journal-only
 NOW="${FM_WATCH_NOW:-$(date +%s)}"
@@ -64,6 +76,7 @@ STRIKES="$STATE_DIR/fm-watch.strikes"
 STAMP="$STATE_DIR/fm-watch.last-bounce"
 CSTAMP="$STATE_DIR/fm-watch.last-content-bounce"
 CBOUNCES="$STATE_DIR/fm-watch.content-bounces"
+MRESTARTS="$STATE_DIR/fm-watch.mount-restarts"
 
 push_crit() { # <title> <tags> <priority> <body>
   [ -n "$CRIT_TOPIC" ] || return 0
@@ -155,7 +168,20 @@ esac
 # watchdog restart-looped a healthy stream (bit us 2026-06-10). curl's -w
 # prints 000 by itself when the connection truly fails.
 code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$URL/fm.mp3")
-if [ "$code" = "200" ]; then rm -f "$STRIKES"; content_check; exit 0; fi
+if [ "$code" = "200" ]; then
+  rm -f "$STRIKES"
+  if [ -f "$MRESTARTS" ]; then
+    m=$(num "$(cat "$MRESTARTS")")
+    rm -f "$MRESTARTS"
+    if [ "$m" -ge "$ESCALATE_RESTARTS" ]; then
+      echo "fm-watch: /fm.mp3 back after $m restart(s)"
+      push_crit "FM recovered" "radio,white_check_mark" default \
+        "/fm.mp3 is back after $m watchdog restarts."
+    fi
+  fi
+  content_check
+  exit 0
+fi
 
 n=$(($(cat "$STRIKES" 2>/dev/null || echo 0) + 1))
 if [ "$n" -lt 2 ]; then
@@ -164,12 +190,21 @@ if [ "$n" -lt 2 ]; then
 fi
 rm -f "$STRIKES"
 
-if journalctl -u sdr-fm@active --since "$WINDOW" --no-pager 2>/dev/null | grep 'no available RSP devices' >/dev/null; then
+# Pi-side faults a client restart can't cure: a stale SDRplay driver, or a
+# hung SoapySDRServer that no longer accepts / answers connections.
+recent=$(journalctl -u sdr-fm@active --since "$WINDOW" --no-pager 2>/dev/null)
+pi_fault=""
+if printf '%s\n' "$recent" | grep 'no available RSP devices' >/dev/null; then
+  pi_fault="dx-R2 driver stale on Pi (no available RSP devices)"
+elif printf '%s\n' "$recent" | grep -E 'connect FAIL|SoapyRPCUnpacker::recv\(\) TIMEOUT' >/dev/null; then
+  pi_fault="Pi source not answering (connect/RPC timeout - SoapySDRServer wedged)"
+fi
+if [ -n "$pi_fault" ]; then
   now=$(date +%s)
   last=$(cat "$STAMP" 2>/dev/null || echo 0)
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   if [ $((now - last)) -ge "$COOLDOWN" ]; then
-    echo "fm-watch: dx-R2 driver stale on Pi (no available RSP devices) - bouncing Pi sdrplay + source"
+    echo "fm-watch: $pi_fault - bouncing Pi sdrplay + source"
     pi_bounce
     echo "$now" > "$STAMP"
   fi
@@ -177,4 +212,10 @@ fi
 
 echo "fm-watch: mount missing twice (last code $code) - restarting sdr-fm@active"
 systemctl restart sdr-fm@active
+m=$(( $(num "$(cat "$MRESTARTS" 2>/dev/null)") + 1 ))
+echo "$m" > "$MRESTARTS"
+if [ "$m" -ge "$ESCALATE_RESTARTS" ] && [ $(( (m - ESCALATE_RESTARTS) % REMIND_RESTARTS )) -eq 0 ]; then
+  push_crit "FM stream down" "radio,warning" high \
+    "/fm.mp3 has been missing through $m watchdog restarts (last code $code)${pi_fault:+; $pi_fault}. Check radio.srvr sdr-source@dx-r2 and .84 sdr-fm@active."
+fi
 exit 0
