@@ -4,6 +4,38 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-10-20 — home.rg2.io audio: tiles killed playback every poll; NPM buffered low-bitrate mounts
+
+**Symptom (user):** the Radio and Weather tile players on `home.rg2.io` played ~6 s and
+stopped. Two unrelated bugs stacked.
+
+1. **Dashboard re-render killed the `<audio>`.** `render()` polls `/api/dashboard` every
+   10 s and `updateCard()` rebuilt every tile with `innerHTML`, replacing the `<audio>`
+   element; a media element removed from the document is paused (HTML spec), so playback
+   died at the next tick (0–10 s after play, ~5–6 s average). Present since the dashboard
+   was created (06-30); only the ADS-B tile had a persistent shell. **Fix** (`dashboard.py`
+   `updateCard`): grab the tile's live `<audio>` before the rebuild and `replaceChild` it
+   back over the new one when the `src` is unchanged — same task, so it never pauses.
+   Deployed live to .88 (`/opt/dashboard/dashboard.py`, backup `*.pre-audiofix`); the
+   repo hash matches so the next apply is a no-op. Verified with headless Chromium over
+   CDP (`--autoplay-policy=no-user-gesture-required`, `Runtime.evaluate userGesture`):
+   before = element replaced + paused after 22 s; after = same element, playing, 0 stalls
+   over 60 s on both tiles.
+2. **NPM proxy buffering stalled `/wx.mp3`** (counter froze several seconds, then audio
+   resumed where it left off = browser underrun, not source silence). Byte-arrival probe:
+   direct from .82 `/wx.mp3` arrives every ~1.4 s; via `icecast.rg2.io` it arrived in
+   bursts with alternating ~5 s / ~12 s gaps; `/ems.mp3` (32 kbps, root location) bursted
+   4 s / 8 s too, so it was NOT the `/wx.mp3` public-carve-out location; `/fm.mp3` flushed
+   every ~1 s only because its bitrate fills nginx's proxy buffer fast. **Fix:** NPM host
+   **39** (`icecast.rg2.io`) advanced_config += `proxy_buffering off;
+   proxy_request_buffering off;` (server level — covers the root and the `/wx.mp3`
+   location). `radio-auth.py` preserves existing advanced_config (`with_strip` appends),
+   so this survives `harden`/`apply`. After: both mounts arrive at ~1.2 s cadence via NPM.
+   NPMplus is user-managed/live-only — there is no repo artifact for this directive.
+
+Probe scripts (scratchpad, not committed): `gaps.py <url> <sec>` byte-arrival gap
+histogram; `audio_stalls.mjs` CDP play-and-count-stalls against the live page.
+
 ## 2026-10-12 — /fm.mp3 dark ~35 h: Pi SoapySDRServer (dx-R2) wedged; fm-watch fix (PR #58)
 
 **Outage:** 2026-10-11 03:38 CDT → 10-12 14:36 CDT. At 08:36 UTC the IQ from the Pi

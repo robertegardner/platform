@@ -1458,7 +1458,16 @@ function ensure(key){var el=CARDS[key];if(!el){el=document.createElement("articl
   el.className="card"+(key==="adsb"?" feature":"");el.id="card-"+key;CARDS[key]=el}return el}
 
 function updateCard(key,d){var el=ensure(key);
-  if(key==="adsb"){updateAdsb(el,d);return}el.innerHTML=cardShell(key,d)}
+  if(key==="adsb"){updateAdsb(el,d);return}
+  // Rebuilding the tile replaces its <audio>, and a media element removed
+  // from the document is paused (HTML spec) - so every 10 s poll used to kill
+  // the Radio/Weather/Scanner players. Carry the live element across the
+  // re-render: swapping it back in within the same task never pauses it.
+  var old=el.querySelector("audio");
+  el.innerHTML=cardShell(key,d);
+  var nu=el.querySelector("audio");
+  if(old&&nu&&old.getAttribute("src")===nu.getAttribute("src"))nu.parentNode.replaceChild(old,nu);
+}
 
 function render(s){
   var dom=s.domains||{};
