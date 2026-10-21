@@ -33,6 +33,9 @@ stopped. Two unrelated bugs stacked.
    so this survives `harden`/`apply`. After: both mounts arrive at ~1.2 s cadence via NPM.
    NPMplus is user-managed/live-only — there is no repo artifact for this directive.
 
+**Landed:** PR #59 merged to main 2026-10-20 (dashboard fix + this entry); CLAUDE.md gained the
+NPM `proxy_buffering off` rule (current-state bullet, NPM map, Known gotchas) 2026-10-21.
+
 Probe scripts (scratchpad, not committed): `gaps.py <url> <sec>` byte-arrival gap
 histogram; `audio_stalls.mjs` CDP play-and-count-stalls against the live page.
 
