@@ -9,7 +9,18 @@ lives in the sibling repos `radio` (v2) and `scanner` (v2); this repo owns the
 device registry, the source/mount contracts, and the Terraform that stands the
 whole thing up.
 
-## Current state (2026-10-07: P25 live talkgroup filter LIVE; AIS + Meteor paused; full V2 platform otherwise LIVE)
+## Current state (2026-10-20: home.rg2.io audio fixes; P25 live talkgroup filter LIVE; AIS + Meteor paused; full V2 platform otherwise LIVE)
+
+- **2026-10-20: home.rg2.io audio fixes (PR #59).** Tile players died ~6 s after play: the
+  10 s `/api/dashboard` poll rebuilt every tile with `innerHTML`, replacing the `<audio>`
+  (a media element removed from the document is PAUSED per spec). `updateCard` now carries
+  the live `<audio>` across the rebuild. Second bug, NPM-side: **NPMplus proxy buffering**
+  flushes ~50 KB blocks, so low-bitrate mounts (`/wx.mp3` 48k, `/ems.mp3` 32k) reached the
+  browser in 5-12 s bursts → stall/catch-up. Fixed LIVE on NPM host **39** (`icecast.rg2.io`)
+  advanced_config: `proxy_buffering off; proxy_request_buffering off;` (user-managed NPM,
+  no repo artifact; `radio-auth.py` preserves it). **Any NPM host fronting a live stream
+  needs `proxy_buffering off`.** Diagnose stalls by byte-ARRIVAL gaps (direct vs via NPM),
+  never by throughput. Detail: `docs/session_notes.md` 2026-10-20.
 
 - **2026-10-07: P25 live talkgroup filter LIVE** (spec/plan
   `docs/superpowers/{specs,plans}/2026-10-07-p25-live-talkgroup-filter*`; branches
@@ -407,6 +418,12 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
 - **Retired, do not reintroduce:** the wxsat skip-when-listening gate (Meteor is
   on its own RTL v4 — no contention), the scanner's satellite-preemption job
   (Meteor is radio-domain now), and any RF/GPIO antenna switch.
+- **NPM must not buffer live audio.** NPMplus's default proxy buffering flushes ~50 KB
+  blocks: fine at FM bitrates (~1 s), but 32-48 kbps mounts arrive in 5-12 s bursts and
+  the browser underruns (counter freezes, audio resumes where it left off — looks like
+  source trouble, isn't). Put `proxy_buffering off; proxy_request_buffering off;` in the
+  advanced_config of EVERY NPM host that proxies a stream (icecast.rg2.io has it). A 20 s
+  `curl` byte count passes on a bursty path — measure per-chunk arrival gaps instead.
 - **Icecast is rack-side** (`distribution`, 192.168.6.82) but **`icecast.rg2.io`
   still proxies to the Pi** until the per-domain cutover (runbook in
   `deployment_notes.md`). End-state: audio never traverses the Pi link — only
@@ -515,7 +532,10 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   (built fresh, not cloned) + LE cert **#77** (empty-meta POST `/api/nginx/certificates`
   — note LE may transiently 500 "Service busy"; retry — then PUT `certificate_id` +
   `ssl_forced`; do NOT clone, which carries the source's cert).
-- `icecast.rg2.io` → 192.168.6.82:8000 (rack Icecast — all public audio)
+- `icecast.rg2.io` → 192.168.6.82:8000 (rack Icecast — all public audio). NPM host **39**;
+  advanced_config carries `proxy_buffering off; proxy_request_buffering off;` (2026-10-20 —
+  without it NPMplus bursts low-bitrate mounts in 5-12 s blocks and browsers stall) plus
+  the radio-auth `X-authentik-*` strip. Keep both if you ever rebuild the host.
 - `scanner.rg2.io` → 192.168.6.83:8080 (op25 console; legacy page is the
   data-complete one under single-receiver rx.py)
 - `radio.rg2.io` → **192.168.6.84:8080** (V2 tuner API+UI on radio-compute — the
