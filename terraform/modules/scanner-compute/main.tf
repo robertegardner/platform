@@ -198,3 +198,33 @@ output "ip" {
 output "vmid" {
   value = var.vmid
 }
+
+# Keys-only: appends extra public keys to /root/.ssh/authorized_keys (keep-if-absent).
+# Separate from null_resource.provision so it never triggers a re-provision.
+resource "null_resource" "extra_keys" {
+  depends_on = [proxmox_virtual_environment_container.scanner_compute]
+
+  triggers = {
+    container_id = proxmox_virtual_environment_container.scanner_compute.vm_id
+    keys_hash    = sha256(join("\n", var.extra_root_authorized_keys))
+  }
+
+  connection {
+    type        = "ssh"
+    host        = var.ip
+    user        = "root"
+    private_key = file(pathexpand(var.ssh_private_key_path))
+    timeout     = "10m"
+  }
+
+  provisioner "remote-exec" {
+    inline = concat(
+      [
+        "install -d -m 0700 /root/.ssh",
+        "touch /root/.ssh/authorized_keys && chmod 0600 /root/.ssh/authorized_keys",
+      ],
+      [for k in var.extra_root_authorized_keys : "grep -qxF '${k}' /root/.ssh/authorized_keys || echo '${k}' >> /root/.ssh/authorized_keys"],
+      ["true"],
+    )
+  }
+}

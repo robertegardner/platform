@@ -112,6 +112,8 @@ module "distribution" {
   icecast_hostname        = var.icecast_hostname
   icecast_source_password = var.icecast_source_password
   icecast_admin_password  = var.icecast_admin_password
+
+  extra_root_authorized_keys = var.extra_root_authorized_keys
 }
 
 # Tier 3 — Compute (rack LXCs). Built ahead of the radio hardware upgrades
@@ -140,6 +142,8 @@ module "scanner_compute" {
   icecast_host            = var.distribution_ip
   icecast_source_password = var.icecast_source_password
   whisper_token           = var.whisper_token
+
+  extra_root_authorized_keys = var.extra_root_authorized_keys
 }
 
 module "radio_compute" {
@@ -163,6 +167,8 @@ module "radio_compute" {
   icecast_host            = var.distribution_ip
   icecast_source_password = var.icecast_source_password
   pi_host                 = var.pi_host
+
+  extra_root_authorized_keys = var.extra_root_authorized_keys
 }
 
 # Tier 3 (extra) — goes-archive LXC: pulls GOES products off goes.srvr, keeps a
@@ -190,6 +196,8 @@ module "goes_archive" {
   # measured 2026-07 ⇒ ~96 GB steady state; 3 days ≈ 43 GB). Raise only after
   # growing the LXC disk.
   archive_retention_days = 3
+
+  extra_root_authorized_keys = var.extra_root_authorized_keys
 }
 
 # Tier 3 (extra) — adsb-feeder LXC: the ultrafeeder ADS-B hub. Ingests p24's
@@ -212,6 +220,8 @@ module "adsb_feeder" {
   skip_ip_check        = var.skip_ip_check
 
   p24_host = var.adsb_host
+
+  extra_root_authorized_keys = var.extra_root_authorized_keys
 }
 
 # Tier 1 (extra) — pi-adsb: p24 decode-only (readsb 1090 + dump978-fa 978),
@@ -242,6 +252,8 @@ module "weather_compute" {
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
   skip_ip_check        = var.skip_ip_check
+
+  extra_root_authorized_keys = var.extra_root_authorized_keys
 }
 
 # Tier 3 (extra) — dashboard LXC: the unified platform landing page (home.rg2.io).
@@ -273,6 +285,8 @@ module "dashboard" {
   adsb_base    = "http://${var.adsb_feeder_ip}:8080"
   icecast_base = "http://${var.distribution_ip}:8000"
   comics_base  = "http://${var.comics_display_ip}:8080"
+
+  extra_root_authorized_keys = var.extra_root_authorized_keys
 }
 
 module "wx_radar" {
@@ -292,6 +306,8 @@ module "wx_radar" {
   skip_ip_check        = var.skip_ip_check
 
   librewxr_upstream = var.librewxr_upstream
+
+  extra_root_authorized_keys = var.extra_root_authorized_keys
 }
 
 # Tier 3 (extra) — comics-display LXC: scrapes a rotating pool of classic comics
@@ -314,6 +330,8 @@ module "comics_display" {
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
   skip_ip_check        = var.skip_ip_check
+
+  extra_root_authorized_keys = var.extra_root_authorized_keys
 }
 
 # Tier 3 (extra) — rf-inventory LXC: the living RF-chain registry (rf.rg2.io).
@@ -339,6 +357,8 @@ module "rf_inventory" {
   skip_ip_check        = var.skip_ip_check
 
   repo_url = var.rf_inventory_repo_url
+
+  extra_root_authorized_keys = var.extra_root_authorized_keys
 }
 
 # Tier 1 (extra) — indoor-acquisition: privileged LXC on beelink-proxmox
@@ -363,6 +383,8 @@ module "indoor_acquisition" {
   ssh_private_key_path = var.ssh_private_key_path
   skip_ip_check        = var.skip_ip_check
   devices              = local.indoor_devices
+
+  extra_root_authorized_keys = var.extra_root_authorized_keys
 }
 
 # Tier 1 (extra) — pi-weather: the LOCAL Davis collector on the Pi Zero (weather2).
@@ -399,6 +421,8 @@ module "fleetd" {
   ssh_public_key       = var.ssh_public_key
   ssh_private_key_path = var.ssh_private_key_path
   skip_ip_check        = var.skip_ip_check
+
+  extra_root_authorized_keys = var.extra_root_authorized_keys
 }
 
 # Tier 3 (extra) — wx-page: unified weather page (wx.rg2.io). No depends_on
@@ -421,4 +445,6 @@ module "wx_page" {
 
   librewxr_upstream = var.librewxr_upstream
   goes_upstream     = "${var.goes_archive_ip}:8095"
+
+  extra_root_authorized_keys = var.extra_root_authorized_keys
 }

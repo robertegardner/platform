@@ -101,3 +101,9 @@ variable "skip_ip_check" {
   type    = bool
   default = false
 }
+
+variable "extra_root_authorized_keys" {
+  description = "Additional public keys appended to /root/.ssh/authorized_keys (keep-if-absent)."
+  type        = list(string)
+  default     = []
+}

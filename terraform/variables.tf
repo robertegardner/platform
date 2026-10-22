@@ -301,3 +301,9 @@ variable "skip_ip_check" {
   type    = bool
   default = false
 }
+
+variable "extra_root_authorized_keys" {
+  description = "Additional public keys appended to each LXC's /root/.ssh/authorized_keys (keep-if-absent). Default: the homelab-monitor log-analyst probe key (read-only fleet inventory + Update Manager)."
+  type        = list(string)
+  default     = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBjKhmbw5EgIVTg4CyuTA8evOEMx+ZKXYMqUzz58RD6h log-analyst@monitoring"]
+}
