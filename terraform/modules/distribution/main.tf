@@ -15,100 +15,51 @@ terraform {
   }
 }
 
-# --- UniFi IP-conflict guardrail ---------------------------------------------
-data "external" "ip_check" {
-  count   = var.skip_ip_check ? 0 : 1
-  program = ["bash", "${path.root}/scripts/ipam.sh", "check"]
-  query   = { ip = var.ip, self = "distribution" }
-}
+# --- Container (shared modules/lxc: UniFi IP check, container, IP reservation) ---
+# lost state file) would otherwise force a destroy/recreate. They don't
+# change in practice — ignore them so `taint + apply` stays safe.
+module "ct" {
+  source = "../lxc"
 
-resource "proxmox_virtual_environment_container" "distribution" {
-  node_name = var.node
-  vm_id     = var.vmid
-  pool_id   = var.pool_name
-
+  name        = "distribution"
   description = "Distribution tier: Icecast (all audio mounts) — managed by Terraform"
   tags        = ["distribution", "platform"]
 
-  initialization {
-    hostname = "distribution"
+  disk_gb   = 8
+  cores     = 1
+  memory_mb = 1024
+  swap_mb   = 512
 
-    ip_config {
-      ipv4 {
-        address = "${var.ip}/${var.prefix}"
-        gateway = var.gw
-      }
-    }
-
-    user_account {
-      keys = [trimspace(var.ssh_public_key)]
-    }
-  }
-
-  network_interface {
-    name     = "eth0"
-    bridge   = var.bridge
-    vlan_id  = var.vlan_id
-    firewall = false
-  }
-
-  disk {
-    datastore_id = var.storage
-    size         = 8
-  }
-
-  cpu {
-    cores        = 1
-    architecture = "amd64"
-  }
-
-  memory {
-    dedicated = 1024
-    swap      = 512
-  }
-
-  operating_system {
-    template_file_id = var.template
-    type             = "ubuntu"
-  }
-
-  features {
-    nesting = true
-  }
-
-  unprivileged  = true
-  started       = true
-  start_on_boot = true
-
-  lifecycle {
-    # user_account.keys and template_file_id are create-only args the Proxmox
-    # API never returns on read, so re-importing this container (e.g. after a
-    # lost state file) would otherwise force a destroy/recreate. They don't
-    # change in practice — ignore them so `taint + apply` stays safe.
-    ignore_changes = [tags, initialization[0].user_account, operating_system[0].template_file_id]
-
-    precondition {
-      condition     = var.skip_ip_check ? true : data.external.ip_check[0].result.conflict == "false"
-      error_message = "IP ${var.ip} already assigned in UniFi to ${try(data.external.ip_check[0].result.owner, "?")} — pick a free address or set skip_ip_check=true."
-    }
-  }
+  vmid           = var.vmid
+  node           = var.node
+  pool_name      = var.pool_name
+  ip             = var.ip
+  prefix         = var.prefix
+  gw             = var.gw
+  vlan_id        = var.vlan_id
+  bridge         = var.bridge
+  storage        = var.storage
+  template       = var.template
+  ssh_public_key = var.ssh_public_key
+  skip_ip_check  = var.skip_ip_check
 }
 
-# --- Reserve the IP in UniFi once the container has a MAC --------------------
-resource "terraform_data" "ip_reservation" {
-  triggers_replace = [var.ip, proxmox_virtual_environment_container.distribution.network_interface[0].mac_address]
-  depends_on       = [proxmox_virtual_environment_container.distribution]
+# State addresses from before the shared module (2026-11-20).
+moved {
+  from = proxmox_virtual_environment_container.distribution
+  to   = module.ct.proxmox_virtual_environment_container.this
+}
 
-  provisioner "local-exec" {
-    command = "bash ${path.root}/scripts/ipam.sh reserve ${var.ip} ${proxmox_virtual_environment_container.distribution.network_interface[0].mac_address} distribution"
-  }
+moved {
+  from = terraform_data.ip_reservation
+  to   = module.ct.terraform_data.ip_reservation
 }
 
 resource "null_resource" "provision" {
-  depends_on = [proxmox_virtual_environment_container.distribution]
+  depends_on = [module.ct]
 
   triggers = {
-    container_id   = proxmox_virtual_environment_container.distribution.vm_id
+    container_id   = module.ct.vm_id
     provision_hash  = sha256(local.provision_script)
     fm_duck_hash    = filesha256("${path.module}/fm_duck.py")
     icy_pusher_hash = filesha256("${path.module}/icy_pusher.py")
@@ -177,10 +128,10 @@ output "status_url" {
 # Keys-only: appends extra public keys to /root/.ssh/authorized_keys (keep-if-absent).
 # Separate from null_resource.provision so it never triggers a re-provision.
 resource "null_resource" "extra_keys" {
-  depends_on = [proxmox_virtual_environment_container.distribution]
+  depends_on = [module.ct]
 
   triggers = {
-    container_id = proxmox_virtual_environment_container.distribution.vm_id
+    container_id = module.ct.vm_id
     keys_hash    = sha256(join("\n", var.extra_root_authorized_keys))
   }
 
