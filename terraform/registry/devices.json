@@ -91,7 +91,8 @@
     },
     "nooelec-wx": {
       "_comment": "Nooelec SMArTee XTR v5ee (RTL2838/E4000, serial 74111838) MOVED 2026-08-23 to poolpi.srvr (192.168.6.63, first pi-burn host) \u2014 the pool-side location is the PROVEN sky view (2026-07-02 first Meteor image was pool-side); Meteor antenna + Sawbird travel with it (chain moves as a unit). rtl_tcp port 1234 (nothing else on this fresh host). Served by wxsat-rtltcp.service (serial-pinned + hard-fail); the Pi-LOCAL wxsat-scheduler records localhost:1234, rack .84 wxsat-sync pulls captures via ssh (id_wxsat \u2014 authorize on poolpi at cutover) + wxsat-http :8078. GAIN IS HOST-SPECIFIC: pool-side = AGC (WXSAT_GAIN_TENTHS empty \u2014 the XTR's always-on bias tee powers the Sawbird; proven config). The attic/radio.srvr setup instead needed LOW FIXED 1.5 dB (externally powered LNA rails AGC) \u2014 restore WXSAT_GAIN_TENTHS=15 if it ever moves back. Strict serial selection always (enumeration order unstable). HISTORY: goes 07-01\u219207-11, radio 07-11\u219207-12, goes 07-12\u219208-23, poolpi 08-23. See memory wxsat-meteor-on-p24.",
-      "present": true,
+      "present": false,
+      "paused": "Meteor DECOMMISSIONED 2026-11-17 (antenna out; poolpi is now the T-Mobile WAN monitor). present:false makes module.pi_wxsat a no-op (count=0) so an apply no longer re-enables the wxsat-* units on poolpi. The dongle is still plugged into poolpi, unused.",
       "host": "poolpi.srvr",
       "soapy_args": "driver=rtlsdr",
       "serial": "74111838",
@@ -131,7 +132,8 @@
     },
     "rtl-v4-ais-attic": {
       "_comment": "LIVE 2026-07-11 (runbook below executed; kept for history) \u2014 the RTL v4/AIS001's ATTIC seat, was waiting on the antenna hardware ordered 2026-07-05 (Mini-Circuits ZFSC-2-1B+ 2-way for the Shakespeare 5120, + Nooelec LaNA + 4-way for the discone multicoupler). The basement V4 heard NOTHING in 6+ h; the 5120 is a MARINE VHF antenna (156-162 native) doing FM duty \u2014 its split AIS leg (pre-FM-bandpass) is the best 162 MHz aperture owned. ARRIVAL RUNBOOK: (1) install the 2-way splitter on the 5120 feed AHEAD of the FM bandpass \u2014 bandpass leg -> dx-R2 A as today, new leg -> V4; (2) move the V4 to the attic Pi USB (prefer a port away from the dx-R2's controller \u2014 8 Msps hub budget); (3) flip THIS entry present:true and rtl-v4-ais (sdr-indoor) present:false; (4) rsync + terraform apply -target=module.pi_acquisition -target=module.indoor_acquisition; (5) on .83 edit /etc/scanner-compute/ais.env AIS_SOURCE_HOST=radio.srvr + restart ais.service; (6) verify: rtltcp@rtl-v4-ais-attic active on the Pi, AIS-catcher CPU ~10%, first vessels on ais.rg2.io; (7) update AIS_STATION_NAME + registry/docs. FM sanity check after splitter install: /fm.mp3 still clean (the split costs FM ~3.4 dB \u2014 strong local KGMO shrugs).",
-      "present": true,
+      "present": false,
+      "paused": "AIS PAUSED 2026-10-04 (AIS001 failed to enumerate on attic hub port 3; move to port 2 on the next attic trip). present:false stops pi-acquisition from enable+restarting rtltcp@rtl-v4-ais-attic. Resume: flip present:true, drop this key, apply, then enable --now ais.service + ais-watch.timer on .83.",
       "host": "radio.srvr",
       "soapy_args": "driver=rtlsdr",
       "serial": "AIS001",
@@ -242,6 +244,7 @@
     "rtl-ism": {
       "_comment": "Nooelec SMArTee XTR v5ee (RTL2838/E4000, EEPROM serial burned to ISM001) \u2014 attic 433/915 MHz ISM receiver seat. PHYSICALLY INSTALLED (confirmed via sysfs 2026-07-13): attic SDR hub port 2 on radio.srvr bus1 (alongside HF+ p1 / Airspy-R2 p3), fed by the attic 433/915 whip behind an FM band-stop (see rf_inventory.json). UNPROVISIONED \u2014 present:false keeps every provisioner off it; no source unit or consumer exists yet (candidate: rtl_433 ISM telemetry). Flip present:true + assign a port/role when it goes live. NOTE: an XTR's bias tee is ALWAYS ON \u2014 and the STAGED attic 4-way plan exploits that: ISM001 moves to the splitter's power-pass port (NO DC block on this dongle) and its tee POWERS the discone LaNA through the splitter, LNB-style (rf_inventory.json staged edges; verify the 4-way is SINGLE-port power-pass first). Once that lands ISM001 is load-bearing for the whole discone bank \u2014 never relocate it without re-powering the LaNA.",
       "present": false,
+      "managed_by": "sdr-fleet",
       "host": "radio.srvr",
       "soapy_args": "driver=rtlsdr",
       "serial": "ISM001",
@@ -257,6 +260,7 @@
     "rtl-davis": {
       "_comment": "Nooelec SMArTee XTR v5ee (RTL2838/E4000, EEPROM serial burned to DAVIS1) \u2014 indoor Davis ISS 915 MHz receiver seat. PHYSICALLY INSTALLED (confirmed via sysfs 2026-07-13): beelink-proxmox internal USB bus1 port 1, passed through into the sdr-indoor LXC (908/.90) alongside NWR001, on the reused indoor whip. UNPROVISIONED \u2014 present:false; no source unit or consumer yet (candidate: rtl_433 Davis ISS decode feeding weewx). NOT the same device as davis-vantage (the Bluetooth console on weather2.srvr) \u2014 do not merge the entries. Beelink VBUS gotcha applies: a serial change needs a PHYSICAL replug.",
       "present": false,
+      "managed_by": "sdr-fleet",
       "host": "sdr-indoor",
       "soapy_args": "driver=rtlsdr",
       "serial": "DAVIS1",

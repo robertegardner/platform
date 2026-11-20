@@ -110,8 +110,13 @@ class PowerTest(unittest.TestCase):
 
     def test_seed_power_excludes_staged(self):
         src = {s["id"]: s for s in rf.compute_power(seed())["sources"]}
-        # the goes switch feeds the Pi (9) + the GOES/AIS hub (8) = 17 W
-        self.assertEqual(src["n-poe-goes-sw"]["used_w"], 17.0)
+        # The seed is a LIVING registry: assert invariants, not a wattage that
+        # changes every time hardware moves (exact roll-ups are covered by the
+        # synthetic fixtures above).
+        self.assertIn("n-poe-goes-sw", src)
+        for s in src.values():
+            self.assertGreaterEqual(s["used_w"], 0)
+            self.assertEqual(s["over"], s["used_w"] > s["budget_w"])
         # the staged attic PoE chain never appears in the live budget
         self.assertNotIn("n-st-poe-sw", src)
 
@@ -147,10 +152,13 @@ class UsbLoadTest(unittest.TestCase):
         self.assertEqual(len(buses), 1)
         self.assertFalse(buses[0]["conflict"])
 
-    def test_seed_flags_goes_bus1_and_isolates_meteor(self):
-        buses = {(b["host"], b["bus"]): b for b in rf.compute_usb_load(seed())["buses"]}
-        self.assertTrue(buses[("goes.srvr", "bus1")]["conflict"])   # GOES + AIS share the hub bus
-        self.assertFalse(buses[("goes.srvr", "bus3")]["conflict"])  # Meteor alone (the RFI fix)
+    def test_seed_conflict_flag_matches_sdr_count(self):
+        # Living registry: which bus conflicts changes as dongles move, so pin
+        # the rule (2+ SDRs on one bus = conflict), not a particular bus.
+        buses = rf.compute_usb_load(seed())["buses"]
+        self.assertTrue(buses)
+        for b in buses:
+            self.assertEqual(b["conflict"], len(b["sdrs"]) > 1, b)
 
 
 class DriftTest(unittest.TestCase):
@@ -170,6 +178,15 @@ class DriftTest(unittest.TestCase):
         inv["nodes"].append({"id": "n-ghost", "kind": "sdr", "ref_id": "ghost", "x": 1, "y": 1})
         d = rf.compute_drift(inv, devices())
         self.assertIn("ghost", d["stale"])
+
+    def test_managed_or_paused_device_is_not_stale(self):
+        inv = {"nodes": [{"id": "a", "kind": "sdr", "ref_id": "fleet"},
+                         {"id": "b", "kind": "sdr", "ref_id": "resting"},
+                         {"id": "c", "kind": "sdr", "ref_id": "gone"}]}
+        devs = {"fleet": {"present": False, "managed_by": "sdr-fleet"},
+                "resting": {"present": False, "paused": "antenna out"},
+                "gone": {"present": False}}
+        self.assertEqual(rf.compute_drift(inv, devs)["stale"], ["gone"])
 
     def test_staged_node_is_not_stale(self):
         inv = seed()
