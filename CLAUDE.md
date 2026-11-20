@@ -435,6 +435,12 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   `icecast.xml` is guarded by a `platform-managed`
   marker comment (the package ships a default file, so existence alone can't
   gate it).
+- **A crash-looping unit is `activating`, not `failed` or `active`** — every watchdog
+  gate must treat `activating` across several checks as a stall (fm/wx/goes/r2-return
+  learned it earlier; op25-watch only on 2026-11-20, after P25 sat dark 5 days behind a
+  wedged Pi SoapySDRServer). `op25-watch.timer` is enabled at boot and always running
+  now (it used to start only from `r2-mode.sh p25`); it stands down while
+  atc/acars/vdl2 holds the discone.
 - **One client per device source.** The scanner scheduler holds one persistent
   client to the R2 and retunes in place — it does not open/close repeatedly.
 - **Restart a source FRESH before connecting a live client to it.** A

@@ -16,7 +16,7 @@ STATE_DIR="${R2_MODE_STATE_DIR:-/var/lib/scanner-compute}"
 LOCK="${R2_MODE_LOCK:-/run/r2-mode.lock}"
 SETTLE_STOP="${R2_MODE_SETTLE_STOP:-2}"
 SETTLE_BOUNCE="${R2_MODE_SETTLE_BOUNCE:-5}"
-ALL="wx-on-r2.service vdl2-on-r2.service acars-on-r2.service monitor.service op25-watch.timer op25-ems.service rtltcp-bridge.service"
+ALL="wx-on-r2.service vdl2-on-r2.service acars-on-r2.service monitor.service op25-ems.service rtltcp-bridge.service"
 
 case "$MODE" in
   noaa|p25|ais|atc|acars|vdl2) ;;
@@ -49,7 +49,7 @@ sleep "$SETTLE_BOUNCE"
 case "$MODE" in
   noaa) systemctl reset-failed wx-on-r2.service 2>/dev/null || true; systemctl start wx-on-r2.service ;;
   p25)  systemctl reset-failed rtltcp-bridge.service op25-ems.service 2>/dev/null || true
-        systemctl start rtltcp-bridge.service op25-ems.service op25-watch.timer ;;
+        systemctl start rtltcp-bridge.service op25-ems.service ;;
   ais)  systemctl reset-failed rtltcp-bridge.service 2>/dev/null || true
         systemctl start rtltcp-bridge.service ;;
   vdl2) systemctl reset-failed vdl2-on-r2.service 2>/dev/null || true

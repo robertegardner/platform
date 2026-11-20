@@ -20,6 +20,16 @@
 # Also fires when op25-ems/rtltcp-bridge is in the `failed` state (crash, or the
 # bridge's own stall-exit exhausted). Plain `inactive` = a deliberate switch to
 # another discone mode — not ours to touch. Cooldown-guarded.
+#
+# 2026-11-15 incident: the Pi's SoapySDRServer for the R2 wedged (accept queue
+# full) and every bridge start died on "connect FAIL ... Connection timed out".
+# P25 was dark 5 DAYS (67,000 bridge restarts) with nothing recovering it:
+#  - A crash-looping unit is "activating", never "failed" and never "active", so
+#    both gates below read it as "P25 deliberately off". Now `activating` on
+#    either unit for STRIKES checks counts as a stall.
+#  - This timer was only ever started by `r2-mode.sh p25`, so a chain brought up
+#    any other way (boot, a dependency) ran unwatched. It is now enabled at boot
+#    and never stopped; while another discone mode is running it stands down.
 set -uo pipefail
 
 STATE_DIR="${OP25_WATCH_STATE_DIR:-/run/op25-watch}"
@@ -29,6 +39,7 @@ STRIKES="${OP25_WATCH_STRIKES:-3}"
 COOLDOWN="${OP25_WATCH_COOLDOWN:-300}"
 NTFY_URL="${OP25_WATCH_NTFY_URL:-https://ntfy.bobgardner.org}"
 NTFY_TOPIC="${OP25_WATCH_NTFY_TOPIC:-}"   # empty = journal-only (never ntfy.sh)
+OTHER_MODES="monitor.service acars-on-r2.service vdl2-on-r2.service"
 
 log() { echo "op25-watch: $*"; }
 mkdir -p "$STATE_DIR"
@@ -53,14 +64,38 @@ recover() {
   exit 0
 }
 
+# The timer runs in every mode now: while atc/acars/vdl2 holds the discone a
+# stale failed/looping P25 unit must not hijack it.
+for u in $OTHER_MODES; do
+  case "$(systemctl is-active "$u" 2>/dev/null || true)" in
+    active | activating) reset_state; exit 0 ;;
+  esac
+done
+
 for u in op25-ems rtltcp-bridge; do
   if systemctl is-failed --quiet "$u.service"; then
     recover "$u.service failed"
   fi
 done
 
-if ! systemctl is-active --quiet op25-ems.service; then
-  reset_state   # discone is in another mode (or idle) — nothing to watch
+op25_state="$(systemctl is-active op25-ems.service 2>/dev/null || true)"
+bridge_state="$(systemctl is-active rtltcp-bridge.service 2>/dev/null || true)"
+
+# Crash loop: systemd is retrying one of them (Restart=) and it never stays up.
+# A normal start passes through `activating` for seconds, far short of STRIKES.
+if [ "$op25_state" = activating ] || [ "$bridge_state" = activating ]; then
+  rm -f "$STATE_DIR/tsbks"
+  n=$(( $(cat "$STATE_DIR/strikes" 2>/dev/null || echo 0) + 1 ))
+  if [ "$n" -ge "$STRIKES" ]; then
+    recover "chain crash-looping for $n checks (op25-ems=$op25_state rtltcp-bridge=$bridge_state)"
+  fi
+  echo "$n" > "$STATE_DIR/strikes"
+  log "chain not staying up (op25-ems=$op25_state rtltcp-bridge=$bridge_state), strike $n/$STRIKES"
+  exit 0
+fi
+
+if [ "$op25_state" != active ]; then
+  reset_state   # discone is idle or P25 was stopped on purpose — nothing to watch
   exit 0
 fi
 
