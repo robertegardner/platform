@@ -1,0 +1,47 @@
+name: ci
+
+# Runs the same `make check` you run locally, plus `terraform validate`.
+# Nothing here can reach a host: no secrets, no tfvars, no state, no apply.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # noble = the LXCs' release, so the distro python packages match what runs.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install distro packages (same ones the LXCs use)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            make shellcheck python3-pytest python3-numpy python3-pil \
+            python3-requests python3-yaml python3-soapysdr
+      - name: Lint (registry, templates, shellcheck, compile)
+        run: make lint
+      - name: Shell test suites
+        run: make shtest
+      - name: Unit tests
+        run: make test
+
+  terraform:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8   # the version on thebeast
+          terraform_wrapper: false
+      - name: terraform validate (no backend, no tfvars)
+        run: make tf-validate

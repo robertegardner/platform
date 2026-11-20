@@ -30,8 +30,8 @@ whole thing up.
   `homelab-admin`). Browser **call-by-call** player polls `/api/archive/live` (plays each
   call as it finishes). Stream **`/ems-filtered.mp3`**: p25-recorder's **3 s** delay line
   (`P25FILT_DELAY_SEC`) decides each frame at emit time (tag lag absorbed — no leaked or
-  clipped openings) → :23462/3 → `ems-filtered.service` (liquidsoap, keep-if-absent
-  `ems-filtered.liq`). Live `/ems.mp3` untouched (forward-first invariant tested). On-air
+  clipped openings) → :23462/3 → `ems-filtered.service` (liquidsoap,
+  `ems-filtered.liq` — always rewritten since 2026-11-20). Live `/ems.mp3` untouched (forward-first invariant tested). On-air
   A/B 10-07: 14/14 allowed-TG calls, 0/11 muted leaked, ~3-4 s behind live. **Rollback
   (durable):** `P25FILT_ENABLE=false` in `/etc/scanner-compute/p25-archive.env` + restart
   p25-recorder (`disable --now ems-filtered` alone is undone by the next apply).
@@ -320,6 +320,16 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   reformats `.tfvars` and leaks the Proxmox token (homelab-monitor gotcha).
 - Re-provision one target:
   `terraform taint 'module.scanner_compute.null_resource.provision' && terraform apply`.
+- **`make check` before every PR** (CI runs the same thing — `.github/workflows/ci.yml`):
+  registry validation (`tools/validate_registry.py`), template static checks
+  (`tools/check_templates.py` — `bash -n`, unescaped `${VAR}`, unknown template vars),
+  shellcheck, the `tests/test_*.sh` suites, pytest. `make tf-validate` needs terraform.
+- **NEVER an untargeted `terraform apply`.** LXCs 902 (radio-compute) and 904
+  (adsb-feeder) were migrated to node `proxmox` (2026-11-19 cluster maintenance); the
+  modules still say thebeast, so a full plan reads them as deleted and wants to CREATE
+  them again. Until `node` is corrected per module (or they migrate back), apply only
+  with `-target=module.<x>.null_resource.provision`; those two modules can't be
+  targeted at all — deploy to .84/.86 by hand (ssh via thebeast still works by IP).
 - **Two cadences.** Infra / deps / units / container specs → `taint` + `apply`.
   Fast app-code iteration → SSH into the LXC, `git pull` + the repo's own
   `deploy.sh` (rsync + restart). Don't `terraform apply` per code change.
@@ -397,8 +407,14 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
 - After rewriting service configs use **`systemctl enable` + `systemctl restart`**
   — **never `enable --now`** (won't restart a running unit; leaves new config
   unloaded).
-- **Provisioners must be re-run safe.** Write configs only if absent (don't
-  clobber UI/manual state); `icecast.xml` is guarded by a `platform-managed`
+- **Provisioners must be re-run safe.** Write CONFIG (`*.env`, secrets, UI state)
+  only if absent (don't clobber UI/manual state). **CODE is the opposite: always
+  rewritten** — scripts/`.py`/`.liq` on .83 and .84 go through `put_managed`
+  (2026-11-20), which converges the box on the repo, skips unchanged files and keeps
+  the old copy as `<file>.prev`. A hand edit to a script on the box is drift and the
+  next apply erases it: change the repo, put tunables in the env file. Still
+  hand-tuned by design: `goes.service` (pi-goes) and p24's readsb rc (pi-adsb).
+  `icecast.xml` is guarded by a `platform-managed`
   marker comment (the package ships a default file, so existence alone can't
   gate it).
 - **One client per device source.** The scanner scheduler holds one persistent
@@ -449,9 +465,9 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   matches). Use `grep ... >/dev/null` in provisioning checks.
 - **op25:** gain element names are device-specific and wrong names are silently
   ignored → deaf receiver. The retired RTL2838's R820T was `TUNER`; the **Airspy
-  R2 is `LNA`/`MIX`/`VGA` (0–15 each)** — `run-op25.sh` is keep-if-absent so its
-  `GAINS` is hand-edited on .83 at each device cutover (it does NOT auto-rewrite
-  from the registry). audio to Icecast goes via liquidsoap + audio.py (`mksafe` —
+  R2 is `LNA`/`MIX`/`VGA` (0–15 each)** — `run-op25.sh` is platform-managed
+  (always rewritten) and carries NO gain: op25 reads the local rtl_tcp bridge, so gain
+  is `IQ_GAINS` in the keep-if-absent `/etc/scanner-compute/rtltcp-bridge.env`. audio to Icecast goes via liquidsoap + audio.py (`mksafe` —
   op25 emits UDP PCM only during calls; bare ffmpeg stalls and drops the
   mount); needs `python3-setuptools` on noble.
 

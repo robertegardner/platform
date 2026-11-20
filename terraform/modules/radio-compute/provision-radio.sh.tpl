@@ -9,6 +9,31 @@
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
+# put_managed <path>: stdin -> <path>, converging the box on the repo. Platform
+# CODE is always rewritten (no keep-if-absent): a hand edit on the box is drift,
+# and the previous copy is kept as <path>.prev for one-step rollback. Tunables
+# belong in the keep-if-absent *.env files, never in these scripts.
+put_managed() {
+  local dst="$1" tmp
+  tmp="$(mktemp "$dst.XXXXXX")"
+  cat > "$tmp"
+  if [ -f "$dst" ] && cmp -s "$tmp" "$dst"; then
+    rm -f "$tmp"
+    echo "    $dst unchanged"
+    return 0
+  fi
+  if [ -f "$dst" ]; then
+    cp -p "$dst" "$dst.prev"
+    chown --reference="$dst" "$tmp"
+    chmod --reference="$dst" "$tmp"
+    echo "    $dst UPDATED (previous copy: $dst.prev)"
+  else
+    chmod 0644 "$tmp"
+    echo "    $dst written"
+  fi
+  mv -f "$tmp" "$dst"
+}
+
 echo "==> base packages"
 apt-get update -qq
 apt-get install -y -qq \
@@ -209,10 +234,7 @@ if grep -q '^WXSAT_UPSTREAM=' /etc/sdr-streams/tuner.env; then
   echo "    tuner.env: disabled WXSAT_UPSTREAM (rack is the wxsat backend)"
 fi
 
-if [ -f /opt/sdr-tuner/stream.sh ]; then
-  echo "    stream.sh exists - keeping it"
-else
-  cat > /opt/sdr-tuner/stream.sh <<'EOF'
+put_managed /opt/sdr-tuner/stream.sh <<'EOF'
 #!/bin/bash
 # RACK variant of the Pi's V1 /opt/sdr-tuner/stream.sh (platform-staged).
 # Same active.env contract; FM/wbfm only. Samples come from the remote dx-R2
@@ -286,9 +308,8 @@ else
   exit 78
 fi
 EOF
-  chmod +x /opt/sdr-tuner/stream.sh
-  chown radio:radio /opt/sdr-tuner/stream.sh
-fi
+chmod +x /opt/sdr-tuner/stream.sh
+chown radio:radio /opt/sdr-tuner/stream.sh
 
 echo "==> sudoers: the tuner UI may control sdr-fm@active"
 cat > /etc/sudoers.d/radio-tuner <<'EOF'
@@ -297,10 +318,7 @@ EOF
 chmod 0440 /etc/sudoers.d/radio-tuner
 
 echo "==> live A/B comparison units (HF+ vs dx-R2/B -> /am-{a,b}.mp3; app.py /api/abcompare/*)"
-if [ -f /opt/sdr-tuner/am-compare.sh ]; then
-  echo "    am-compare.sh exists - keeping it"
-else
-  cat > /opt/sdr-tuner/am-compare.sh <<'EOF'
+put_managed /opt/sdr-tuner/am-compare.sh <<'EOF'
 #!/bin/bash
 # Live A/B side: AM-demod one station on one device -> /am-$1.mp3 (a=HF+ YouLoop
 # 48k, b=dx-R2 Antenna B 50k). app.py /api/abcompare/* writes the per-side env
@@ -318,8 +336,7 @@ exec bash -c "python3 /opt/sdr-tuner/am_stream.py 2>/tmp/am-compare-$SIDE.log | 
     -ar 48000 -ac 1 -c:a libmp3lame -b:a 64k -content_type audio/mpeg \
     -f mp3 'icecast://source:$${ICECAST_PASS}@${icecast_host}:${icecast_port}/am-$SIDE.mp3'"
 EOF
-  chmod +x /opt/sdr-tuner/am-compare.sh
-fi
+chmod +x /opt/sdr-tuner/am-compare.sh
 cat > /etc/systemd/system/am-compare-a.service <<'EOF'
 [Unit]
 Description=AM A/B compare side a (HF+ YouLoop) -> /am-a.mp3
@@ -572,15 +589,11 @@ echo "==> NOAA Weather Radio (HF+ NBFM -> rack Icecast /wx.mp3)"
 # pattern for narrowband (reads the HF+ over SoapyRemote, prot=tcp stream arg —
 # rx_fm mangles SoapyRemote partial reads). Continuous source, so plain ffmpeg
 # (no liquidsoap/mksafe). Independent of the dx-R2/FM path — the HF+ is its own
-# device. Scripts write-if-absent (hand-tunable); env carries the secret.
-if [ -f /opt/sdr-tuner/noaa_stream.py ]; then
-  echo "    noaa_stream.py exists - keeping it"
-else
-  cat > /opt/sdr-tuner/noaa_stream.py <<'PYEOF'
+# device. Scripts are always rewritten from the repo; env carries the secret.
+put_managed /opt/sdr-tuner/noaa_stream.py <<'PYEOF'
 ${noaa_stream_py}
 PYEOF
-  chmod +x /opt/sdr-tuner/noaa_stream.py
-fi
+chmod +x /opt/sdr-tuner/noaa_stream.py
 if [ -f /etc/radio-compute/wx.env ]; then
   echo "    wx.env exists - keeping it"
 else
@@ -598,10 +611,7 @@ EOF
   chmod 0640 /etc/radio-compute/wx.env
   chown root:radio /etc/radio-compute/wx.env 2>/dev/null || true
 fi
-if [ -f /opt/sdr-tuner/wx-stream.sh ]; then
-  echo "    wx-stream.sh exists - keeping it"
-else
-  cat > /opt/sdr-tuner/wx-stream.sh <<'EOF'
+put_managed /opt/sdr-tuner/wx-stream.sh <<'EOF'
 #!/usr/bin/env bash
 # NOAA Weather Radio: HF+ NBFM (noaa_stream.py) -> mp3 -> rack Icecast /wx.mp3.
 set -euo pipefail
@@ -613,8 +623,7 @@ exec bash -c "LD_LIBRARY_PATH=/usr/local/lib python3 /opt/sdr-tuner/noaa_stream.
     -ice_name 'NOAA Weather Radio' -f mp3 \
     icecast://source:$ICECAST_PASS@$ICECAST_HOST:$ICECAST_PORT/$MOUNT"
 EOF
-  chmod +x /opt/sdr-tuner/wx-stream.sh
-fi
+chmod +x /opt/sdr-tuner/wx-stream.sh
 cat > /etc/systemd/system/wx-stream.service <<'EOF'
 [Unit]
 Description=NOAA Weather Radio (HF+ NBFM 162.550 -> rack Icecast /wx.mp3)
@@ -669,10 +678,7 @@ EOF
   chmod 0640 /etc/radio-compute/wx-test.env
   chown root:radio /etc/radio-compute/wx-test.env 2>/dev/null || true
 fi
-if [ -f /opt/sdr-tuner/wx-test-stream.sh ]; then
-  echo "    wx-test-stream.sh exists - keeping it"
-else
-  cat > /opt/sdr-tuner/wx-test-stream.sh <<'EOF'
+put_managed /opt/sdr-tuner/wx-test-stream.sh <<'EOF'
 #!/usr/bin/env bash
 # Dedicated NOAA: indoor whip NBFM (noaa_stream.py) -> mp3 -> rack Icecast /wx.mp3.
 set -euo pipefail
@@ -684,8 +690,7 @@ exec bash -c "LD_LIBRARY_PATH=/usr/local/lib python3 /opt/sdr-tuner/noaa_stream.
     -ice_name 'NOAA Weather Radio (indoor whip)' -f mp3 \
     icecast://source:$ICECAST_PASS@$ICECAST_HOST:$ICECAST_PORT/$MOUNT"
 EOF
-  chmod +x /opt/sdr-tuner/wx-test-stream.sh
-fi
+chmod +x /opt/sdr-tuner/wx-test-stream.sh
 cat > /etc/systemd/system/wx-test-stream.service <<'EOF'
 [Unit]
 Description=NOAA Weather Radio (indoor whip via sdr-indoor -> /wx.mp3)
@@ -772,14 +777,10 @@ if ! command -v multimon-ng >/dev/null 2>&1; then
   apt-get install -y -qq multimon-ng || echo "    WARN: multimon-ng install failed (SAME decode disabled)"
 fi
 mkdir -p /var/lib/radio-compute && chown radio:radio /var/lib/radio-compute
-if [ -f /opt/sdr-tuner/wx_alert.py ]; then
-  echo "    wx_alert.py exists - keeping it"
-else
-  cat > /opt/sdr-tuner/wx_alert.py <<'PYEOF'
+put_managed /opt/sdr-tuner/wx_alert.py <<'PYEOF'
 ${wx_alert_py}
 PYEOF
-  chmod +x /opt/sdr-tuner/wx_alert.py
-fi
+chmod +x /opt/sdr-tuner/wx_alert.py
 if [ -f /etc/radio-compute/wx-alert.env ]; then
   echo "    wx-alert.env exists - keeping it"
 else
