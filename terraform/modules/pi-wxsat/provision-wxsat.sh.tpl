@@ -130,7 +130,7 @@ set -uo pipefail
 # enumerate — it holds/disturbs whichever free dongle sits at index 0.
 idx="$(timeout 5 rtl_test -d 99 2>&1 | grep "SN: $${WXSAT_SERIAL}" | grep -oE '^[[:space:]]*[0-9]+:' | tr -dc '0-9' | head -c3)"
 if [ -z "$${idx}" ]; then
-  echo "wxsat-rtltcp: no dongle with serial '$${WXSAT_SERIAL}' — refusing to serve (would risk an ADS-B dongle)" >&2
+  echo "<3>wxsat-rtltcp: no dongle with serial '$${WXSAT_SERIAL}' — refusing to serve (would risk an ADS-B dongle)" >&2
   exit 1
 fi
 echo "wxsat-rtltcp: serving Nooelec serial=$${WXSAT_SERIAL} (index $${idx}) on $${WXSAT_BIND}:$${WXSAT_PORT}"

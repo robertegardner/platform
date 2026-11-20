@@ -84,7 +84,7 @@ set -uo pipefail
 # enumerate — it holds/disturbs whichever free dongle sits at index 0.
 idx="$(timeout 5 rtl_test -d 99 2>&1 | grep "SN: $${RTLTCP_SERIAL}" | grep -oE '^[[:space:]]*[0-9]+:' | tr -dc '0-9' | head -c3)"
 if [ -z "$${idx}" ]; then
-  echo "rtltcp-serve[$1]: no dongle with serial '$${RTLTCP_SERIAL}' — refusing to serve another device" >&2
+  echo "<3>rtltcp-serve[$1]: no dongle with serial '$${RTLTCP_SERIAL}' — refusing to serve another device" >&2
   exit 1
 fi
 echo "rtltcp-serve[$1]: serial=$${RTLTCP_SERIAL} (index $${idx}) on 0.0.0.0:$${RTLTCP_PORT}"
@@ -134,10 +134,26 @@ echo "==> dongle-wedge watchdog (indoor-sdr-watch, 1-min timer)"
 # consumer-side guards recover their own processes but cannot usbreset the
 # dongle; this watchdog detects a connected-but-silent source by TCP
 # bytes_acked flow and runs the ladder that works: usbreset x2 + unit restart.
+# It ALSO alarms (ntfy sdr-critical) when sysfs lists a dongle but /dev/bus/usb
+# has no node for it — the bind mount went stale after a HOST xhci rebind
+# (2026-08-25 -> 09-06: 12 days dark, nothing on this box said why). Only
+# `pct reboot` on the host cures that, so the push says so.
 cat > /usr/local/sbin/indoor-sdr-watch.py <<'WATCHPYEOF'
 ${indoor_sdr_watch_py}
 WATCHPYEOF
 chmod +x /usr/local/sbin/indoor-sdr-watch.py
+
+mkdir -p /etc/indoor-acquisition
+if [ -f /etc/indoor-acquisition/indoor-sdr-watch.env ]; then
+  echo "    indoor-sdr-watch.env exists - keeping it"
+else
+  cat > /etc/indoor-acquisition/indoor-sdr-watch.env <<'EOF'
+# keep-if-absent: indoor-sdr-watch overrides (systemd EnvironmentFile syntax)
+# NTFY_URL=https://ntfy.bobgardner.org   # self-hosted — never ntfy.sh
+# NTFY_CRIT_TOPIC=sdr-critical           # orphaned-/dev/bus/usb alarm; empty = journal-only
+# USB_NODES_REMIND_RUNS=360              # 1-min runs between reminders (~6 h)
+EOF
+fi
 
 cat > /etc/systemd/system/indoor-sdr-watch.service <<'EOF'
 [Unit]
@@ -145,6 +161,7 @@ Description=Dongle-wedge watchdog (connected-but-silent sources -> usbreset + un
 
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/indoor-acquisition/indoor-sdr-watch.env
 ExecStart=/usr/bin/python3 /usr/local/sbin/indoor-sdr-watch.py
 EOF
 
