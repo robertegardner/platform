@@ -1,13 +1,39 @@
 #!/usr/bin/env bash
 # Rendered by Terraform (templatefile), executed as root in the scanner-compute
-# LXC. RE-RUN SAFE: source builds are guarded build-if-absent; hand-tunable
-# configs are written only if absent; registry-rendered envs are ALWAYS
+# LXC. RE-RUN SAFE: source builds are guarded build-if-absent; platform CODE is
+# always rewritten (put_managed); *.env tunables are written only if absent;
+# registry-rendered envs are ALWAYS
 # rewritten (they follow the device registry — that is the plug-and-play path
 # for the Airspy R2: flip `present` in devices.json, re-apply, restart units).
 #
 # No vendor SDR drivers here — samples arrive over SoapyRemote from the Pi.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+
+# put_managed <path>: stdin -> <path>, converging the box on the repo. Platform
+# CODE is always rewritten (no keep-if-absent): a hand edit on the box is drift,
+# and the previous copy is kept as <path>.prev for one-step rollback. Tunables
+# belong in the keep-if-absent *.env files, never in these scripts.
+put_managed() {
+  local dst="$1" tmp
+  tmp="$(mktemp "$dst.XXXXXX")"
+  cat > "$tmp"
+  if [ -f "$dst" ] && cmp -s "$tmp" "$dst"; then
+    rm -f "$tmp"
+    echo "    $dst unchanged"
+    return 0
+  fi
+  if [ -f "$dst" ]; then
+    cp -p "$dst" "$dst.prev"
+    chown --reference="$dst" "$tmp"
+    chmod --reference="$dst" "$tmp"
+    echo "    $dst UPDATED (previous copy: $dst.prev)"
+  else
+    chmod 0644 "$tmp"
+    echo "    $dst written"
+  fi
+  mv -f "$tmp" "$dst"
+}
 
 echo "==> base packages (SoapyRemote client + gnuradio/gr-osmosdr + audio chain)"
 apt-get update -qq
@@ -203,10 +229,7 @@ else
 EOF
 fi
 
-if [ -f /opt/scanner-compute/run-op25.sh ]; then
-  echo "    run-op25.sh exists - keeping it"
-else
-  cat > /opt/scanner-compute/run-op25.sh <<'EOF'
+put_managed /opt/scanner-compute/run-op25.sh <<'EOF'
 #!/usr/bin/env bash
 # op25 trunk receiver — Cape County MOSWIN (P25 Phase II). Reads IQ from the
 # LOCAL rtl_tcp bridge (rtltcp-bridge.service) on 127.0.0.1:1234, NOT directly
@@ -218,7 +241,7 @@ else
 # rtl_tcp CU8 (~40 Mbps, the profile op25 was happy with on the retired RTL);
 # op25's SET_FREQ retunes propagate through it so trunk-following works.
 # Gain is set SERVER-SIDE in the bridge (IQ_GAINS, /etc/scanner-compute/rtltcp-bridge.env).
-# Hand-tunable; write-if-absent.
+# Platform-managed: always rewritten from the repo (edit the repo, not the box).
 set -euo pipefail
 . /etc/scanner-compute/scanner.env
 . "/etc/scanner-compute/source-$ACTIVE_SOURCE.env"
@@ -232,20 +255,15 @@ exec ./rx.py --nocrypt --args "rtl_tcp=127.0.0.1:1234" \
   -2 -V -w -v 1 -l 'http:0.0.0.0:8080' \
   2>>/var/lib/scanner-compute/op25-stderr.log
 EOF
-  chmod +x /opt/scanner-compute/run-op25.sh
-fi
+chmod +x /opt/scanner-compute/run-op25.sh
 
-echo "==> rtl_tcp bridge (remote Airspy R2 -> op25; write-if-absent script + env)"
+echo "==> rtl_tcp bridge (remote Airspy R2 -> op25; managed script + keep-if-absent env)"
 # The bridge that makes op25 work with the high-rate Airspy R2 (see run-op25.sh).
-# Script is write-if-absent so hand edits survive; runtime knobs live in the env.
-if [ -f /opt/scanner-compute/rtltcp_bridge.py ]; then
-  echo "    rtltcp_bridge.py exists - keeping it"
-else
-  cat > /opt/scanner-compute/rtltcp_bridge.py <<'PYEOF'
+# Script is always rewritten from the repo; runtime knobs live in the env.
+put_managed /opt/scanner-compute/rtltcp_bridge.py <<'PYEOF'
 ${rtltcp_bridge_py}
 PYEOF
-  chmod +x /opt/scanner-compute/rtltcp_bridge.py
-fi
+chmod +x /opt/scanner-compute/rtltcp_bridge.py
 if [ -f /etc/scanner-compute/rtltcp-bridge.env ]; then
   echo "    rtltcp-bridge.env exists - keeping it"
 else
@@ -272,18 +290,11 @@ systemctl stop 'atc-listen@*' 2>/dev/null || true
 rm -f /etc/systemd/system/atc-listen@.service /etc/sudoers.d/scanner-atc \
       /opt/scanner-compute/atc-listen.sh /opt/scanner-compute/atc_stream.py \
       /etc/scanner-compute/atc.env
-if [ -f /opt/scanner-compute/monitor_stream.py ]; then
-  echo "    monitor_stream.py exists - keeping it"
-else
-  cat > /opt/scanner-compute/monitor_stream.py <<'PYEOF'
+put_managed /opt/scanner-compute/monitor_stream.py <<'PYEOF'
 ${monitor_stream_py}
 PYEOF
-  chmod +x /opt/scanner-compute/monitor_stream.py
-fi
-if [ -f /opt/scanner-compute/monitor-tune.sh ]; then
-  echo "    monitor-tune.sh exists - keeping it"
-else
-  cat > /opt/scanner-compute/monitor-tune.sh <<'EOF'
+chmod +x /opt/scanner-compute/monitor_stream.py
+put_managed /opt/scanner-compute/monitor-tune.sh <<'EOF'
 #!/usr/bin/env bash
 # On-demand FM/AM monitor: monitor_stream.py (R2) -> voice-band filter + denoise
 # + compressor -> mp3 -> rack Icecast /scanner-atc.mp3. The compressor levels
@@ -298,8 +309,7 @@ exec bash -c "LD_LIBRARY_PATH=/usr/local/lib python3 /opt/scanner-compute/monito
     -codec:a libmp3lame -b:a 32k -content_type audio/mpeg -ice_name 'Monitor' -f mp3 \
     icecast://source:$${ICECAST_SOURCE_PASSWORD}@$${ICECAST_HOST}:$${ICECAST_PORT}/scanner-atc.mp3"
 EOF
-  chmod +x /opt/scanner-compute/monitor-tune.sh
-fi
+chmod +x /opt/scanner-compute/monitor-tune.sh
 
 cat > /etc/systemd/system/monitor.service <<'EOF'
 [Unit]
@@ -341,10 +351,7 @@ echo "==> R2-mode coordinator (NOAA 162.550 on the discone + single-authority sw
 # a FORCED-COMMAND key authorized only to `systemctl restart sdr-source@airspy-r2`
 # (Pi ~rgardner/.ssh/authorized_keys + /etc/sudoers.d/r2-bounce on the Pi). Boot
 # enablement (NOAA-default vs op25-default) is left as-is; flip deliberately.
-if [ -f /opt/scanner-compute/wx-on-r2.sh ]; then
-  echo "    wx-on-r2.sh exists - keeping it"
-else
-  cat > /opt/scanner-compute/wx-on-r2.sh <<'E'
+put_managed /opt/scanner-compute/wx-on-r2.sh <<'E'
 #!/usr/bin/env bash
 # NOAA Weather Radio on the R2/discone -> rack Icecast /wx.mp3. SOAPY_ARGS/MON_*/
 # ICECAST_* injected by the unit's env (Environment= + icecast.env).
@@ -354,8 +361,7 @@ exec bash -c "LD_LIBRARY_PATH=/usr/local/lib python3 /opt/scanner-compute/monito
     -codec:a libmp3lame -b:a 24k -content_type audio/mpeg -ice_name 'NOAA WX (discone)' -f mp3 \
     icecast://source:$${ICECAST_SOURCE_PASSWORD}@$${ICECAST_HOST}:$${ICECAST_PORT}/wx.mp3"
 E
-  chmod +x /opt/scanner-compute/wx-on-r2.sh
-fi
+chmod +x /opt/scanner-compute/wx-on-r2.sh
 cat > /etc/systemd/system/wx-on-r2.service <<'E'
 [Unit]
 Description=NOAA Weather Radio on the R2/discone (NFM 162.550 -> /wx.mp3)
@@ -453,10 +459,7 @@ E
   chmod 640 /etc/scanner-compute/ais.env
 fi
 
-if [ -f /opt/scanner-compute/ais.sh ]; then
-  echo "    ais.sh exists - keeping it"
-else
-  cat > /opt/scanner-compute/ais.sh <<'E'
+put_managed /opt/scanner-compute/ais.sh <<'E'
 #!/usr/bin/env bash
 set -euo pipefail
 . /etc/scanner-compute/ais.env
@@ -479,8 +482,7 @@ exec AIS-catcher "$${IN[@]}" \
   STATION "$${AIS_STATION_NAME:-Cape Girardeau}" \
   $${RELAY_HOST:+-u "$RELAY_HOST" "$${AIS_RELAY_PORT:-10110}"}
 E
-  chmod +x /opt/scanner-compute/ais.sh
-fi
+chmod +x /opt/scanner-compute/ais.sh
 
 cat > /etc/systemd/system/ais.service <<'E'
 [Unit]
@@ -517,14 +519,10 @@ if [ ! -f /root/.ssh/id_ais_bounce ]; then
   echo "      command=\"sudo /usr/bin/systemctl restart rtltcp@rtl-v4-ais-attic\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $(cat /root/.ssh/id_ais_bounce.pub)"
 fi
 
-if [ -f /opt/scanner-compute/ais-watch.sh ]; then
-  echo "    ais-watch.sh exists - keeping it"
-else
-  cat > /opt/scanner-compute/ais-watch.sh <<'AISWATCHEOF'
+put_managed /opt/scanner-compute/ais-watch.sh <<'AISWATCHEOF'
 ${ais_watch_sh}
 AISWATCHEOF
-  chmod +x /opt/scanner-compute/ais-watch.sh
-fi
+chmod +x /opt/scanner-compute/ais-watch.sh
 
 cat > /etc/systemd/system/ais-watch.service <<'E'
 [Unit]
@@ -604,10 +602,7 @@ E
   chmod 640 /etc/scanner-compute/acars.env
 fi
 
-if [ -f /opt/scanner-compute/acars-on-r2.sh ]; then
-  echo "    acars-on-r2.sh exists - keeping it"
-else
-  cat > /opt/scanner-compute/acars-on-r2.sh <<'E'
+put_managed /opt/scanner-compute/acars-on-r2.sh <<'E'
 #!/usr/bin/env bash
 set -euo pipefail
 . /etc/scanner-compute/source-airspy-r2.env   # SOAPY_ARGS (registry-rendered)
@@ -619,8 +614,7 @@ exec env LD_LIBRARY_PATH=/usr/local/lib acarsdec \
   -m "$${ACARS_RATE_MULT}" -g "$${ACARS_GAIN}" $${FEED_ARGS} \
   -d "$${SOAPY_ARGS}" $${ACARS_FREQS}
 E
-  chmod +x /opt/scanner-compute/acars-on-r2.sh
-fi
+chmod +x /opt/scanner-compute/acars-on-r2.sh
 
 cat > /etc/systemd/system/acars-on-r2.service <<'E'
 [Unit]
@@ -684,10 +678,7 @@ E
   chmod 640 /etc/scanner-compute/vdl2.env
 fi
 
-if [ -f /opt/scanner-compute/vdl2-on-r2.sh ]; then
-  echo "    vdl2-on-r2.sh exists - keeping it"
-else
-  cat > /opt/scanner-compute/vdl2-on-r2.sh <<'E'
+put_managed /opt/scanner-compute/vdl2-on-r2.sh <<'E'
 #!/usr/bin/env bash
 set -euo pipefail
 . /etc/scanner-compute/vdl2.env
@@ -698,8 +689,7 @@ exec bash -c "LD_LIBRARY_PATH=/usr/local/lib python3 /opt/scanner-compute/vdl2_f
     --output decoded:json:udp:address=$${VDL2_JSON_HOST},port=$${VDL2_JSON_PORT} \
     $${VDL2_FREQS}"
 E
-  chmod +x /opt/scanner-compute/vdl2-on-r2.sh
-fi
+chmod +x /opt/scanner-compute/vdl2-on-r2.sh
 
 cat > /etc/systemd/system/vdl2-on-r2.service <<'E'
 [Unit]
@@ -723,13 +713,10 @@ systemctl daemon-reload
 # (proven 2026-06-10). audio.py bridges the UDP audio to stdout and mksafe
 # inserts silence, so the mount stays up. Based on op25's
 # example_liquidsoap_V2.2.4-2 (matches noble's liquidsoap 2.2.4).
-if [ -f /opt/scanner-compute/ems.liq ]; then
-  echo "    ems.liq exists - keeping it"
-else
-  cat > /opt/scanner-compute/ems.liq <<'EOF'
+put_managed /opt/scanner-compute/ems.liq <<'EOF'
 #!/usr/bin/liquidsoap
-# EMS audio publish: op25 UDP PCM -> rack Icecast /ems.mp3 (hand-tunable;
-# written-if-absent). Password arrives via the unit EnvironmentFile.
+# EMS audio publish: op25 UDP PCM -> rack Icecast /ems.mp3 (platform-managed,
+# always rewritten). Password arrives via the unit EnvironmentFile.
 
 settings.log.stdout.set(true)
 settings.log.file.set(false)
@@ -751,8 +738,7 @@ output.icecast(%mp3(bitrate=32, samplerate=22050, stereo=true, internal_quality=
   password=environment.get(default="hackme", "ICECAST_SOURCE_PASSWORD"),
   input_safe)
 EOF
-  chown scanner:scanner /opt/scanner-compute/ems.liq
-fi
+chown scanner:scanner /opt/scanner-compute/ems.liq
 # p25-recorder owns op25's audio ports (23456/23457) and forwards to
 # 23460/23461; audio.py binds P and P+1. Migrate a hand-kept ems.liq in place.
 EMS_LIQ_MIGRATED=""
@@ -768,14 +754,11 @@ if grep -E -- '-u[[:space:]]*23456([^0-9]|$)' /opt/scanner-compute/ems.liq >/dev
   exit 1
 fi
 # /ems-filtered.mp3: p25-recorder's live-filter delay line (:23462/3) ->
-# liquidsoap -> rack Icecast (spec 2026-10-07). Keep-if-absent like ems.liq.
-if [ -f /opt/scanner-compute/ems-filtered.liq ]; then
-  echo "    ems-filtered.liq exists - keeping it"
-else
-  cat > /opt/scanner-compute/ems-filtered.liq <<'EOF'
+# liquidsoap -> rack Icecast (spec 2026-10-07). Always rewritten, like ems.liq.
+put_managed /opt/scanner-compute/ems-filtered.liq <<'EOF'
 #!/usr/bin/liquidsoap
 # Filtered EMS publish: p25-recorder delay line (:23462/3) -> rack Icecast
-# /ems-filtered.mp3 (hand-tunable; written-if-absent). Filter lives in
+# /ems-filtered.mp3 (platform-managed, always rewritten). Filter lives in
 # /var/lib/p25-archive/live_filter.json (edit at ems.rg2.io, P25 -> Filtered).
 
 settings.log.stdout.set(true)
@@ -798,8 +781,7 @@ output.icecast(%mp3(bitrate=32, samplerate=22050, stereo=true, internal_quality=
   password=environment.get(default="hackme", "ICECAST_SOURCE_PASSWORD"),
   input_safe)
 EOF
-  chown scanner:scanner /opt/scanner-compute/ems-filtered.liq
-fi
+chown scanner:scanner /opt/scanner-compute/ems-filtered.liq
 
 echo "==> scanner-api env (platform-managed — ALWAYS rewritten)"
 # The V1-contract REST bridge for the Android app / V1 clients (:8081, fed by
