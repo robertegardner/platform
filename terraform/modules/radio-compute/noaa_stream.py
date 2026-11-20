@@ -18,7 +18,14 @@ DECIM1 (1 in 20 on the RTL) — 95% of the work was thrown away. DecimFIR now
 computes only the outputs it keeps (same numbers, the wbfm_stream.py pattern)
 and the read loop gathers SoapyRemote's ~1006-sample datagrams into ~20 ms
 blocks before running DSP (the monitor_stream.py pattern), so numpy is called
-~50x/s instead of ~950x/s.
+~50x/s instead of ~950x/s. That took it to ~40%; a sectioned profile of the live
+loop then showed where the rest went (readStream itself is ~2%):
+  - the offset NCO ran np.exp over every input sample (12%). The shift is now
+    folded into the channel filter's taps and the leftover rotation is applied
+    to the 48 kHz output - the same arithmetic, 1/DECIM1 of the samples;
+  - de-emphasis was a per-sample Python loop (11%). The one-pole response
+    decays below 1e-9 within a few dozen samples, so it is now a short FIR;
+  - CS16 -> complex64 went through complex128 (3%); it is now a single view.
 
 The hardware rate is env-tunable because valid rates are device-specific:
 the Airspy HF+ does 384k natively (the default), but the RTL2832 has NO legal
@@ -71,15 +78,27 @@ class DecimFIR:
     decimation phase is carried across calls, so the output is the same sample
     grid however the input is cut into blocks. Taps must be symmetric (every
     lowpass() design is) - the window product is a correlation.
+
+    `shift` (radians per INPUT sample) frequency-shifts the input before the
+    filter, i.e. it is exactly `x[m] * exp(1j * shift * (m + 1))` followed by the
+    plain filter - but done by modulating the taps once and rotating only the
+    kept outputs, so no full-rate oscillator is ever computed.
     """
 
-    def __init__(self, taps, decim, dtype):
-        self.h = taps
+    def __init__(self, taps, decim, dtype, shift=0.0):
         self.n = len(taps)
         self.decim = decim
         self.dtype = dtype
+        self.shift = float(shift)
+        if self.shift:
+            # tap t multiplies the sample (n-1-t) older than the window's newest
+            rot = np.exp(1j * self.shift * (np.arange(self.n) - (self.n - 1)))
+            self.h = (taps * rot).astype(dtype)
+        else:
+            self.h = taps
         self.hist = np.zeros(self.n - 1, dtype=dtype)
         self.phase = 0   # index (within the next block) of its first kept output
+        self.acc = 0.0   # shift * (samples consumed so far), kept in [0, 2*pi)
 
     def __call__(self, x):
         buf = np.concatenate([self.hist, x])
@@ -87,9 +106,29 @@ class DecimFIR:
         if nwin <= 0:
             return np.empty(0, dtype=self.dtype)
         y = sliding_window_view(buf, self.n)[self.phase:: self.decim] @ self.h
+        if self.shift:
+            first = self.acc + self.shift * (self.phase + 1)
+            y = y * np.exp(1j * (first + self.shift * self.decim * np.arange(len(y))))
+            self.acc = (self.acc + self.shift * nwin) % (2 * np.pi)
         self.phase = (self.phase - nwin) % self.decim
         self.hist = buf[-(self.n - 1):].copy()
         return y.astype(self.dtype, copy=False)
+
+
+def cs16_to_iq(raw, n):
+    """First n interleaved int16 I/Q pairs -> complex64 in [-1, 1). One pass, no
+    complex128 temporary; exact (int16 -> float32 and /32768 are both lossless)."""
+    iq = raw[:2 * n].astype(np.float32).view(np.complex64)
+    iq *= np.float32(1.0 / 32768.0)
+    return iq
+
+
+def deemph_taps(a, floor=1e-9):
+    """The one-pole de-emphasis y[i] = (1-a)*x[i] + a*y[i-1] as a FIR: its impulse
+    response (1-a)*a**k is truncated once it is below `floor` (far under one LSB
+    of the s16 output), which for 75 us at 16 kHz is ~25 taps. Oldest-first."""
+    n = int(np.ceil(np.log(floor) / np.log(float(a)))) + 1
+    return ((1.0 - float(a)) * float(a) ** np.arange(n))[::-1].astype(np.float32)
 
 
 class NbfmDemod:
@@ -100,23 +139,18 @@ class NbfmDemod:
     """
 
     def __init__(self, offset):
+        # the channel sits +offset above the tuner: shift it down to DC in the filter
         self.chan_fir = DecimFIR(
-            lowpass(CHAN_TAPS, CHAN_CUTOFF, HW_RATE, np.complex64), DECIM1, np.complex64)
+            lowpass(CHAN_TAPS, CHAN_CUTOFF, HW_RATE, np.complex64), DECIM1, np.complex64,
+            shift=-2 * np.pi * offset / HW_RATE)
         self.audio_fir = DecimFIR(
             lowpass(127, AUDIO_CUTOFF, IF_RATE, np.float32), DECIM2, np.float32)
-        self.deemph_a = np.float32(np.exp(-1.0 / (AUDIO_RATE * DEEMPH_US * 1e-6)))
-        self.deemph_z = np.float32(0)
-        self.nco_phase = 0.0
-        self.nco_step = -2 * np.pi * offset / HW_RATE
+        self.deemph_h = deemph_taps(np.exp(-1.0 / (AUDIO_RATE * DEEMPH_US * 1e-6)))
+        self.deemph_hist = np.zeros(len(self.deemph_h) - 1, np.float32)
         self.prev = np.complex64(1)
 
     def process(self, iq):
-        n = len(iq)
-        # phase-continuous NCO: shift the +offset channel down to DC
-        ph = self.nco_phase + self.nco_step * np.arange(1, n + 1)
-        iq = iq * np.exp(1j * ph).astype(np.complex64)
-        self.nco_phase = float(ph[-1] % (2 * np.pi))
-        ch = self.chan_fir(iq)                  # HW_RATE -> 48k, channel-selected
+        ch = self.chan_fir(iq)                  # shift to DC + HW_RATE -> 48k
         if len(ch) == 0:
             return np.empty(0, '<i2')
         # quadrature FM discriminator, carrying phase across reads
@@ -126,14 +160,12 @@ class NbfmDemod:
         self.prev = ch[-1]
         disc = np.angle(d).astype(np.float32)
         audio = self.audio_fir(disc)            # 48k -> 16k
-        # de-emphasis (one-pole) + gain; 16k iterations/s, cheap enough as a loop
-        for_out = np.empty(len(audio), np.float32)
-        z = self.deemph_z
-        a = self.deemph_a
-        for i in range(len(audio)):
-            z = audio[i] * (1 - a) + z * a
-            for_out[i] = z
-        self.deemph_z = z
+        if len(audio) == 0:
+            return np.empty(0, '<i2')
+        # de-emphasis (one-pole, as a short FIR - see deemph_taps) + gain
+        buf = np.concatenate([self.deemph_hist, audio])
+        for_out = sliding_window_view(buf, len(self.deemph_h)) @ self.deemph_h
+        self.deemph_hist = buf[-(len(self.deemph_h) - 1):].copy()
         return np.clip(for_out * 12000.0, -32767, 32767).astype('<i2')
 
 
@@ -230,8 +262,7 @@ def main():
             continue
         n = fill
         fill = 0
-        iq = (raw[:2 * n:2].astype(np.float32) + 1j * raw[1:2 * n:2].astype(np.float32)) / 32768.0
-        s16 = demod.process(iq.astype(np.complex64))
+        s16 = demod.process(cs16_to_iq(raw, n))
         if len(s16) == 0:
             continue
         out.write(s16.tobytes())
