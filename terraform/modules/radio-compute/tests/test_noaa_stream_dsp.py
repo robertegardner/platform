@@ -100,3 +100,46 @@ def test_decimation_keeps_one_output_per_decim_inputs():
     fir = ns.DecimFIR(ns.lowpass(497, 8000.0, 960000, np.complex64), 20, np.complex64)
     total = sum(len(fir(np.ones(n, np.complex64))) for n in (1006, 1006, 1006, 982))
     assert total == 4000 // 20
+
+
+def test_cs16_conversion_is_exact():
+    ns = load("960000", "20")
+    rng = np.random.default_rng(3)
+    raw = rng.integers(-32768, 32768, 2 * 5000 + 64, dtype=np.int16)
+    raw[:4] = (-32768, 32767, 0, -1)
+    n = 5000
+    old = ((raw[:2 * n:2].astype(np.float32) + 1j * raw[1:2 * n:2].astype(np.float32))
+           / 32768.0).astype(np.complex64)
+    got = ns.cs16_to_iq(raw, n)
+    assert got.dtype == np.complex64 and np.array_equal(got, old)
+    assert raw[0] == -32768                      # the read buffer is not modified
+
+
+@pytest.mark.parametrize("us", [50.0, 75.0])
+def test_deemph_fir_matches_the_one_pole_loop(us):
+    ns = load("960000", "20")
+    a = np.exp(-1.0 / (ns.AUDIO_RATE * us * 1e-6))
+    h = ns.deemph_taps(a)
+    x = np.random.default_rng(4).standard_normal(4000).astype(np.float32)
+    want, z = np.empty(len(x)), 0.0
+    for i, v in enumerate(x):
+        z = float(v) * (1 - a) + z * a
+        want[i] = z
+    got = np.convolve(np.concatenate([np.zeros(len(h) - 1, np.float32), x]),
+                      h[::-1], mode="valid")
+    assert len(h) < 64
+    assert np.abs(got - want).max() < 1e-6
+
+
+def test_filter_shift_equals_a_full_rate_oscillator():
+    ns = load("960000", "20")
+    taps = ns.lowpass(497, 8000.0, 960000, np.complex64)
+    step = -2 * np.pi * OFFSET / 960000
+    rng = np.random.default_rng(5)
+    x = (rng.standard_normal(30000) + 1j * rng.standard_normal(30000)).astype(np.complex64)
+    plain = ns.DecimFIR(taps, 20, np.complex64)
+    want = plain(x * np.exp(1j * step * np.arange(1, len(x) + 1)).astype(np.complex64))
+    shifted = ns.DecimFIR(taps, 20, np.complex64, shift=step)
+    got = np.concatenate([shifted(x[i:i + 1777]) for i in range(0, len(x), 1777)])
+    assert len(got) == len(want)
+    assert np.abs(got - want).max() < 1e-4
