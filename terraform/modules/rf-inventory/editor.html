@@ -1322,13 +1322,13 @@ async function refreshDrift(){
 
 async function doCommit(){
   updateSaveState("committing…");
-  const r = await fetchJSON("/api/commit", { method:"POST" });
+  const r = await fetchJSON("/api/commit", { method:"POST", headers:{ "Content-Type":"application/json" }, body:"{}" });
   if (r.ok && r.data.ok){ updateSaveState("committed · "+timeNow()); toast(r.data.message || "Committed & pushed"); }
   else { const e=(r.data&&r.data.error)||("HTTP "+r.status); updateSaveState("commit failed"); showBanner("Commit failed: "+e,"err"); }
 }
 async function doExport(){
   updateSaveState("exporting…");
-  const r = await fetchJSON("/api/export-phone", { method:"POST" });
+  const r = await fetchJSON("/api/export-phone", { method:"POST", headers:{ "Content-Type":"application/json" }, body:"{}" });
   if (r.ok && r.data.ok){ updateSaveState("phone page exported · "+timeNow()); toast("Phone page exported"); }
   else { const e=(r.data&&r.data.error)||("HTTP "+r.status); updateSaveState("export failed"); showBanner("Export failed: "+e,"err"); }
 }

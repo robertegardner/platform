@@ -626,10 +626,16 @@ def export_phone():
 # off-LAN writes need ADMIN_GROUP.
 WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 ADMIN_GROUP = os.environ.get("ADMIN_GROUP", "homelab-admin")
+# Trusted = Servers, Default, Infrastructure, Management, Secured, the VPN VLAN,
+# the three remote-user VPN pools and the tailnet (keep in step with
+# registry/auth.json lan_cidrs). NOT Guest/IoT/Cameras/DMZ/phones/sonosnet.
+DEFAULT_TRUSTED_CIDRS = (
+    "192.168.6.0/24,192.168.85.0/24,192.168.4.0/24,192.168.15.0/24,"
+    "192.168.152.0/24,192.168.20.0/24,192.168.2.0/24,192.168.3.0/24,"
+    "192.168.10.0/24,100.64.0.0/10,127.0.0.0/8")
 TRUSTED_NETS = tuple(
     ipaddress.ip_network(c.strip())
-    for c in os.environ.get("TRUSTED_CIDRS",
-                            "192.168.0.0/16,100.64.0.0/10,127.0.0.0/8").split(",")
+    for c in os.environ.get("TRUSTED_CIDRS", DEFAULT_TRUSTED_CIDRS).split(",")
     if c.strip())
 
 
@@ -641,17 +647,50 @@ def _ip_trusted(ip):
     return any(addr in net for net in TRUSTED_NETS)
 
 
-def auth_context(headers):
-    real_ip = (headers.get("X-Real-IP") or "").strip()
-    user = headers.get("X-authentik-username") or ""
-    groups = [g for g in (headers.get("X-authentik-groups") or "").split("|") if g]
-    trusted = (not real_ip) or _ip_trusted(real_ip)
+# Optional: the reverse proxies allowed to assert X-Real-IP / X-authentik-*.
+# Empty (default) = honour those headers from any peer, as before. Set it to
+# NPM's source address(es) and a caller that reaches this port directly can no
+# longer forge an identity — it is judged by its own socket address.
+TRUSTED_PROXIES = tuple(
+    ipaddress.ip_network(c.strip())
+    for c in os.environ.get("TRUSTED_PROXIES", "").split(",") if c.strip())
+MAX_BODY = 1 << 20  # 1 MB — every legitimate write here is a small JSON doc
+
+
+def _from_proxy(peer):
+    if not TRUSTED_PROXIES:
+        return True
+    try:
+        addr = ipaddress.ip_address(peer or "")
+    except ValueError:
+        return False
+    return any(addr in net for net in TRUSTED_PROXIES)
+
+
+def auth_context(headers, peer=None):
+    """peer = the socket's remote address. FAIL CLOSED: with no X-Real-IP (a
+    call that never touched NPM) the caller is judged by its peer address, and
+    with neither it is untrusted — an absent header is never a free pass."""
+    via_proxy = _from_proxy(peer)
+    real_ip = (headers.get("X-Real-IP") or "").strip() if via_proxy else ""
+    user = (headers.get("X-authentik-username") or "") if via_proxy else ""
+    groups = ([g for g in (headers.get("X-authentik-groups") or "").split("|") if g]
+              if via_proxy else [])
+    real_ip = real_ip or (peer or "")
+    trusted = _ip_trusted(real_ip)
     return {"real_ip": real_ip, "user": user, "groups": groups,
             "trusted": trusted, "admin": trusted or ADMIN_GROUP in groups}
 
 
-def is_forbidden_write(method, headers):
-    return method.upper() in WRITE_METHODS and not auth_context(headers)["admin"]
+def is_forbidden_write(method, headers, peer=None):
+    return method.upper() in WRITE_METHODS and not auth_context(headers, peer)["admin"]
+
+
+def is_json_request(headers):
+    """CSRF hardening (same rule as tg_http): a cross-site <form>/simple fetch
+    can only send urlencoded/multipart/text-plain without a CORS preflight, and
+    this server answers no preflight — so demand the real content type."""
+    return (headers.get("Content-Type") or "").strip().lower().startswith("application/json")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -682,7 +721,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         route = self.path.split("?", 1)[0]
         if route == "/api/whoami":
-            return self._send(200, auth_context(self.headers))
+            return self._send(200, auth_context(self.headers, self.client_address[0]))
         try:
             if route in ("/", "/index.html"):
                 return self._file(EDITOR_HTML_PATH, "text/html; charset=utf-8")
@@ -709,11 +748,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self):
         n = int(self.headers.get("Content-Length", "0") or "0")
+        if n < 0 or n > MAX_BODY:
+            raise ValueError("body too large")
         return self.rfile.read(n) if n else b""
 
     def do_POST(self):
-        if is_forbidden_write("POST", self.headers):
+        if is_forbidden_write("POST", self.headers, self.client_address[0]):
             return self._send(403, {"ok": False, "error": "admin required"})
+        if not is_json_request(self.headers):
+            return self._send(415, {"ok": False,
+                                    "error": "Content-Type must be application/json"})
         route = self.path.split("?", 1)[0]
         try:
             if route == "/api/inventory":

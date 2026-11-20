@@ -16,8 +16,30 @@ def _hdrs(**kw):
 
 
 class AuthzTest(unittest.TestCase):
-    def test_direct_lan_call_without_real_ip_is_trusted(self):
-        self.assertFalse(wx.is_forbidden_write("POST", _hdrs()))
+    def test_direct_lan_call_is_judged_by_peer_address(self):
+        self.assertFalse(wx.is_forbidden_write("POST", _hdrs(), "192.168.6.50"))
+        self.assertTrue(wx.is_forbidden_write("POST", _hdrs(), "203.0.113.9"))
+
+    def test_no_real_ip_and_no_peer_fails_closed(self):
+        self.assertTrue(wx.is_forbidden_write("POST", _hdrs()))
+
+    def test_trusted_proxies_ignores_forged_headers_from_other_peers(self):
+        import ipaddress
+        old = wx.TRUSTED_PROXIES
+        wx.TRUSTED_PROXIES = (ipaddress.ip_network("192.168.40.49/32"),)
+        try:
+            forged = _hdrs(X_Real_IP="192.168.6.50", X_authentik_groups="homelab-admin")
+            self.assertTrue(wx.is_forbidden_write("POST", forged, "203.0.113.9"))
+            self.assertFalse(wx.is_forbidden_write("POST", forged, "192.168.40.49"))
+            offlan = _hdrs(X_Real_IP="203.0.113.9", X_authentik_groups="family")
+            self.assertTrue(wx.is_forbidden_write("POST", offlan, "192.168.40.49"))
+        finally:
+            wx.TRUSTED_PROXIES = old
+
+    def test_json_content_type_required(self):
+        self.assertTrue(wx.is_json_request(_hdrs(Content_Type="application/json; charset=utf-8")))
+        self.assertFalse(wx.is_json_request(_hdrs(Content_Type="text/plain")))
+        self.assertFalse(wx.is_json_request(_hdrs()))
 
     def test_offlan_family_post_forbidden(self):
         h = _hdrs(X_Real_IP="203.0.113.9", X_authentik_username="kid",
@@ -33,8 +55,12 @@ class AuthzTest(unittest.TestCase):
         self.assertTrue(wx.is_forbidden_write("POST", _hdrs(X_Real_IP="203.0.113.9")))
 
     def test_lan_ip_with_family_session_is_admin(self):
-        h = _hdrs(X_Real_IP="192.168.1.20", X_authentik_groups="family")
+        h = _hdrs(X_Real_IP="192.168.6.20", X_authentik_groups="family")
         self.assertFalse(wx.is_forbidden_write("POST", h))
+
+    def test_untrusted_vlans_are_not_lan(self):
+        for ip in ("192.168.5.33", "192.168.8.10", "192.168.90.4", "192.168.40.49"):
+            self.assertTrue(wx.is_forbidden_write("POST", _hdrs(X_Real_IP=ip)), ip)
 
     def test_garbage_real_ip_is_untrusted(self):
         self.assertTrue(wx.is_forbidden_write("POST", _hdrs(X_Real_IP="unix:")))
