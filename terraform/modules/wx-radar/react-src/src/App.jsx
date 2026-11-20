@@ -10,9 +10,11 @@ import {
 const HOME = { lat: 37.3012, lon: -89.5182, z: 7 };
 const SAVED = JSON.parse(localStorage.getItem("wxr.settings") || "{}");
 const INIT = { ...HOME, color: 2, arrows: false, sat: false, coverage: false, smooth: 1, snow: 0, basemap: "dark", ...SAVED, ...decodeState(location.hash) };
+// CARTO basemaps require a key since 2026-09 (watermarked without one).
+const CARTO_KEY = "cb1_2xl8_1_d4f92c2f7a58fa2ca3198ad5";
 const BASE_URL = {
-  dark: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
-  light: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
+  dark: `https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png?key=${CARTO_KEY}`,
+  light: `https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png?key=${CARTO_KEY}`,
   sat: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
 };
 const esc = (s) => String(s);

@@ -11,8 +11,10 @@ const HOME = { lat: 37.3012, lon: -89.5182, z: 6 };
 const SAVED = JSON.parse(localStorage.getItem("wxr.settings") || "{}");
 const init = { ...HOME, color: 2, arrows: false, sat: false, coverage: false, smooth: 1, snow: 0, ...SAVED, ...decodeState(location.hash) };
 
-const CARTO = (name) => [`https://a.basemaps.cartocdn.com/${name}/{z}/{x}/{y}.png`,
-  `https://b.basemaps.cartocdn.com/${name}/{z}/{x}/{y}.png`, `https://c.basemaps.cartocdn.com/${name}/{z}/{x}/{y}.png`];
+// CARTO basemaps require a key since 2026-09 (watermarked without one).
+const CARTO_KEY = "cb1_2xl8_1_d4f92c2f7a58fa2ca3198ad5";
+const CARTO = (name) => [`https://a.basemaps.cartocdn.com/${name}/{z}/{x}/{y}.png?key=${CARTO_KEY}`,
+  `https://b.basemaps.cartocdn.com/${name}/{z}/{x}/{y}.png?key=${CARTO_KEY}`, `https://c.basemaps.cartocdn.com/${name}/{z}/{x}/{y}.png?key=${CARTO_KEY}`];
 const BASE_TILES = {
   dark: CARTO("dark_all"), light: CARTO("light_all"),
   sat: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],

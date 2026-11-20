@@ -133,7 +133,12 @@ def validate_inventory(inv):
 def compute_drift(inv, devices):
     """unplaced: present:true SDR devices with no node; stale: SDR nodes pointing
     at an absent/present:false device. Datalink-only 'devices' (weather, adsb are
-    still SDRs) count; non-SDR domains (weather) are excluded from 'unplaced'."""
+    still SDRs) count; non-SDR domains (weather) are excluded from 'unplaced'.
+
+    present:false only means "platform provisioners keep off". Two optional
+    devices.json keys explain a placed-but-not-present device, so it is not
+    drift: `managed_by` (in service under another orchestrator, e.g. sdr-fleet)
+    and `paused` (a reason string — hardware still installed, service off)."""
     placed = {
         n.get("ref_id")
         for n in inv.get("nodes", [])
@@ -150,7 +155,9 @@ def compute_drift(inv, devices):
     stale = []
     for key in placed:
         dev = devices.get(key)
-        if dev is None or not dev.get("present"):
+        if dev is None:
+            stale.append(key)
+        elif not (dev.get("present") or dev.get("managed_by") or dev.get("paused")):
             stale.append(key)
     return {"unplaced": sorted(unplaced), "stale": sorted(stale)}
 

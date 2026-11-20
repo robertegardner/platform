@@ -84,6 +84,18 @@ if [ -z "$reason" ]; then
   exit 0   # healthy or merely quiet
 fi
 
+# Source NOT SERVING (found 2026-09-30): "Connection refused" = rtltcp@ on the
+# Pi is restart-looping because the dongle is OFF THE USB BUS (a -110/-62
+# wedge). A bounce can't fix hardware — it just thrashed ais.service 2,218
+# times over 9.5 silent days. Stand down; the Pi's error-priority "no dongle
+# with serial" line drives the Loki SdrDongleMissing alert → ops-bot.
+refused="$( journalctl -u ais.service --since "$WINDOW" --no-pager 2>/dev/null \
+            | grep -c 'Connection refused' || true )"
+if [ "${refused:-0}" -ge 1 ]; then
+  log "stall ($reason) but source refuses connections — dongle likely off the bus; not bouncing (SdrDongleMissing owns this)"
+  exit 0
+fi
+
 # Cooldown: let a just-performed recovery settle (a fresh reconnect emits a small
 # transient error burst) before acting again, so we never thrash.
 now="$( date +%s )"

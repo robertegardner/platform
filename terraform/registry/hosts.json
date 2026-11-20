@@ -37,7 +37,7 @@
     "radio": {
       "fqdn": "radio.srvr",
       "model": "pi5",
-      "net": { "mode": "eth", "ip": "192.168.6.18/24" },
+      "net": { "mode": "eth", "ip": "192.168.6.18/24", "method": "static" },
       "role": "acquisition",
       "provisioning": [
         "module.pi_acquisition (terraform taint + apply on thebeast)",
@@ -45,7 +45,7 @@
         "sdr-fleet/deploy/deploy-agent.sh radio.srvr"
       ],
       "handbuilt": ["SoapySDR", "SoapySDRPlay3", "SatDump"],
-      "notes": "THE live radio host (attic, PoE, 2 powered hubs, 5 SDRs). wlan0 must stay OFF (ARP flux). Recreate gap: SoapySDR + SoapySDRPlay3 must be source-built BEFORE module.pi_acquisition is useful (it install-if-absents only the Soapy plugins around them). Forced-command keys (r2-bounce, id_ais_bounce, id_wxsat) are MANUAL authorized_keys entries — re-add per docs/pi-bootstrap.md."
+      "notes": "THE live radio host (attic, PoE, 2 powered hubs, 5 SDRs). wlan0 must stay OFF (ARP flux). Recreate gap: SoapySDR + SoapySDRPlay3 must be source-built BEFORE module.pi_acquisition is useful (it install-if-absents only the Soapy plugins around them). Forced-command keys (r2-bounce, id_ais_bounce, id_wxsat) are MANUAL authorized_keys entries — re-add per docs/pi-bootstrap.md. NETWORK (2026-09-16): eth0 is a STATIC 192.168.6.18/24 in NetworkManager ('Wired connection 1': manual, gw 192.168.6.1, DNS 192.168.6.53/.52, search srvr, IPv6 off) — it was DHCP until the attic Flex port 2 silently served the Default LAN (.85) instead of its configured Server VLAN (2026-09-14 21:15 → 09-16, 26 h dark: eth0 took 192.168.85.18, nothing on .6 could ARP it while the UniFi controller still pinged it). Static makes a VLAN mix-up fail loud. The two PoE USB hubs each carry an RTL8153 NIC that shows up as eth1/eth2 — their NM connections ('Wired connection 2'/'3') are autoconnect=no and DOWN: the hub ethernet is a POWER feed only; an addressed hub NIC on the Server VLAN = a second host address (ARP flux, same reason wlan0 is off). Re-apply on rebuild: nmcli con mod 'Wired connection 1' ipv4.method manual ipv4.addresses 192.168.6.18/24 ipv4.gateway 192.168.6.1 ipv4.dns 192.168.6.53,192.168.6.52; nmcli con mod 'Wired connection 2' connection.autoconnect no (and 3)."
     },
     "goes": {
       "fqdn": "goes.srvr",

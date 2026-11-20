@@ -186,7 +186,7 @@ set -uo pipefail
 # enumerate — it holds/disturbs whichever free dongle sits at index 0.
 idx="$(timeout 5 rtl_test -d 99 2>&1 | grep "SN: $${RTLTCP_SERIAL}" | grep -oE '^[[:space:]]*[0-9]+:' | tr -dc '0-9' | head -c3)"
 if [ -z "$${idx}" ]; then
-  echo "rtltcp-serve[$1]: no dongle with serial '$${RTLTCP_SERIAL}' — refusing to serve another device" >&2
+  echo "<3>rtltcp-serve[$1]: no dongle with serial '$${RTLTCP_SERIAL}' — refusing to serve another device" >&2
   exit 1
 fi
 echo "rtltcp-serve[$1]: serial=$${RTLTCP_SERIAL} (index $${idx}) on 0.0.0.0:$${RTLTCP_PORT}"
@@ -207,6 +207,12 @@ Type=simple
 ExecStart=/usr/local/sbin/rtltcp-serve.sh %i
 Restart=always
 RestartSec=10s
+# A wedged rtl_tcp (stale USB handle) ignores SIGTERM, so a restart otherwise
+# blocks for the default 90s stop timeout — longer than the ais-watch bounce's
+# 15s ssh window, which made the watchdog's auto-recovery always "fail" and
+# leave AIS dark (2026-07-17, ~12h). SIGKILL after 5s is safe: rtl_tcp holds
+# no state worth a graceful stop.
+TimeoutStopSec=5
 
 [Install]
 WantedBy=multi-user.target
