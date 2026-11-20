@@ -626,10 +626,16 @@ def export_phone():
 # off-LAN writes need ADMIN_GROUP.
 WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 ADMIN_GROUP = os.environ.get("ADMIN_GROUP", "homelab-admin")
+# Trusted = Servers, Default, Infrastructure, Management, Secured, the VPN VLAN,
+# the three remote-user VPN pools and the tailnet (keep in step with
+# registry/auth.json lan_cidrs). NOT Guest/IoT/Cameras/DMZ/phones/sonosnet.
+DEFAULT_TRUSTED_CIDRS = (
+    "192.168.6.0/24,192.168.85.0/24,192.168.4.0/24,192.168.15.0/24,"
+    "192.168.152.0/24,192.168.20.0/24,192.168.2.0/24,192.168.3.0/24,"
+    "192.168.10.0/24,100.64.0.0/10,127.0.0.0/8")
 TRUSTED_NETS = tuple(
     ipaddress.ip_network(c.strip())
-    for c in os.environ.get("TRUSTED_CIDRS",
-                            "192.168.0.0/16,100.64.0.0/10,127.0.0.0/8").split(",")
+    for c in os.environ.get("TRUSTED_CIDRS", DEFAULT_TRUSTED_CIDRS).split(",")
     if c.strip())
 
 

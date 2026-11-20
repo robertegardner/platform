@@ -55,8 +55,12 @@ class AuthzTest(unittest.TestCase):
         self.assertTrue(wx.is_forbidden_write("POST", _hdrs(X_Real_IP="203.0.113.9")))
 
     def test_lan_ip_with_family_session_is_admin(self):
-        h = _hdrs(X_Real_IP="192.168.1.20", X_authentik_groups="family")
+        h = _hdrs(X_Real_IP="192.168.6.20", X_authentik_groups="family")
         self.assertFalse(wx.is_forbidden_write("POST", h))
+
+    def test_untrusted_vlans_are_not_lan(self):
+        for ip in ("192.168.5.33", "192.168.8.10", "192.168.90.4", "192.168.40.49"):
+            self.assertTrue(wx.is_forbidden_write("POST", _hdrs(X_Real_IP=ip)), ip)
 
     def test_garbage_real_ip_is_untrusted(self):
         self.assertTrue(wx.is_forbidden_write("POST", _hdrs(X_Real_IP="unix:")))
