@@ -38,102 +38,56 @@ terraform {
 # --- UniFi IP-conflict guardrail ---------------------------------------------
 # self = "sdr-indoor" (the container's actual hostname literal below) — NOT the
 # module directory name "indoor-acquisition".
-data "external" "ip_check" {
-  count   = var.skip_ip_check ? 0 : 1
-  program = ["bash", "${path.root}/scripts/ipam.sh", "check"]
-  query   = { ip = var.ip, self = "sdr-indoor" }
-}
 
-resource "proxmox_virtual_environment_container" "indoor_acquisition" {
-  node_name = var.node
-  vm_id     = var.vmid
-  pool_id   = var.pool_name
+# --- Container (shared modules/lxc: UniFi IP check, container, IP reservation) ---
+# OS + a few apt SDR packages; serves samples, stores nothing.
+# SoapySDRServer/rtl_tcp are tiny; 1 GiB leaves room for a debug SatDump/
+# rtl_power session without touching beelink's other guests (pulse4 stays).
+# See the header comment — the sanctioned USB exception.
+module "ct" {
+  source = "../lxc"
 
+  name        = "sdr-indoor"
   description = "Indoor SDR acquisition (NWR whip + on-deck AIS dongle) — managed by Terraform; see module for the manual USB raw-conf lines"
   tags        = ["acquisition", "platform"]
 
-  initialization {
-    hostname = "sdr-indoor"
+  disk_gb   = 8
+  cores     = 2
+  memory_mb = 1024
+  swap_mb   = 512
+  # The ONE sanctioned privileged container (USB passthrough).
+  unprivileged = false
 
-    ip_config {
-      ipv4 {
-        address = "${var.ip}/${var.prefix}"
-        gateway = var.gw
-      }
-    }
-
-    user_account {
-      keys = [trimspace(var.ssh_public_key)]
-    }
-  }
-
-  network_interface {
-    name     = "eth0"
-    bridge   = var.bridge
-    vlan_id  = var.vlan_id
-    firewall = false
-  }
-
-  disk {
-    datastore_id = var.storage
-    # OS + a few apt SDR packages; serves samples, stores nothing.
-    size = 8
-  }
-
-  cpu {
-    cores        = 2
-    architecture = "amd64"
-  }
-
-  memory {
-    # SoapySDRServer/rtl_tcp are tiny; 1 GiB leaves room for a debug SatDump/
-    # rtl_power session without touching beelink's other guests (pulse4 stays).
-    dedicated = 1024
-    swap      = 512
-  }
-
-  operating_system {
-    template_file_id = var.template
-    type             = "ubuntu"
-  }
-
-  features {
-    nesting = true
-  }
-
-  # See the header comment — the sanctioned USB exception.
-  unprivileged  = false
-  started       = true
-  start_on_boot = true
-
-  lifecycle {
-    # user_account.keys and template_file_id are create-only args the Proxmox
-    # API never returns on read — ignore so taint + apply stays safe (see the
-    # distribution/goes-archive modules for the full rationale).
-    ignore_changes = [tags, initialization[0].user_account, operating_system[0].template_file_id]
-
-    precondition {
-      condition     = var.skip_ip_check ? true : data.external.ip_check[0].result.conflict == "false"
-      error_message = "IP ${var.ip} already assigned in UniFi to ${try(data.external.ip_check[0].result.owner, "?")} — pick a free address or set skip_ip_check=true."
-    }
-  }
+  vmid           = var.vmid
+  node           = var.node
+  pool_name      = var.pool_name
+  ip             = var.ip
+  prefix         = var.prefix
+  gw             = var.gw
+  vlan_id        = var.vlan_id
+  bridge         = var.bridge
+  storage        = var.storage
+  template       = var.template
+  ssh_public_key = var.ssh_public_key
+  skip_ip_check  = var.skip_ip_check
 }
 
-# --- Reserve the IP in UniFi once the container has a MAC --------------------
-resource "terraform_data" "ip_reservation" {
-  triggers_replace = [var.ip, proxmox_virtual_environment_container.indoor_acquisition.network_interface[0].mac_address]
-  depends_on       = [proxmox_virtual_environment_container.indoor_acquisition]
+# State addresses from before the shared module (2026-11-20).
+moved {
+  from = proxmox_virtual_environment_container.indoor_acquisition
+  to   = module.ct.proxmox_virtual_environment_container.this
+}
 
-  provisioner "local-exec" {
-    command = "bash ${path.root}/scripts/ipam.sh reserve ${var.ip} ${proxmox_virtual_environment_container.indoor_acquisition.network_interface[0].mac_address} sdr-indoor"
-  }
+moved {
+  from = terraform_data.ip_reservation
+  to   = module.ct.terraform_data.ip_reservation
 }
 
 resource "null_resource" "provision" {
-  depends_on = [proxmox_virtual_environment_container.indoor_acquisition]
+  depends_on = [module.ct]
 
   triggers = {
-    container_id   = proxmox_virtual_environment_container.indoor_acquisition.vm_id
+    container_id   = module.ct.vm_id
     provision_hash = sha256(local.provision_script)
   }
 
@@ -181,10 +135,10 @@ output "vmid" {
 # Keys-only: appends extra public keys to /root/.ssh/authorized_keys (keep-if-absent).
 # Separate from null_resource.provision so it never triggers a re-provision.
 resource "null_resource" "extra_keys" {
-  depends_on = [proxmox_virtual_environment_container.indoor_acquisition]
+  depends_on = [module.ct]
 
   triggers = {
-    container_id = proxmox_virtual_environment_container.indoor_acquisition.vm_id
+    container_id = module.ct.vm_id
     keys_hash    = sha256(join("\n", var.extra_root_authorized_keys))
   }
 

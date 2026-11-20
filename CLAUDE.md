@@ -289,6 +289,12 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
 
 - `terraform/` — root (`main.tf` wires the modules) + `modules/{pi-acquisition,
   radio-compute,scanner-compute,distribution}`
+- `terraform/modules/lxc` — the ONE container definition (UniFi IP check, the
+  container, the IP reservation). Each LXC module calls it as `module "ct"` and passes
+  name / description / tags / disk / cores / memory; nothing else differs between
+  hosts except sdr-indoor's `unprivileged = false`. A new LXC = copy a small module
+  (e.g. `rf-inventory`) and change those values; never paste a container resource.
+  State address: `module.<host>.module.ct.proxmox_virtual_environment_container.this`.
 - `terraform/modules/*/provision-*.sh.tpl` — bash provisioning rendered by
   `templatefile()`, run via `remote-exec` over SSH from thebeast
 - `docs/` — `PLATFORM_V2_ARCHITECTURE.md`, `deployment_notes.md`, `session_notes.md`
