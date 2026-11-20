@@ -710,6 +710,12 @@ class Handler(BaseHTTPRequestHandler):
         self._started = False
         cfg = self.server.cfg
         path = urlparse(self.path).path
+        # CSRF hardening (same rule as tg_http): a cross-site <form> cannot send
+        # application/json without a preflight this server never answers.
+        if path in ("/api/archive/filter", "/api/archive/incidents"):
+            ctype = (self.headers.get("Content-Type") or "").strip().lower()
+            if not ctype.startswith("application/json"):
+                return self._json(415, {"error": "Content-Type must be application/json"})
         if path == "/api/archive/filter":
             body = self._body()
             if isinstance(body, dict):

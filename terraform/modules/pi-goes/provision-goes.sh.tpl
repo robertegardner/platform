@@ -339,4 +339,33 @@ echo "    ais-catcher: $(systemctl is-active ais-catcher.service) (serial ${ais_
 echo "    AIS not homed on goes.srvr (rtl-v4-ais-goes present:false) — no AIS unit laid down"
 %{ endif ~}
 
+echo "==> goes-pull gate (forced command for the rack's pull key)"
+# The goes-archive LXC's id_goes key needs exactly two things here: a READ-ONLY
+# rsync of the products and a touch of the .last-pull-ok stamp. Pin the key to
+# this gate in authorized_keys (see the goes-archive provisioner's printed
+# line) so the key is not a general login as a sudo-capable user. Always
+# rewritten (platform-owned code, no tunables).
+cat > /usr/local/sbin/goes-pull-gate.sh <<'EOF'
+#!/usr/bin/env bash
+# platform-managed (pi-goes): the ONLY commands the goes-archive pull key may run.
+set -uo pipefail
+OUT="${output_dir}"
+CMD="$${SSH_ORIGINAL_COMMAND:-}"
+# A read-only rsync SENDER of exactly $OUT/: only short option clusters and
+# --timeout are allowed, so nothing in the validated string needs a shell.
+# (Not rrsync: it treats goes-pull.sh's absolute path as root-relative unless a
+# newer -absolute flag exists, and the Pis' rsync versions differ.)
+RSYNC_RE="^rsync --server --sender( -[A-Za-z0-9.,]+| --timeout=[0-9]+)* \. $OUT/\$"
+if [ "$CMD" = "touch '$OUT/.last-pull-ok'" ]; then
+  exec touch "$OUT/.last-pull-ok"
+elif [[ "$CMD" =~ $RSYNC_RE ]]; then
+  read -r -a argv <<< "$CMD"
+  exec "$${argv[@]}"
+fi
+echo "goes-pull-gate: refused" >&2
+logger -t goes-pull-gate -p auth.warning "refused: $${CMD:-<interactive>}" 2>/dev/null || true
+exit 1
+EOF
+chmod 0755 /usr/local/sbin/goes-pull-gate.sh
+
 echo "==> pi-goes done."

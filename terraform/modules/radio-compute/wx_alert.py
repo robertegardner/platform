@@ -569,7 +569,7 @@ function renderCounties(d){
 }
 function poll(){fetch('/api/alert',{cache:'no-store'}).then(function(r){return r.json()}).then(render).catch(function(){})}
 function loadCounties(){fetch('/api/counties',{cache:'no-store'}).then(function(r){return r.json()}).then(renderCounties).catch(function(){})}
-$('testbtn').addEventListener('click',function(){fetch('/api/test',{method:'POST'}).then(poll)});
+$('testbtn').addEventListener('click',function(){fetch('/api/test',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(poll)});
 poll();setInterval(poll,4000);loadCounties();
 </script></body></html>"""
 
@@ -596,17 +596,50 @@ def _ip_trusted(ip):
     return any(addr in net for net in TRUSTED_NETS)
 
 
-def auth_context(headers):
-    real_ip = (headers.get("X-Real-IP") or "").strip()
-    user = headers.get("X-authentik-username") or ""
-    groups = [g for g in (headers.get("X-authentik-groups") or "").split("|") if g]
-    trusted = (not real_ip) or _ip_trusted(real_ip)
+# Optional: the reverse proxies allowed to assert X-Real-IP / X-authentik-*.
+# Empty (default) = honour those headers from any peer, as before. Set it to
+# NPM's source address(es) and a caller that reaches this port directly can no
+# longer forge an identity — it is judged by its own socket address.
+TRUSTED_PROXIES = tuple(
+    ipaddress.ip_network(c.strip())
+    for c in os.environ.get("TRUSTED_PROXIES", "").split(",") if c.strip())
+MAX_BODY = 1 << 20  # 1 MB — every legitimate write here is a small JSON doc
+
+
+def _from_proxy(peer):
+    if not TRUSTED_PROXIES:
+        return True
+    try:
+        addr = ipaddress.ip_address(peer or "")
+    except ValueError:
+        return False
+    return any(addr in net for net in TRUSTED_PROXIES)
+
+
+def auth_context(headers, peer=None):
+    """peer = the socket's remote address. FAIL CLOSED: with no X-Real-IP (a
+    call that never touched NPM) the caller is judged by its peer address, and
+    with neither it is untrusted — an absent header is never a free pass."""
+    via_proxy = _from_proxy(peer)
+    real_ip = (headers.get("X-Real-IP") or "").strip() if via_proxy else ""
+    user = (headers.get("X-authentik-username") or "") if via_proxy else ""
+    groups = ([g for g in (headers.get("X-authentik-groups") or "").split("|") if g]
+              if via_proxy else [])
+    real_ip = real_ip or (peer or "")
+    trusted = _ip_trusted(real_ip)
     return {"real_ip": real_ip, "user": user, "groups": groups,
             "trusted": trusted, "admin": trusted or ADMIN_GROUP in groups}
 
 
-def is_forbidden_write(method, headers):
-    return method.upper() in WRITE_METHODS and not auth_context(headers)["admin"]
+def is_forbidden_write(method, headers, peer=None):
+    return method.upper() in WRITE_METHODS and not auth_context(headers, peer)["admin"]
+
+
+def is_json_request(headers):
+    """CSRF hardening (same rule as tg_http): a cross-site <form>/simple fetch
+    can only send urlencoded/multipart/text-plain without a CORS preflight, and
+    this server answers no preflight — so demand the real content type."""
+    return (headers.get("Content-Type") or "").strip().lower().startswith("application/json")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -626,7 +659,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.split("?", 1)[0] == "/api/whoami":
-            return self._json(200, auth_context(self.headers))
+            return self._json(200, auth_context(self.headers, self.client_address[0]))
         if self.path == "/" or self.path.startswith("/?"):
             body = PAGE.replace("__PUBLIC__", PUBLIC_URL).encode()
             self.send_response(200)
@@ -646,9 +679,17 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
 
     def do_POST(self):
-        if is_forbidden_write("POST", self.headers):
+        if is_forbidden_write("POST", self.headers, self.client_address[0]):
             return self._json(403, {"ok": False, "error": "admin required"})
-        length = int(self.headers.get("Content-Length") or 0)
+        if not is_json_request(self.headers):
+            return self._json(415, {"ok": False,
+                                    "error": "Content-Type must be application/json"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_BODY:
+            return self._json(413, {"ok": False, "error": "body too large"})
         raw = self.rfile.read(length) if length else b""
         if self.path == "/api/counties":
             try:

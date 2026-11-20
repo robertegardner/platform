@@ -266,8 +266,17 @@ def _hdrs(**kw):
 
 
 class AuthzTest(unittest.TestCase):
-    def test_direct_lan_call_without_real_ip_is_trusted(self):
-        self.assertFalse(rf.is_forbidden_write("POST", _hdrs()))
+    def test_direct_lan_call_is_judged_by_peer_address(self):
+        self.assertFalse(rf.is_forbidden_write("POST", _hdrs(), "192.168.6.50"))
+        self.assertTrue(rf.is_forbidden_write("POST", _hdrs(), "203.0.113.9"))
+
+    def test_no_real_ip_and_no_peer_fails_closed(self):
+        self.assertTrue(rf.is_forbidden_write("POST", _hdrs()))
+
+    def test_json_content_type_required(self):
+        self.assertTrue(rf.is_json_request(_hdrs(Content_Type="application/json")))
+        self.assertFalse(rf.is_json_request(_hdrs(Content_Type="application/x-www-form-urlencoded")))
+        self.assertFalse(rf.is_json_request(_hdrs()))
 
     def test_get_never_forbidden(self):
         h = _hdrs(X_Real_IP="203.0.113.9", X_authentik_username="kid",

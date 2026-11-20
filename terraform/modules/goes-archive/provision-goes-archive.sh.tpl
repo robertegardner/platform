@@ -42,8 +42,10 @@ if [ ! -f /root/.ssh/id_goes ]; then
   echo "    generated /root/.ssh/id_goes"
 fi
 echo "    ===================================================================="
-echo "    ONE-TIME: authorise this pull key on $${GOES_HOST} (as $${GOES_USER}):"
-echo "      $(cat /root/.ssh/id_goes.pub)"
+echo "    ONE-TIME: authorise this pull key on $${GOES_HOST} (as $${GOES_USER})."
+echo "    Add it RESTRICTED — pinned to the pull gate (pi-goes installs it) and to"
+echo "    this LXC's address — never as a bare key ($${GOES_USER} has sudo there):"
+echo "      command=\"/usr/local/sbin/goes-pull-gate.sh\",restrict,from=\"$(hostname -I | awk '{print $1}')\" $(cat /root/.ssh/id_goes.pub)"
 echo "    ===================================================================="
 
 # --- 3) rsync-pull service + timer ------------------------------------------
