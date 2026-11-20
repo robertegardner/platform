@@ -460,3 +460,33 @@ module "wx_page" {
 
   extra_root_authorized_keys = var.extra_root_authorized_keys
 }
+
+# Metrics for every platform host: node_exporter (systemd + textfile collectors)
+# + the platform-timers gauges. Its own module so adding metrics never re-runs a
+# host's provisioner. Scraped by homelab-monitor's `platform_node` job — a host
+# added here also needs a target line there (terraform/modules/monitoring).
+# Not instrumented: weather2 (464 MB Pi Zero, already ICMP-probed) and poolpi
+# (the WAN monitor now, covered by homelab-monitor).
+module "observability" {
+  source = "./modules/observability"
+
+  ssh_private_key_path = var.ssh_private_key_path
+  hosts = {
+    distribution    = { host = var.distribution_ip, user = "root" }
+    scanner-compute = { host = var.scanner_compute_ip, user = "root" }
+    radio-compute   = { host = var.radio_compute_ip, user = "root" }
+    goes-archive    = { host = var.goes_archive_ip, user = "root" }
+    adsb-feeder     = { host = var.adsb_feeder_ip, user = "root" }
+    weather-compute = { host = var.weather_compute_ip, user = "root" }
+    dashboard       = { host = var.dashboard_ip, user = "root" }
+    comics-display  = { host = var.comics_display_ip, user = "root" }
+    sdr-indoor      = { host = var.indoor_acquisition_ip, user = "root" }
+    wx-radar        = { host = var.wx_radar_ip, user = "root" }
+    rf-inventory    = { host = var.rf_inventory_ip, user = "root" }
+    fleetd          = { host = var.fleetd_ip, user = "root" }
+    wx-page         = { host = var.wx_page_ip, user = "root" }
+    radio           = { host = var.pi_host, user = var.pi_ssh_user }
+    goes            = { host = var.goes_host, user = var.goes_ssh_user }
+    p24             = { host = var.adsb_host, user = var.adsb_ssh_user }
+  }
+}

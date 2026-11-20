@@ -336,6 +336,18 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
 - **Prefer targeted applies** (`-target=module.<x>.null_resource.provision`). As of
   2026-11-20 a full plan re-runs 14 stale provisioners (incl. `pi_acquisition`) —
   nothing destructive, but review it rather than letting it ride along.
+- **Metrics = `module.observability`** (2026-11-20): every platform host (13 LXCs +
+  radio/goes/p24; not weather2 or poolpi) runs the distro `prometheus-node-exporter`
+  on `<server-vlan-ip>:9100` with the systemd collector (unit states, restart counts,
+  timer last-trigger) and the textfile gauge `platform_timer_scheduled` (written each
+  minute by `/usr/local/sbin/platform-timers`; 0 = a timer that is active but will
+  never fire again). One host: `terraform apply
+  -target='module.observability.null_resource.install["<name>"]'` — it never re-runs
+  that host's provisioner. Scrape job `platform_node` + rules
+  (`PlatformUnitFailed`, `PlatformServiceRestartLoop`, `PlatformTimerNotScheduled`, …)
+  live in **homelab-monitor** (`monitoring/rules/platform.yml`); a host added to the
+  module needs a target line there. Timers only count when their unit file is under
+  `/etc/systemd/system` and they are active, so pausing a service never alerts.
 - **Two cadences.** Infra / deps / units / container specs → `taint` + `apply`.
   Fast app-code iteration → SSH into the LXC, `git pull` + the repo's own
   `deploy.sh` (rsync + restart). Don't `terraform apply` per code change.
