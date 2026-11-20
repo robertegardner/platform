@@ -39,7 +39,7 @@ run atc
 check "latch kept on atc recovery" '[ -f "$T/state/r2-latch.json" ]'
 run p25
 check "latch cleared on p25" '[ ! -f "$T/state/r2-latch.json" ]'
-check "op25 started" 'grep -q "start rtltcp-bridge.service op25-ems.service op25-watch.timer" "$T/systemctl.log"'
+check "op25 started" 'grep -q "start rtltcp-bridge.service op25-ems.service" "$T/systemctl.log"'
 rm -rf "$T"
 
 echo "# invalid mode stops nothing"

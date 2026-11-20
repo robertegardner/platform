@@ -988,6 +988,13 @@ OnUnitActiveSec=1min
 [Install]
 WantedBy=timers.target
 EOF
+# Enabled at boot and never stopped (2026-11-20): it used to be started only by
+# `r2-mode.sh p25`, so a chain that came up any other way ran unwatched (P25 dark
+# 5 days, 2026-11-15). It stands down by itself while another mode is running.
+systemctl daemon-reload
+systemctl enable op25-watch.timer >/dev/null 2>&1
+systemctl restart op25-watch.timer || true
+echo "    op25-watch.timer: $(systemctl is-active op25-watch.timer)"
 
 # Dead-stream watchdog for the on-demand discone modes (atc/acars/vdl2) —
 # r2_watch.sh, platform-owned (always rewritten). A Pi source reset can wedge a
@@ -1259,7 +1266,7 @@ cat > /etc/systemd/system/wx-on-r2.service.d/retired.conf <<'E'
 ConditionPathExists=/etc/scanner-compute/discone-noaa-enabled
 E
 systemctl disable wx-on-r2.service >/dev/null 2>&1 || true
-systemctl disable op25-ems.service rtltcp-bridge.service op25-watch.timer >/dev/null 2>&1 || true
+systemctl disable op25-ems.service rtltcp-bridge.service >/dev/null 2>&1 || true
 
 echo "==> provisioning complete (units laid down, not started — cutover enables them)"
 %{ for id, dev in devices ~}

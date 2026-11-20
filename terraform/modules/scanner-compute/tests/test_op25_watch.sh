@@ -14,14 +14,14 @@ setup() {
   export OP25_WATCH_STATE_DIR="$T/state"
   export OP25_WATCH_R2_MODE="$T/bin/r2-mode.sh"
   export OP25_WATCH_NTFY_TOPIC=""
-  export FAKE_DIR="$T" FAKE_OP25=active FAKE_BRIDGE=active FAKE_TSBKS=100 FAKE_OP25_DOWN=0
+  export FAKE_DIR="$T" FAKE_OP25=active FAKE_BRIDGE=active FAKE_TSBKS=100 FAKE_OP25_DOWN=0 FAKE_MONITOR=inactive
 
   cat > "$T/bin/systemctl" <<'SHIM'
 #!/usr/bin/env bash
-verb="$1"; shift; [ "$1" = "--quiet" ] && shift
-case "$1" in op25-ems*) st="$FAKE_OP25";; rtltcp-bridge*) st="$FAKE_BRIDGE";; *) st=inactive;; esac
+verb="$1"; shift; quiet=0; [ "$1" = "--quiet" ] && { quiet=1; shift; }
+case "$1" in op25-ems*) st="$FAKE_OP25";; rtltcp-bridge*) st="$FAKE_BRIDGE";; monitor*) st="${FAKE_MONITOR:-inactive}";; *) st=inactive;; esac
 case "$verb" in
-  is-active) [ "$st" = active ] && exit 0 || exit 3;;
+  is-active) [ "$quiet" = 0 ] && echo "$st"; [ "$st" = active ] && exit 0 || exit 3;;
   is-failed) [ "$st" = failed ] && exit 0 || exit 1;;
 esac
 exit 0
@@ -93,6 +93,29 @@ echo "# discone in another mode (op25 inactive, not failed) -> hands off"
 setup; export FAKE_OP25=inactive FAKE_BRIDGE=inactive FAKE_OP25_DOWN=1
 for _ in 1 2 3 4 5; do run_watch; done
 check "no recovery when P25 deliberately off" '[ "$(recoveries)" = 0 ]'
+rm -rf "$T"
+
+echo "# 2026-11-15 shape: bridge crash-looping (activating), op25 waiting on it"
+setup; export FAKE_BRIDGE=activating FAKE_OP25=activating FAKE_OP25_DOWN=1
+run_watch; run_watch
+check "crash loop tolerated below threshold" '[ "$(recoveries)" = 0 ]'
+run_watch
+check "crash loop recovers on 3rd strike" '[ "$(recoveries)" = 1 ]'
+rm -rf "$T"
+
+echo "# a normal start passes through activating once -> no recovery"
+setup; export FAKE_BRIDGE=activating
+run_watch
+export FAKE_BRIDGE=active
+for n in 100 160 220; do FAKE_TSBKS=$n run_watch; done
+check "brief activating is not a stall" '[ "$(recoveries)" = 0 ]'
+check "strikes cleared once healthy" '[ ! -f "$T/state/strikes" ]'
+rm -rf "$T"
+
+echo "# another discone mode running: stale failed/looping P25 units are left alone"
+setup; export FAKE_MONITOR=active FAKE_BRIDGE=failed FAKE_OP25=activating
+for _ in 1 2 3 4 5; do run_watch; done
+check "no hijack while ATC holds the discone" '[ "$(recoveries)" = 0 ]'
 rm -rf "$T"
 
 echo "# cooldown: still frozen right after a recovery -> no thrash"
