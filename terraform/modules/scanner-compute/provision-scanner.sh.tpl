@@ -444,6 +444,11 @@ AIS_STATION_NAME="Cape Girardeau (RTL v4 @ attic)"
 AIS_LAT=
 AIS_LON=
 AIS_COMMUNITY_SHARE=on
+# UDP NMEA relay to the shipfeeder container on the adsb-feeder LXC (multi-
+# service fan-out, see modules/adsb-feeder). Set AIS_RELAY_HOST empty to
+# disable. Defaults (unset) = relay ON to 192.168.6.86:10110.
+AIS_RELAY_HOST=192.168.6.86
+AIS_RELAY_PORT=10110
 E
   chmod 640 /etc/scanner-compute/ais.env
 fi
@@ -461,10 +466,18 @@ if [ "$${AIS_INPUT_MODE:-rtltcp}" = udp ]; then
 else
   IN=(-t "$AIS_SOURCE_HOST" "$AIS_SOURCE_PORT" -s "$AIS_SOURCE_RATE")
 fi
+# Relay decoded NMEA to shipfeeder on the adsb-feeder LXC (fire-and-forget
+# UDP; .86 down never affects local decode). `-` default (not `:-`) so an
+# explicitly EMPTY AIS_RELAY_HOST disables the relay, while a live ais.env
+# that predates the var still relays.
+RELAY_HOST="$${AIS_RELAY_HOST-192.168.6.86}"
+# NB: the -u relay clause must come LAST — LAT/LON/STATION are -N block
+# sub-settings, and an interposed -u swallows them ("unknown option: lat").
 exec AIS-catcher "$${IN[@]}" \
   -X "$${AIS_COMMUNITY_SHARE:-off}" -N "$AIS_WEB_PORT" \
   $${AIS_LAT:+LAT $AIS_LAT} $${AIS_LON:+LON $AIS_LON} \
-  STATION "$${AIS_STATION_NAME:-Cape Girardeau}"
+  STATION "$${AIS_STATION_NAME:-Cape Girardeau}" \
+  $${RELAY_HOST:+-u "$RELAY_HOST" "$${AIS_RELAY_PORT:-10110}"}
 E
   chmod +x /opt/scanner-compute/ais.sh
 fi

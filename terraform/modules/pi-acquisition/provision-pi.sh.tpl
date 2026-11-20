@@ -207,6 +207,12 @@ Type=simple
 ExecStart=/usr/local/sbin/rtltcp-serve.sh %i
 Restart=always
 RestartSec=10s
+# A wedged rtl_tcp (stale USB handle) ignores SIGTERM, so a restart otherwise
+# blocks for the default 90s stop timeout — longer than the ais-watch bounce's
+# 15s ssh window, which made the watchdog's auto-recovery always "fail" and
+# leave AIS dark (2026-07-17, ~12h). SIGKILL after 5s is safe: rtl_tcp holds
+# no state worth a graceful stop.
+TimeoutStopSec=5
 
 [Install]
 WantedBy=multi-user.target
