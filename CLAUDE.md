@@ -324,12 +324,18 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   registry validation (`tools/validate_registry.py`), template static checks
   (`tools/check_templates.py` — `bash -n`, unescaped `${VAR}`, unknown template vars),
   shellcheck, the `tests/test_*.sh` suites, pytest. `make tf-validate` needs terraform.
-- **NEVER an untargeted `terraform apply`.** LXCs 902 (radio-compute) and 904
-  (adsb-feeder) were migrated to node `proxmox` (2026-11-19 cluster maintenance); the
-  modules still say thebeast, so a full plan reads them as deleted and wants to CREATE
-  them again. Until `node` is corrected per module (or they migrate back), apply only
-  with `-target=module.<x>.null_resource.provision`; those two modules can't be
-  targeted at all — deploy to .84/.86 by hand (ssh via thebeast still works by IP).
+- **LXCs float between cluster nodes** (the user migrates them to reboot a host —
+  e.g. 902/904 went thebeast → `proxmox` 2026-11-19). No module pins a node: root
+  `main.tf` resolves each vmid's current node from the cluster (`local.ct_node`,
+  falling back to `var.pm_node` only for a container that doesn't exist yet). But the
+  provider READS a container at the node recorded in state, so after any migration
+  run **`python3 ../tools/tf-follow-node.py [--apply]`** in thebeast's terraform dir
+  BEFORE planning — it rewrites only `node_name` in state (state backed up first).
+  Skip it and the plan shows "has been deleted" + a container CREATE: stop, never
+  apply that. 908 (sdr-indoor) is the exception: its dongles are in beelink's USB ports.
+- **Prefer targeted applies** (`-target=module.<x>.null_resource.provision`). As of
+  2026-11-20 a full plan re-runs 14 stale provisioners (incl. `pi_acquisition`) —
+  nothing destructive, but review it rather than letting it ride along.
 - **Two cadences.** Infra / deps / units / container specs → `taint` + `apply`.
   Fast app-code iteration → SSH into the LXC, `git pull` + the repo's own
   `deploy.sh` (rsync + restart). Don't `terraform apply` per code change.

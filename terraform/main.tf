@@ -43,6 +43,18 @@ locals {
   goes_ais_devices = { for id, d in local.present_devices : id => d if lookup(d, "host", "") == "goes.srvr" && d.domain == "ais" }
 }
 
+# Where each platform LXC lives RIGHT NOW. Containers float between cluster
+# nodes (migrated for host reboots/maintenance), so no module pins a node: each
+# resolves its vmid here and only falls back to var.pm_node for a container that
+# does not exist yet (first create). The provider still reads a container at the
+# node recorded in STATE, so after a migration run `tools/tf-follow-node.py` on
+# thebeast first — otherwise the plan sees the container as deleted.
+data "proxmox_virtual_environment_containers" "cluster" {}
+
+locals {
+  ct_node = { for c in data.proxmox_virtual_environment_containers.cluster.containers : tostring(c.vm_id) => c.node_name }
+}
+
 # Tier 1 — Acquisition (Pi, bare metal). NO container resource.
 module "pi_acquisition" {
   source = "./modules/pi-acquisition"
@@ -101,7 +113,7 @@ module "distribution" {
   prefix               = var.prefix
   gw                   = var.gw_server
   vlan_id              = var.vlan_server
-  node                 = var.pm_node
+  node                 = lookup(local.ct_node, tostring(var.vmid_base + 0), var.pm_node)
   storage              = var.lxc_storage
   template             = var.lxc_template
   bridge               = var.pve_bridge
@@ -130,7 +142,7 @@ module "scanner_compute" {
   prefix               = var.prefix
   gw                   = var.gw_server
   vlan_id              = var.vlan_server
-  node                 = var.pm_node
+  node                 = lookup(local.ct_node, tostring(var.vmid_base + 1), var.pm_node)
   storage              = var.lxc_storage
   template             = var.lxc_template
   bridge               = var.pve_bridge
@@ -154,7 +166,7 @@ module "radio_compute" {
   prefix               = var.prefix
   gw                   = var.gw_server
   vlan_id              = var.vlan_server
-  node                 = var.pm_node
+  node                 = lookup(local.ct_node, tostring(var.vmid_base + 2), var.pm_node)
   storage              = var.lxc_storage
   template             = var.lxc_template
   bridge               = var.pve_bridge
@@ -182,7 +194,7 @@ module "goes_archive" {
   prefix               = var.prefix
   gw                   = var.gw_server
   vlan_id              = var.vlan_server
-  node                 = var.pm_node
+  node                 = lookup(local.ct_node, tostring(var.vmid_base + 3), var.pm_node)
   storage              = var.lxc_storage
   template             = var.lxc_template
   bridge               = var.pve_bridge
@@ -211,7 +223,7 @@ module "adsb_feeder" {
   prefix               = var.prefix
   gw                   = var.gw_server
   vlan_id              = var.vlan_server
-  node                 = var.pm_node
+  node                 = lookup(local.ct_node, tostring(var.vmid_base + 4), var.pm_node)
   storage              = var.lxc_storage
   template             = var.lxc_template
   bridge               = var.pve_bridge
@@ -245,7 +257,7 @@ module "weather_compute" {
   prefix               = var.prefix
   gw                   = var.gw_server
   vlan_id              = var.vlan_server
-  node                 = var.pm_node
+  node                 = lookup(local.ct_node, tostring(var.vmid_base + 5), var.pm_node)
   storage              = var.lxc_storage
   template             = var.lxc_template
   bridge               = var.pve_bridge
@@ -268,7 +280,7 @@ module "dashboard" {
   prefix               = var.prefix
   gw                   = var.gw_server
   vlan_id              = var.vlan_server
-  node                 = var.pm_node
+  node                 = lookup(local.ct_node, tostring(var.vmid_base + 6), var.pm_node)
   storage              = var.lxc_storage
   template             = var.lxc_template
   bridge               = var.pve_bridge
@@ -297,7 +309,7 @@ module "wx_radar" {
   prefix               = var.prefix
   gw                   = var.gw_server
   vlan_id              = var.vlan_server
-  node                 = var.pm_node
+  node                 = lookup(local.ct_node, tostring(var.vmid_base + 9), var.pm_node)
   storage              = var.lxc_storage
   template             = var.lxc_template
   bridge               = var.pve_bridge
@@ -323,7 +335,7 @@ module "comics_display" {
   prefix               = var.prefix
   gw                   = var.gw_server
   vlan_id              = var.vlan_server
-  node                 = var.pm_node
+  node                 = lookup(local.ct_node, tostring(var.vmid_base + 7), var.pm_node)
   storage              = var.lxc_storage
   template             = var.lxc_template
   bridge               = var.pve_bridge
@@ -348,7 +360,7 @@ module "rf_inventory" {
   prefix               = var.prefix
   gw                   = var.gw_server
   vlan_id              = var.vlan_server
-  node                 = var.pm_node
+  node                 = lookup(local.ct_node, tostring(var.vmid_base + 10), var.pm_node)
   storage              = var.lxc_storage
   template             = var.lxc_template
   bridge               = var.pve_bridge
@@ -375,7 +387,7 @@ module "indoor_acquisition" {
   prefix               = var.prefix
   gw                   = var.gw_server
   vlan_id              = var.vlan_server
-  node                 = var.pm_node_beelink
+  node                 = lookup(local.ct_node, tostring(var.vmid_base + 8), var.pm_node_beelink)
   storage              = var.lxc_storage
   template             = var.lxc_template
   bridge               = var.pve_bridge
@@ -414,7 +426,7 @@ module "fleetd" {
   prefix               = var.prefix
   gw                   = var.gw_server
   vlan_id              = var.vlan_server
-  node                 = var.pm_node
+  node                 = lookup(local.ct_node, tostring(var.vmid_base + 11), var.pm_node)
   storage              = var.lxc_storage
   template             = var.lxc_template
   bridge               = var.pve_bridge
@@ -435,7 +447,7 @@ module "wx_page" {
   prefix               = var.prefix
   gw                   = var.gw_server
   vlan_id              = var.vlan_server
-  node                 = var.pm_node
+  node                 = lookup(local.ct_node, tostring(var.vmid_base + 12), var.pm_node)
   storage              = var.lxc_storage
   template             = var.lxc_template
   bridge               = var.pve_bridge

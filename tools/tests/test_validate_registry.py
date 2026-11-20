@@ -147,5 +147,31 @@ class TemplateCheckTest(unittest.TestCase):
             self.assertIn("${nope}", errs[0])
 
 
+class FollowNodeTest(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "tf_follow_node", os.path.join(os.path.dirname(__file__), "..", "tf-follow-node.py"))
+        self.fn = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.fn)
+
+    def state(self, node):
+        return {"resources": [
+            {"module": "module.radio_compute", "mode": "managed",
+             "type": "proxmox_virtual_environment_container", "name": "radio_compute",
+             "instances": [{"attributes": {"vm_id": 902, "node_name": node}}]},
+            {"mode": "managed", "type": "null_resource", "name": "x",
+             "instances": [{"attributes": {"vm_id": 902, "node_name": "elsewhere"}}]}]}
+
+    def test_migrated_container_is_reported(self):
+        got = self.fn.moved(self.state("thebeast"), {902: "proxmox"})
+        self.assertEqual([(g[1], g[2], g[3]) for g in got], [(902, "thebeast", "proxmox")])
+        self.assertIn("module.radio_compute", got[0][0])
+
+    def test_in_place_and_not_yet_created_are_left_alone(self):
+        self.assertEqual(self.fn.moved(self.state("proxmox"), {902: "proxmox"}), [])
+        self.assertEqual(self.fn.moved(self.state("thebeast"), {}), [])
+
+
 if __name__ == "__main__":
     unittest.main()
