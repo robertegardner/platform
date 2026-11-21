@@ -1,6 +1,7 @@
 locals {
   provision_script = templatefile("${path.module}/provision-source.sh.tpl", {
-    devices = var.devices
+    devices            = var.devices
+    pi_source_watch_py = file("${path.module}/pi_source_watch.py")
   })
 }
 

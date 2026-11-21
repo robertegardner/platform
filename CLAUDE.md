@@ -476,8 +476,10 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   `sdr-source@nooelec-nwr` on the same port 55006 and restarts it only when its unit/env
   changed; the client address is `SOAPY_ARGS` in the keep-if-absent
   `/etc/radio-compute/wx-test.env` on .84. When `/wx.mp3` is down, look at poolpi first.
-  poolpi has no dongle-wedge watchdog (sdr-indoor's `indoor-sdr-watch` did not move) and
-  is not in `module.observability`. Older notes that say "NWR001 on sdr-indoor" are history.
+  `sdr-source-watch.timer` there (`pi_source_watch.py`, 1 min) restarts a hung/crash-looping
+  source, runs stop + `usbreset` x2 + start on a connected-but-silent dongle (10 min cooldown)
+  and pushes `sdr-critical`; a dongle off the bus is alert-only. poolpi is in
+  `module.observability`. Older notes that say "NWR001 on sdr-indoor" are history.
 - **A healthy mount can still be pure static.** 2026-11-20: the NWR whip lost the
   transmitter (carrier ~6 dB over the floor) and `/wx.mp3` was FM hiss for hours with
   every watchdog green — no SAME burst could have decoded. `wx_alert.py` now runs a

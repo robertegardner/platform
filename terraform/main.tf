@@ -480,8 +480,8 @@ module "wx_page" {
 # + the platform-timers gauges. Its own module so adding metrics never re-runs a
 # host's provisioner. Scraped by homelab-monitor's `platform_node` job — a host
 # added here also needs a target line there (terraform/modules/monitoring).
-# Not instrumented: weather2 (464 MB Pi Zero, already ICMP-probed) and poolpi
-# (the WAN monitor now, covered by homelab-monitor).
+# Not instrumented: weather2 (464 MB Pi Zero, already ICMP-probed). poolpi joined
+# 2026-11-21 when it took the NOAA dongle (its WAN-monitor exporter is separate).
 module "observability" {
   source = "./modules/observability"
 
@@ -503,5 +503,6 @@ module "observability" {
     radio           = { host = var.pi_host, user = var.pi_ssh_user }
     goes            = { host = var.goes_host, user = var.goes_ssh_user }
     p24             = { host = var.adsb_host, user = var.adsb_ssh_user }
+    poolpi          = { host = var.poolpi_host, user = var.poolpi_ssh_user }
   }
 }
