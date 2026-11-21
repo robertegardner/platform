@@ -152,6 +152,19 @@ variable "wxsat_ssh_user" {
   default     = "rgardner"
 }
 
+# --- poolpi (Pi 4, main level): SoapyRemote sources ----------------------------
+variable "poolpi_host" {
+  description = "IP of poolpi, which serves the NOAA Weather Radio dongle (NWR001) over SoapyRemote since 2026-11-21."
+  type        = string
+  default     = "192.168.6.63"
+}
+
+variable "poolpi_ssh_user" {
+  description = "SSH user on poolpi (passwordless sudo for installs/systemctl)"
+  type        = string
+  default     = "rgardner"
+}
+
 # --- GOES acquisition + decode node (dedicated Pi 5, goes.srvr) ---------------
 variable "goes_host" {
   description = "Hostname/IP of the GOES Pi. Use the IP since goes.srvr may not resolve from thebeast/LXC."

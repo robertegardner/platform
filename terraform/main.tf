@@ -33,6 +33,9 @@ locals {
   # served by the sdr-indoor LXC. Selected by HOST (not domain) — the NWR and
   # on-deck AIS dongles belong to different consumer domains but share the box.
   indoor_devices = { for id, d in local.present_devices : id => d if lookup(d, "host", "") == "sdr-indoor" }
+  # Dongles on poolpi served over SoapyRemote (the NOAA Weather Radio RTL since
+  # 2026-11-21). Its retired rtl-tcp Meteor seat is not part of this set.
+  poolpi_devices = { for id, d in local.present_devices : id => d if lookup(d, "host", "") == "poolpi.srvr" && lookup(d, "transport", "") == "soapy-remote" }
   # Extra dongles homed on the attic Pi itself (host == radio.srvr) outside the
   # radio/scanner domains — e.g. the staged V4/AIS attic seat (rtl-tcp served).
   pi_hosted_extras = { for id, d in local.present_devices : id => d if lookup(d, "host", "") == "radio.srvr" }
@@ -80,6 +83,18 @@ module "pi_wxsat" {
   ssh_user             = var.wxsat_ssh_user
   ssh_private_key_path = var.ssh_private_key_path
   devices              = local.wxsat_devices
+}
+
+# Tier 1 (extra) — SoapyRemote sources on poolpi (bare metal, no container):
+# NWR001 -> radio-compute's wx-test-stream -> /wx.mp3. Independent of pi_wxsat
+# (the decommissioned Meteor chain on the same Pi): applying this never touches it.
+module "pi_source_poolpi" {
+  source = "./modules/pi-source"
+
+  host                 = var.poolpi_host
+  ssh_user             = var.poolpi_ssh_user
+  ssh_private_key_path = var.ssh_private_key_path
+  devices              = local.poolpi_devices
 }
 
 # Tier 1 (extra) — GOES reception + LIVE decode on goes.srvr (dedicated Pi 5).

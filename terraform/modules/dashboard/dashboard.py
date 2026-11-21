@@ -810,7 +810,7 @@ def build_fleet(domains, now=None):
         else:
             row(name, role, "down", f"{mount} off air — wedge? check ntfy sdr-critical")
 
-    mount_row("NWR001", "NOAA whip · indoor", "/wx.mp3", {},
+    mount_row("NWR001", "NOAA whip · poolpi", "/wx.mp3", {},
               "162.550 → /wx.mp3")
     mount_row("dx-R2", "FM · attic Pi", "/fm.mp3", d["radio"],
               d["radio"].get("headline") or "FM live")
