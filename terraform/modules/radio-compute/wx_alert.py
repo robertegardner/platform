@@ -24,10 +24,14 @@ Env: WX_PORT (8090), WX_DECODE_URL (internal mount to decode),
      on first run; thereafter the page toggles own it), WX_FIPS_STATE (persisted
      active-set path, default /var/lib/radio-compute/wx-fips.json).
 """
+import collections
 import datetime
 import ipaddress
 import json
+import math
 import os
+import statistics
+import struct
 import subprocess
 import threading
 import time
@@ -448,6 +452,169 @@ def decoder_loop():
         time.sleep(5)
 
 
+# ---- Stream quality monitor ("is it speech, or static?") --------------------
+# 2026-11-20: the whip lost the transmitter and /wx.mp3 was pure FM hiss for
+# hours. Every watchdog was happy (mount up, bytes flowing, units active) while
+# no SAME burst could have decoded. NWR is continuous speech, so its loudness
+# swings by many dB from one 100 ms frame to the next; discriminator hiss and a
+# dead carrier do not. Measured that night over 30 s windows: speech 4.2-6.5 dB
+# standard deviation, static 0.6-0.9 dB.
+#
+# Its own ffmpeg reader, on purpose: nothing here can stall or break the SAME
+# decode pipe. A missing mount is wx-watch's job, not this one's (state "down"
+# is shown but never pushed).
+QUALITY_RATE = 8000
+QUALITY_FRAME = QUALITY_RATE // 10                 # samples per 100 ms frame
+QUALITY_WINDOW = int(os.environ.get("WX_QUALITY_WINDOW_SEC", "30")) * 10   # frames
+QUALITY_STATIC_STD_DB = float(os.environ.get("WX_QUALITY_STATIC_STD_DB", "2.0"))
+QUALITY_SILENT_DB = float(os.environ.get("WX_QUALITY_SILENT_DB", "-55"))
+QUALITY_ALARM_SEC = int(os.environ.get("WX_QUALITY_ALARM_SEC", "300"))
+QUALITY_RECOVER_SEC = int(os.environ.get("WX_QUALITY_RECOVER_SEC", "120"))
+QUALITY_REMIND_SEC = int(os.environ.get("WX_QUALITY_REMIND_SEC", "21600"))
+# Self-hosted ntfy ONLY (never ntfy.sh). Empty topic list = journal + page only.
+QUALITY_NTFY_URL = os.environ.get("WX_QUALITY_NTFY_URL", "https://ntfy.bobgardner.org")
+QUALITY_NTFY_TOPICS = [t.strip() for t in os.environ.get(
+    "WX_QUALITY_NTFY_TOPICS", "weather-cape,sdr-critical").split(",") if t.strip()]
+
+STATE["quality"] = {"state": "unknown", "since": 0, "level_db": None,
+                    "spread_db": None, "alarm": False}
+
+
+def frame_db(buf):
+    """RMS level of one s16le frame in dBFS (floor -100)."""
+    n = len(buf) // 2
+    if not n:
+        return -100.0
+    acc = sum(v * v for v in struct.unpack(f"<{n}h", buf[:2 * n]))
+    return 10.0 * math.log10(acc / n / 32768.0 ** 2) if acc else -100.0
+
+
+def classify_levels(levels):
+    """(state, median level, spread) for a full window of frame levels in dB.
+
+    'silent' = nothing there (dead carrier / muted source); 'static' = a steady
+    roar with no speech rhythm; 'ok' = level moves the way speech does."""
+    med = statistics.median(levels)
+    spread = statistics.pstdev(levels)
+    if med < QUALITY_SILENT_DB:
+        return "silent", med, spread
+    if spread < QUALITY_STATIC_STD_DB:
+        return "static", med, spread
+    return "ok", med, spread
+
+
+class QualityAlarm:
+    """Turns a run of window verdicts into alarm / reminder / recovered events.
+
+    Bad for alarm_sec -> 'alarm' (then 'remind' every remind_sec); once alarmed,
+    good for recover_sec -> 'recovered'. One good window resets a pending alarm,
+    one bad window resets a pending recovery, so a borderline signal can't flap."""
+
+    def __init__(self, alarm_sec, recover_sec, remind_sec):
+        self.alarm_sec, self.recover_sec, self.remind_sec = alarm_sec, recover_sec, remind_sec
+        self.bad_since = self.good_since = None
+        self.alarmed = False
+        self.last_push = 0
+
+    def update(self, state, now):
+        if state == "ok":
+            self.bad_since = None
+            if self.good_since is None:
+                self.good_since = now
+            if self.alarmed and now - self.good_since >= self.recover_sec:
+                self.alarmed = False
+                return "recovered"
+            return None
+        self.good_since = None
+        if self.bad_since is None:
+            self.bad_since = now
+        if not self.alarmed:
+            if now - self.bad_since >= self.alarm_sec:
+                self.alarmed, self.last_push = True, now
+                return "alarm"
+        elif self.remind_sec and now - self.last_push >= self.remind_sec:
+            self.last_push = now
+            return "remind"
+        return None
+
+
+def quality_push(title, body, priority="high", tags="warning"):
+    for topic in QUALITY_NTFY_TOPICS:
+        try:
+            req = urllib.request.Request(
+                f"{QUALITY_NTFY_URL.rstrip('/')}/{topic}", data=body.encode(),
+                headers={"Title": title, "Priority": priority, "Tags": tags,
+                         "User-Agent": "wx-alert/1.0"})
+            urllib.request.urlopen(req, timeout=8)
+        except Exception as e:  # noqa: BLE001
+            log(f"quality push to {topic} failed: {e}")
+
+
+_QUALITY_WORDS = {"static": "static (no speech)", "silent": "silent"}
+
+
+def quality_event(event, state, since, now):
+    mins = max(1, int((now - since) // 60))
+    if event == "recovered":
+        log("quality: speech is back")
+        quality_push("NOAA Weather Radio audio is back",
+                     "/wx.mp3 carries speech again; on-air SAME alerts can decode.",
+                     priority="default", tags="white_check_mark")
+        return
+    what = _QUALITY_WORDS.get(state, state)
+    log(f"quality: /wx.mp3 has been {what} for {mins} min ({event})")
+    quality_push(f"NOAA Weather Radio is {what}",
+                 f"/wx.mp3 has been {what} for {mins} min. On-air SAME alerts "
+                 "cannot decode until the signal returns (the NWS poll still "
+                 "works). Check the whip and its coax at sdr-indoor.")
+
+
+def quality_loop():
+    """Second ffmpeg reader on the mount: classify 30 s windows every 10 s."""
+    alarm = QualityAlarm(QUALITY_ALARM_SEC, QUALITY_RECOVER_SEC, QUALITY_REMIND_SEC)
+    nbytes = QUALITY_FRAME * 2
+    while True:
+        ff = None
+        try:
+            ff = subprocess.Popen(
+                ["ffmpeg", "-hide_banner", "-loglevel", "quiet", "-i", DECODE_URL,
+                 "-f", "s16le", "-ar", str(QUALITY_RATE), "-ac", "1", "-"],
+                stdout=subprocess.PIPE)
+            levels = collections.deque(maxlen=QUALITY_WINDOW)
+            while True:
+                buf = ff.stdout.read(nbytes)
+                if len(buf) < nbytes:
+                    break
+                levels.append(frame_db(buf))
+                if len(levels) < QUALITY_WINDOW or len(levels) % 100:
+                    continue
+                state, med, spread = classify_levels(list(levels))
+                for _ in range(100):               # next verdict in 10 s
+                    levels.popleft()
+                now = int(time.time())
+                event = alarm.update(state, now)
+                with _LOCK:
+                    q = STATE["quality"]
+                    if q["state"] != state:
+                        q["state"], q["since"] = state, now
+                        log(f"quality: {state} (level {med:.1f} dB, spread {spread:.1f} dB)")
+                    q["level_db"], q["spread_db"] = round(med, 1), round(spread, 1)
+                    q["alarm"] = alarm.alarmed
+                    since = alarm.bad_since or q["since"]
+                if event:
+                    threading.Thread(target=quality_event, daemon=True,
+                                     args=(event, state, since, now)).start()
+        except Exception as e:  # noqa: BLE001
+            log(f"quality monitor error: {e}")
+        finally:
+            if ff:
+                ff.kill()
+        with _LOCK:
+            if STATE["quality"]["state"] != "down":
+                STATE["quality"].update(state="down", since=int(time.time()))
+        time.sleep(10)
+
+
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -462,6 +629,8 @@ header h1{font-size:1.05rem;font-weight:650}
 .dim{color:#8a99b0;font-size:.8rem}
 .dot{width:9px;height:9px;border-radius:50%;background:#445;display:inline-block}
 .dot.on{background:var(--green);box-shadow:0 0 8px var(--green)}
+.sig{margin-left:auto;font-size:.8rem;font-weight:600;color:var(--amber)}
+.sig.bad{color:var(--red)}
 .wrap{max-width:1040px;margin:0 auto;padding:1.2rem;display:flex;gap:1.2rem;align-items:flex-start}
 main{flex:1;min-width:0}
 .side{width:260px;flex:none}
@@ -512,7 +681,7 @@ audio{height:38px}
 .sw input:checked+.track{background:var(--green)}
 .sw input:checked+.track:before{transform:translateX(18px);background:#0b0f17}
 </style></head><body>
-<header><span class="dot" id="dot"></span><h1>NOAA Weather Radio</h1><span class="dim">162.550 MHz &middot; SAME alert monitor</span></header>
+<header><span class="dot" id="dot"></span><h1>NOAA Weather Radio</h1><span class="dim">162.550 MHz &middot; SAME alert monitor</span><span class="sig" id="sig"></span></header>
 <div class="wrap">
 <main>
 <div class="banner" id="banner"><div class="ok">No active alerts</div><div class="meta">monitoring SAME &mdash; the banner turns red on a warning.</div></div>
@@ -530,6 +699,9 @@ function esc(s){return String(s).replace(/[&<>]/g,function(m){return{'&':'&amp;'
 function fmtTs(t){if(!t)return'';var d=new Date(t*1000);return d.toLocaleString()}
 function render(d){
  $('dot').classList.toggle('on',!!d.decoder);
+ var q=d.quality||{},sg=$('sig'),qw={'static':'Signal: static, no speech','silent':'Signal: silent','down':'Stream down'}[q.state];
+ sg.textContent=qw?qw+' since '+new Date(q.since*1000).toLocaleTimeString()+(q.alarm?' \\u2014 SAME alerts cannot decode':''):'';
+ sg.className='sig'+(q.alarm?' bad':'');
  var b=$('banner'),a=d.active;
  if(a){
   var tier=a.tier||(a.priority?'extreme':'advisory');
@@ -734,6 +906,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     threading.Thread(target=decoder_loop, daemon=True, name="same-decoder").start()
     threading.Thread(target=nws_poll_loop, daemon=True, name="nws-poller").start()
+    threading.Thread(target=quality_loop, daemon=True, name="quality").start()
     log(f"wx-alert on :{PORT} decode={DECODE_URL} webhook={'set' if HA_WEBHOOK_URL else 'none'} "
         f"counties={','.join(sorted(ACTIVE_FIPS))}")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
