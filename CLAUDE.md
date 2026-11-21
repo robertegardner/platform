@@ -452,9 +452,10 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   **8 Msps does NOT work with radiod here** (link + tuner proven clean, radiod outputs
   noise - unexplained), so the slice is 6 Msps = ~5.6 MHz. fm-watch stands down in multi
   mode: the supervisor exits on a dead radiod / 30 s of no audio.
-  **radiod can start DEAF** (2026-11-21: 2 of 3 production starts heard no station at all,
-  every mount was hiss for 7 min; cause unknown, and the 8 Msps result may be the same
-  fault). Deaf guard: no mount opens until the best station's raw-channel SNR holds
+  **radiod started DEAF with a fixed tuner gain** (2026-11-21: 3 of 4 production starts
+  heard no station at all, every mount was hiss for 7 min). With the SDRplay AGC left on
+  and no gain line (`FM_MULTI_TUNER_AGC=yes`, the default) 4 of 4 starts heard the band;
+  the mechanism is not understood, and the 8 Msps result was probably the same fault. Deaf guard: no mount opens until the best station's raw-channel SNR holds
   >= `FM_MULTI_DEAF_SNR_DB` (8; noise reads 1-3); a deaf start exits unpublished and
   retries, and 3 deaf starts in 15 min exit 75 -> `fm-multi-fallback.service` ->
   `fm-mode fallback` (Pi source bounce, single-station chain, ntfy `sdr-critical`). Same

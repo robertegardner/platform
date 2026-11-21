@@ -65,9 +65,9 @@ IF_FRACTION = 0.47                       # radiod's usable half-width, as a frac
 ANTENNA = ENV("FM_MULTI_ANTENNA", "Antenna A")
 GAIN = ENV("FM_MULTI_GAIN", "30")
 # yes = leave the tuner's own AGC on and set NO fixed gain (what the working
-# single-station client does). no = radiod's fixed gain. A test knob for the
-# deaf-start fault (2026-11-21).
-TUNER_AGC = ENV("FM_MULTI_TUNER_AGC", "no").strip().lower() in ("yes", "true", "1", "on")
+# single-station client does). no = radiod's fixed gain (FM_MULTI_GAIN), which
+# started deaf in 3 of 4 starts on 2026-11-21; with AGC on, 4 of 4 heard the band.
+TUNER_AGC = ENV("FM_MULTI_TUNER_AGC", "yes").strip().lower() in ("yes", "true", "1", "on")
 DEFAULT_STATIONS = ENV("FM_MULTI_STATIONS", "96.3,96.5,96.7,99.3,100.7,100.9")
 DEFAULT_PRIMARY = float(ENV("FM_MULTI_PRIMARY", "100.7"))
 BITRATE = ENV("FM_MULTI_BITRATE", "128k")
