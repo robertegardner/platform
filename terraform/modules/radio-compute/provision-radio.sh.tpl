@@ -631,9 +631,6 @@ Wants=network-online.target
 # One client per device: this and the single-station chain exclude each other.
 Conflicts=sdr-fm@active.service
 StartLimitIntervalSec=0
-# fm_multi.py exits 75 after repeated deaf starts (radiod hearing no station):
-# stop retrying and hand FM back to the single-station chain.
-OnFailure=fm-multi-fallback.service
 
 [Service]
 Type=simple
@@ -648,7 +645,12 @@ Environment=ICECAST_HOST=${icecast_host} ICECAST_PORT=${icecast_port}
 ExecStartPre=/bin/sleep 2
 ExecStart=/usr/bin/python3 /opt/radio-compute/fm_multi.py
 Restart=always
+# fm_multi.py exits 75 after repeated deaf starts (radiod hearing no station):
+# stop retrying and hand FM back to the single-station chain. NOT OnFailure=:
+# systemd 255 fires that on EVERY failed exit, even one Restart= is about to
+# retry, so the first deaf start fell back (2026-11-21).
 RestartPreventExitStatus=75
+ExecStopPost=+/bin/sh -c 'if [ "$$EXIT_STATUS" = 75 ]; then systemctl start --no-block fm-multi-fallback.service; fi'
 RestartSec=5
 TimeoutStopSec=15
 CPUWeight=400
