@@ -13,7 +13,7 @@
     },
     "/fm-<freq>.mp3": {
       "domain": "radio",
-      "source": "additional FM channels from the multistation mux (<=4 total)",
+      "source": "the non-primary stations of fm-multi (ka9q radiod on one 6 Msps dx-R2 slice); e.g. /fm-96_5.mp3",
       "pattern": true
     },
     "/am-<freq>.mp3": {

@@ -541,6 +541,144 @@ systemctl daemon-reload
 systemctl enable fm-watch.timer >/dev/null 2>&1 || true
 systemctl start fm-watch.timer || true
 
+echo "==> fm-multi (several FM stations from one dx-R2 slice; opt-in, see fm-mode)"
+# ka9q-radio's radiod channelizes ONE 6 Msps slice with a single shared FFT;
+# fm_multi.py supervises it, publishes one Icecast mount per station (the
+# primary stays on /fm.mp3), runs redsea + rds_watcher per station and serves
+# the station-grid UI on :8092. NOT enabled here: `fm-mode multi` switches to
+# it, `fm-mode single` goes back to sdr-fm@active. The two units Conflict
+# (one client per device), so starting either stands the other down.
+KA9Q_COMMIT=095ab864c4c76a53dd15620452ed919ebfc45fad
+if [ -f "/opt/ka9q/.platform-built-$KA9Q_COMMIT" ]; then
+  echo "    ka9q-radio $KA9Q_COMMIT already built - keeping it"
+else
+  apt-get install -y -qq --no-install-recommends build-essential pkg-config git \
+    libfftw3-dev libopus-dev libogg-dev libiniparser-dev libusb-1.0-0-dev libbsd-dev \
+    libncurses-dev libavahi-client-dev libsoapysdr-dev
+  tmp="$(mktemp -d)"
+  git clone -q https://github.com/ka9q/ka9q-radio.git "$tmp/ka9q-radio"
+  git -C "$tmp/ka9q-radio" checkout -q "$KA9Q_COMMIT"
+  # Platform patch: upstream opens the Soapy stream with no args, and SoapyRemote
+  # then defaults to UDP. SOAPY_STREAM_ARGS lets us force remote:prot=tcp.
+  python3 - "$tmp/ka9q-radio/src/soapy.c" <<'PATCHEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "  sdr->stream = SoapySDRDevice_setupStream(sdr->device,SOAPY_SDR_RX,sdr->format,&stream_channel,1,NULL);\n"
+new = ("  char const *sa_text = getenv(\"SOAPY_STREAM_ARGS\");\n"
+       "  SoapySDRKwargs sa = SoapySDRKwargs_fromString(sa_text != NULL ? sa_text : \"\");\n"
+       "  sdr->stream = SoapySDRDevice_setupStream(sdr->device,SOAPY_SDR_RX,sdr->format,&stream_channel,1,&sa);\n"
+       "  SoapySDRKwargs_clear(&sa);\n")
+assert s.count(old) == 1, "ka9q soapy.c changed upstream - re-derive the stream-args patch"
+open(p, "w").write(s.replace(old, new))
+PATCHEOF
+  ( cd "$tmp/ka9q-radio/src" && make -j2 prefix=/opt/ka9q confdir=/opt/ka9q/etc \
+      localstatedir=/opt/ka9q/var ENABLE_SOAPY=1 radiod soapy.so tune ) > "$tmp/build.log" 2>&1 \
+    || { tail -30 "$tmp/build.log"; echo "    WARN: ka9q-radio build failed (fm-multi unavailable; the rest continues)"; }
+  if [ -x "$tmp/ka9q-radio/src/radiod" ] && [ -f "$tmp/ka9q-radio/src/soapy.so" ]; then
+    mkdir -p /opt/ka9q/sbin /opt/ka9q/bin /opt/ka9q/lib/ka9q-radio /opt/ka9q/share/ka9q-radio \
+             /opt/ka9q/var/lib/ka9q-radio /opt/ka9q/stub /opt/ka9q/etc
+    install -m 0755 "$tmp/ka9q-radio/src/radiod" /opt/ka9q/sbin/radiod
+    install -m 0755 "$tmp/ka9q-radio/src/tune" /opt/ka9q/bin/tune
+    install -m 0644 "$tmp/ka9q-radio/src/soapy.so" /opt/ka9q/lib/ka9q-radio/soapy.so
+    cp -r "$tmp/ka9q-radio/share/." /opt/ka9q/share/ka9q-radio/
+    rm -f /opt/ka9q/.platform-built-*
+    touch "/opt/ka9q/.platform-built-$KA9Q_COMMIT"
+    echo "    ka9q-radio $KA9Q_COMMIT built into /opt/ka9q"
+  fi
+  rm -rf "$tmp"
+fi
+# radiod shells out to avahi-publish-* to announce its streams; we keep them on
+# loopback, so give it stubs that just stay alive.
+mkdir -p /opt/ka9q/stub /opt/ka9q/var/lib/ka9q-radio
+for a in avahi-publish-address avahi-publish-service; do
+  printf '#!/bin/sh\nexec sleep infinity\n' > "/opt/ka9q/stub/$a"
+  chmod 0755 "/opt/ka9q/stub/$a"
+done
+chown -R radio:radio /opt/ka9q/var
+
+mkdir -p /opt/radio-compute
+put_managed /opt/radio-compute/fm_multi.py <<'PYEOF'
+${fm_multi_py}
+PYEOF
+put_managed /opt/radio-compute/fm_multi.html <<'HTMLEOF'
+${fm_multi_html}
+HTMLEOF
+if [ -f /etc/radio-compute/fm-multi.env ]; then
+  echo "    fm-multi.env exists - keeping it"
+else
+  cat > /etc/radio-compute/fm-multi.env <<'EOF'
+# fm-multi tunables (all optional; defaults are in fm_multi.py). The station
+# list and the primary are edited from the UI and live in
+# /var/lib/radio-compute/fm-multi.json - these two only SEED a fresh install.
+# FM_MULTI_STATIONS=96.3,96.5,96.7,99.3,100.7,100.9
+# FM_MULTI_PRIMARY=100.7
+# FM_MULTI_SAMPRATE=6000000     # 8 Msps does not work with radiod here (2026-11-20)
+# FM_MULTI_GAIN=30
+# FM_MULTI_BITRATE=128k         # every station except the primary
+# FM_MULTI_PRIMARY_BITRATE=256k
+# FM_MULTI_RDS=all              # all | primary | off
+EOF
+fi
+cat > /etc/systemd/system/fm-multi.service <<'EOF'
+[Unit]
+Description=FM multi-station (ka9q radiod on the dx-R2 slice -> one Icecast mount per station + UI :8092)
+After=network-online.target
+Wants=network-online.target
+# One client per device: this and the single-station chain exclude each other.
+Conflicts=sdr-fm@active.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=radio
+Group=radio
+RuntimeDirectory=fm-multi
+WorkingDirectory=/opt/radio-compute
+EnvironmentFile=/etc/sdr-streams/tuner.env
+EnvironmentFile=/etc/radio-compute/source-dx-r2.env
+EnvironmentFile=-/etc/radio-compute/fm-multi.env
+Environment=ICECAST_HOST=${icecast_host} ICECAST_PORT=${icecast_port}
+ExecStartPre=/bin/sleep 2
+ExecStart=/usr/bin/python3 /opt/radio-compute/fm_multi.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+CPUWeight=400
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+put_managed /usr/local/sbin/fm-mode <<'EOF'
+#!/bin/bash
+# fm-mode multi|single|status - which program owns the dx-R2 for FM.
+#   multi  = fm-multi.service (several stations, UI on :8092)
+#   single = sdr-fm@active    (the classic one-station tuner chain)
+# The units Conflict, so starting one stops the other; this also moves the
+# boot-time enablement so the choice survives a reboot.
+set -u
+case "$${1:-status}" in
+  multi)
+    systemctl disable sdr-fm@active >/dev/null 2>&1
+    systemctl enable fm-multi >/dev/null 2>&1
+    systemctl restart fm-multi ;;
+  single)
+    systemctl disable fm-multi >/dev/null 2>&1
+    systemctl enable sdr-fm@active >/dev/null 2>&1
+    systemctl stop fm-multi
+    systemctl restart sdr-fm@active ;;
+  status) ;;
+  *) echo "usage: fm-mode multi|single|status" >&2; exit 2 ;;
+esac
+echo "fm-multi: $(systemctl is-active fm-multi) ($(systemctl is-enabled fm-multi 2>/dev/null))"
+echo "sdr-fm@active: $(systemctl is-active sdr-fm@active) ($(systemctl is-enabled sdr-fm@active 2>/dev/null))"
+EOF
+chmod 0755 /usr/local/sbin/fm-mode
+systemctl daemon-reload
+# Converge a RUNNING fm-multi on new code; never start or enable it from here.
+if systemctl is-active --quiet fm-multi; then systemctl restart fm-multi || true; fi
+
 echo "==> band-scan units (oneshot; the tuner admin page triggers these)"
 # fm_scan.py / am_scan.py open the dx-R2 REMOTELY (driver=remote from
 # source-dx-r2.env) and write stations.json / stations_am.json. The dx-R2 is

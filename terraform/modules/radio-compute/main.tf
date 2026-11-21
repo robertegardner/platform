@@ -115,6 +115,8 @@ locals {
     wx_watch_sh             = file("${path.module}/wx_watch.sh")
     fm_watch_sh             = file("${path.module}/fm_watch.sh")
     wx_alert_py             = file("${path.module}/wx_alert.py")
+    fm_multi_py             = file("${path.module}/fm_multi.py")
+    fm_multi_html           = file("${path.module}/fm_multi.html")
 
     # Weather-sat (Meteor LRPT) — rack decode of p24's rtl_tcp. Empty wxsat
     # domain => wxsat_enabled false => the provisioner block is skipped.

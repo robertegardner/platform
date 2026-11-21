@@ -1,0 +1,610 @@
+#!/usr/bin/env python3
+"""fm_multi.py — several FM stations at once from ONE wideband dx-R2 stream.
+
+ka9q-radio's `radiod` is the dx-R2's single client. It takes one 6 Msps slice
+of the FM band and channelizes it with a single forward FFT shared by every
+station, which is why six stations cost about what one used to. For each
+station it emits two RTP streams on loopback multicast:
+
+  audio group : 48 kHz stereo s16 (WFM demod + stereo decode + de-emphasis)
+  iq group    : 250 kHz complex s16 of the raw channel (for RDS + a signal meter)
+
+This supervisor:
+  * writes radiod's config from the station list and runs radiod,
+  * feeds each station's audio to its own ffmpeg -> Icecast mount
+    (the PRIMARY station keeps the classic /fm.mp3, so fm-duck, icy-pusher and
+    captions see no change; the others get /fm-<freq>.mp3),
+  * FM-demodulates each raw channel into `redsea | rds_watcher.py` - the same
+    RDS tail the single-station chain uses - so the primary still writes
+    /run/sdr-streams/now_playing.json and the others now_playing-<mount>.json,
+  * serves the station grid UI and its JSON API.
+
+It exits (systemd restarts it) if radiod dies or the sample stream stops, the
+same contract as the single-station chain. fm-multi.service Conflicts= with
+sdr-fm@active: starting either one stands the other down (one client per device).
+
+Stdlib + numpy. Config: /etc/radio-compute/fm-multi.env (keep-if-absent) and the
+station list /var/lib/radio-compute/fm-multi.json (edited by the UI).
+"""
+import collections
+import json
+import math
+import os
+import queue
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import numpy as np
+
+ENV = os.environ.get
+PORT = int(ENV("FM_MULTI_PORT", "8092"))
+RADIOD = ENV("FM_MULTI_RADIOD", "/opt/ka9q/sbin/radiod")
+# radiod announces itself with avahi-publish-*; these stubs keep it quiet and local
+STUB_PATH = ENV("FM_MULTI_STUB_PATH", "/opt/ka9q/stub")
+PAGE_FILE = ENV("FM_MULTI_PAGE", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                               "fm_multi.html"))
+RUN_DIR = ENV("FM_MULTI_RUN_DIR", "/run/fm-multi")
+STATE_FILE = ENV("FM_MULTI_STATE", "/var/lib/radio-compute/fm-multi.json")
+SOAPY_ARGS = ENV("SOAPY_ARGS", "driver=remote,remote=tcp://radio.srvr:55001,remote:driver=sdrplay")
+SAMPRATE = int(ENV("FM_MULTI_SAMPRATE", "6000000"))
+IF_FRACTION = 0.47                       # radiod's usable half-width, as a fraction of samprate
+ANTENNA = ENV("FM_MULTI_ANTENNA", "Antenna A")
+GAIN = ENV("FM_MULTI_GAIN", "30")
+DEFAULT_STATIONS = ENV("FM_MULTI_STATIONS", "96.3,96.5,96.7,99.3,100.7,100.9")
+DEFAULT_PRIMARY = float(ENV("FM_MULTI_PRIMARY", "100.7"))
+BITRATE = ENV("FM_MULTI_BITRATE", "128k")
+PRIMARY_BITRATE = ENV("FM_MULTI_PRIMARY_BITRATE", "256k")
+RDS = ENV("FM_MULTI_RDS", "all")         # all | primary | off
+STALL_SEC = int(ENV("FM_MULTI_STALL_SEC", "30"))
+AUDIO_GROUP = ENV("FM_MULTI_AUDIO_GROUP", "239.84.100.1")
+IQ_GROUP = ENV("FM_MULTI_IQ_GROUP", "239.84.100.3")
+STATUS_GROUP = ENV("FM_MULTI_STATUS_GROUP", "239.84.100.2")
+RTP_PORT = 5004
+AUDIO_RATE, IQ_RATE = 48000, 250000
+ICECAST_HOST = ENV("ICECAST_HOST", "192.168.6.82")
+ICECAST_PORT = ENV("ICECAST_PORT", "8000")
+ICECAST_USER = "source"
+ICECAST_PASS = ENV("ICECAST_PASS", "")
+PUBLIC_BASE = ENV("FM_MULTI_PUBLIC_BASE", "https://icecast.rg2.io")
+LAN_BASE = ENV("FM_MULTI_LAN_BASE", f"http://{ICECAST_HOST}:{ICECAST_PORT}")
+PRIMARY_MOUNT = ENV("FM_MULTI_PRIMARY_MOUNT", "fm.mp3")
+NOW_PLAYING_DIR = ENV("FM_MULTI_NOW_PLAYING_DIR", "/run/sdr-streams")
+RDS_WATCHER = ENV("FM_MULTI_RDS_WATCHER", "/opt/sdr-tuner/rds_watcher.py")
+FCC_DB = ENV("FM_MULTI_FCC_DB", "/var/lib/sdr-streams/fcc.json")
+FM_LOW, FM_HIGH = 87.9, 107.9
+
+
+def log(msg):
+    print(f"fm-multi: {msg}", flush=True)
+
+
+# ---- station list ----------------------------------------------------------
+def norm_freq(v):
+    """A US FM channel in MHz (odd tenths, 87.9-107.9), or None."""
+    try:
+        f = round(float(v), 1)
+    except (TypeError, ValueError):
+        return None
+    if not FM_LOW <= f <= FM_HIGH or round(f * 10) % 2 != 1:
+        return None
+    return f
+
+
+def mount_for(freq, primary):
+    """The primary keeps the classic mount; the rest are derived, never chosen."""
+    if freq == primary:
+        return PRIMARY_MOUNT
+    return "fm-%s.mp3" % f"{freq:.1f}".replace(".", "_")
+
+
+def now_playing_path(mount):
+    """Where rds_watcher.py keeps a mount's RDS state (the tuner app's convention)."""
+    base = mount.rsplit(".", 1)[0]
+    return os.path.join(NOW_PLAYING_DIR,
+                        "now_playing.json" if mount == PRIMARY_MOUNT else f"now_playing-{base}.json")
+
+
+def fcc_names():
+    """{freq: 'CALL City'} from the tuner app's FCC database, if it is there."""
+    try:
+        with open(FCC_DB) as f:
+            fm = json.load(f).get("fm", {})
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for k, r in fm.items():
+        f = norm_freq(k)
+        if f and isinstance(r, dict) and r.get("call"):
+            out[f] = {"call": str(r["call"]).split("-")[0], "city": str(r.get("city") or "").title(),
+                      "state": str(r.get("state") or "")}
+    return out
+
+
+def ssrc_for(freq):
+    return int(round(freq * 1000))       # radiod's own default: the frequency in kHz
+
+
+def plan_slice(freqs, samprate=None):
+    """Centre the slice on the station set; say which stations fall outside it.
+
+    Returns (centre_mhz, inside, outside). The centre is put on a 100 kHz
+    multiple that is NOT a station channel, so the tuner's DC spike lands
+    between stations."""
+    samprate = samprate or SAMPRATE
+    half = IF_FRACTION * samprate / 1e6 - 0.1          # keep the whole 200 kHz channel in
+    lo, hi = min(freqs), max(freqs)
+    centre = round((lo + hi) / 2, 1)
+    if round(centre * 10) % 2 == 1:                     # that's a channel: step off it
+        centre = round(centre + 0.1, 1)
+    inside = [f for f in freqs if abs(f - centre) <= half + 1e-9]
+    return centre, inside, [f for f in freqs if f not in inside]
+
+
+def load_state():
+    try:
+        with open(STATE_FILE) as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    freqs = [norm_freq(s.get("freq")) for s in st.get("stations", [])] if st.get("stations") \
+        else [norm_freq(x) for x in DEFAULT_STATIONS.split(",")]
+    names = {norm_freq(s.get("freq")): str(s.get("name") or "")[:40] for s in st.get("stations", [])}
+    freqs = sorted({f for f in freqs if f})
+    primary = norm_freq(st.get("primary")) or DEFAULT_PRIMARY
+    if primary not in freqs and freqs:
+        primary = freqs[0]
+    return {"primary": primary,
+            "stations": [{"freq": f, "name": names.get(f, "")} for f in freqs]}
+
+
+def save_state(st):
+    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f, indent=1)
+    os.replace(tmp, STATE_FILE)
+
+
+def radiod_conf(freqs, centre):
+    """radiod config: one stereo WFM channel and one raw IQ channel per station."""
+    def flist(fs):
+        return " ".join(f"{int(round(f * 10)) // 10}m{int(round(f * 10)) % 10}00" for f in fs)
+    rds = "" if RDS == "off" else f"""
+[iq]
+mode = iq
+data = {IQ_GROUP}
+samprate = {IQ_RATE}
+low = -120k
+high = +120k
+encoding = s16le
+freq = "{flist(freqs)}"
+"""
+    return f"""# Generated by fm_multi.py - do not edit (rewritten on every start).
+[global]
+hardware = dxr2
+status = {STATUS_GROUP}
+data = {AUDIO_GROUP}
+mode = wfm
+ttl = 0
+
+[dxr2]
+device = soapy
+args = "{SOAPY_ARGS}"
+description = "dx-R2 FM multi"
+samprate = {SAMPRATE}
+frequency = {int(round(centre * 10)) // 10}m{int(round(centre * 10)) % 10}00
+antenna = "{ANTENNA}"
+gain = {GAIN}
+agc = no
+
+[audio]
+stereo = yes
+encoding = s16le
+# always open: a weak station hisses like a real radio instead of dropping its mount
+squelch-open = -30
+squelch-close = -31
+freq = "{flist(freqs)}"
+{rds}"""
+
+
+# ---- RTP -------------------------------------------------------------------
+def rtp_payload(pkt):
+    """(ssrc, payload) from an RTP datagram, or None."""
+    if len(pkt) < 12 or pkt[0] >> 6 != 2:
+        return None
+    off = 12 + 4 * (pkt[0] & 0x0F)
+    if pkt[0] & 0x10:                                   # header extension
+        if len(pkt) < off + 4:
+            return None
+        off += 4 + 4 * struct.unpack_from("!H", pkt, off + 2)[0]
+    if off > len(pkt):
+        return None
+    return struct.unpack_from("!I", pkt, 8)[0], pkt[off:]
+
+
+def mcast_socket(group):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+    s.bind((group, RTP_PORT))                           # bound to the group: no cross-talk
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                 socket.inet_aton(group) + socket.inet_aton("127.0.0.1"))
+    s.settimeout(1.0)
+    return s
+
+
+# ---- per-station work ------------------------------------------------------
+class FmDemod:
+    """Raw channel -> FM composite (MPX) for redsea, plus a signal-quality figure.
+
+    FM is constant-envelope, so how steady |z| is measures the channel SNR
+    directly: snr = mean^2 / (2 * var) for a carrier in complex noise."""
+
+    def __init__(self):
+        self.prev = np.complex64(1)
+        self.snr_db = None
+
+    def process(self, raw):
+        iq = np.frombuffer(raw, "<i2").astype(np.float32).view(np.complex64)
+        if not len(iq):
+            return b""
+        mag = np.abs(iq)
+        mean, var = float(mag.mean()), float(mag.var())
+        if mean > 0:
+            snr = 10 * math.log10(max(mean * mean / (2 * var), 1e-3)) if var > 0 else 40.0
+            self.snr_db = snr if self.snr_db is None else 0.9 * self.snr_db + 0.1 * snr
+        d = np.empty(len(iq), np.complex64)
+        d[0] = iq[0] * np.conj(self.prev)
+        d[1:] = iq[1:] * np.conj(iq[:-1])
+        self.prev = iq[-1]
+        # 75 kHz deviation -> half scale
+        mpx = np.angle(d) * (IQ_RATE / (2 * math.pi * 75000) * 0.5 * 32767)
+        return np.clip(mpx, -32767, 32767).astype("<i2").tobytes()
+
+
+class Station:
+    def __init__(self, freq, name, primary):
+        self.freq, self.name, self.primary = freq, name, primary
+        self.mount = mount_for(freq, freq if primary else None)
+        self.audio_q = queue.Queue(maxsize=200)
+        self.iq_buf = bytearray()
+        self.demod = FmDemod()
+        self.np_path = now_playing_path(self.mount)
+        self.fcc = {}
+        self.audio_at = 0
+        self.level_db = None
+        self.encoder = self.redsea = self.watcher = None
+
+    def rds(self):
+        try:
+            with open(self.np_path) as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def public(self, now):
+        return {"freq": self.freq, "name": self.name, "primary": self.primary,
+                "mount": self.mount, "live": now - self.audio_at < 3,
+                "snr_db": None if self.demod.snr_db is None else round(self.demod.snr_db, 1),
+                "level_db": None if self.level_db is None else round(self.level_db, 1),
+                "bitrate": PRIMARY_BITRATE if self.primary else BITRATE,
+                "call": self.fcc.get("call", ""), "city": self.fcc.get("city", ""),
+                **rds_public(self.rds(), now)}
+
+
+def rds_public(d, now):
+    """The fields the UI shows, from an rds_watcher.py state file."""
+    seen = d.get("rds_seen")
+    fresh = isinstance(seen, (int, float)) and now - seen < 120
+    def s(k):
+        return str(d.get(k) or "").strip() if fresh else ""
+    return {"ps": s("ps"), "radiotext": s("rt"), "artist": s("artist"), "title": s("title"),
+            "pi": s("pi"), "prog_type": s("prog_type"), "rds": bool(fresh)}
+
+
+def encoder_cmd(mount, bitrate):
+    return ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2", "-i", "pipe:0",
+            "-c:a", "libmp3lame", "-b:a", bitrate, "-content_type", "audio/mpeg",
+            "-f", "mp3", f"icecast://{ICECAST_USER}:{ICECAST_PASS}@{ICECAST_HOST}:{ICECAST_PORT}/{mount}"]
+
+
+class Supervisor:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.state = load_state()
+        self.stations = {}
+        self.radiod = None
+        self.centre = None
+        self.outside = []
+        self.started = time.time()
+        self.last_audio = time.time()
+        self.stop = threading.Event()
+        self.restart = threading.Event()
+
+    # -- lifecycle
+    def start(self):
+        freqs = [s["freq"] for s in self.state["stations"]]
+        self.centre, inside, self.outside = plan_slice(freqs)
+        if self.outside:
+            log(f"outside the {SAMPRATE / 1e6:g} Msps slice, not served: {self.outside}")
+        names = {s["freq"]: s["name"] for s in self.state["stations"]}
+        primary = self.state["primary"] if self.state["primary"] in inside else inside[0]
+        self.stations = {ssrc_for(f): Station(f, names.get(f, ""), f == primary) for f in inside}
+        fcc = fcc_names()
+        for st in self.stations.values():
+            st.fcc = fcc.get(st.freq, {})
+        os.makedirs(RUN_DIR, exist_ok=True)
+        conf = os.path.join(RUN_DIR, "radiod.conf")
+        with open(conf, "w") as f:
+            f.write(radiod_conf(inside, self.centre))
+        env = dict(os.environ, SOAPY_STREAM_ARGS="remote:prot=tcp",
+                   PATH=STUB_PATH + ":" + os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"))
+        env.pop("ICECAST_PASS", None)
+        self.radiod = subprocess.Popen([RADIOD, conf], env=env, cwd=RUN_DIR,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        log(f"radiod up: centre {self.centre} MHz, {SAMPRATE / 1e6:g} Msps, "
+            f"stations {inside}, primary {primary}")
+        for st in self.stations.values():
+            st.encoder = self.spawn_encoder(st)
+            threading.Thread(target=self.audio_writer, args=(st,), daemon=True).start()
+            try:
+                open(st.np_path, "w").close()           # no stale title from the last run
+            except OSError:
+                pass
+            if RDS == "all" or (RDS == "primary" and st.primary):
+                st.redsea = subprocess.Popen(
+                    ["redsea", "-r", str(IQ_RATE), "--output", "json"],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                st.watcher = subprocess.Popen(
+                    [sys.executable, RDS_WATCHER], stdin=st.redsea.stdout,
+                    env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                         "FREQ": f"{st.freq:.1f}M", "NOW_PLAYING_PATH": st.np_path})
+                st.redsea.stdout.close()
+        threading.Thread(target=self.audio_rx, daemon=True).start()
+        if RDS != "off":
+            threading.Thread(target=self.iq_rx, daemon=True).start()
+
+    @staticmethod
+    def spawn_encoder(st):
+        return subprocess.Popen(encoder_cmd(st.mount, PRIMARY_BITRATE if st.primary else BITRATE),
+                                stdin=subprocess.PIPE)
+
+    def shutdown(self):
+        self.stop.set()
+        procs = [self.radiod] + [p for st in self.stations.values()
+                                 for p in (st.encoder, st.redsea, st.watcher)]
+        for p in procs:
+            if p and p.poll() is None:
+                p.terminate()
+        deadline = time.time() + 4
+        for p in procs:
+            if p:
+                try:
+                    p.wait(max(0.1, deadline - time.time()))
+                except subprocess.TimeoutExpired:
+                    p.kill()
+        for st in self.stations.values():
+            try:
+                if st.primary:
+                    open(st.np_path, "w").close()
+                else:
+                    os.unlink(st.np_path)
+            except OSError:
+                pass
+
+    # -- audio: RTP -> per-station queue -> ffmpeg
+    def audio_rx(self):
+        sock = mcast_socket(AUDIO_GROUP)
+        while not self.stop.is_set():
+            try:
+                pkt = sock.recv(4096)
+            except socket.timeout:
+                continue
+            got = rtp_payload(pkt)
+            st = got and self.stations.get(got[0])
+            if not st:
+                continue
+            self.last_audio = st.audio_at = time.time()
+            try:
+                st.audio_q.put_nowait(got[1])
+            except queue.Full:
+                pass                                    # a stuck encoder never blocks the rest
+
+    def audio_writer(self, st):
+        """Feed the encoder; pad with silence when the channel goes quiet so the
+        Icecast mount never times out."""
+        silence = bytes(AUDIO_RATE // 5 * 4)            # 200 ms stereo s16
+        n = 0
+        while not self.stop.is_set():
+            try:
+                buf = st.audio_q.get(timeout=0.25)
+            except queue.Empty:
+                buf = silence
+            try:
+                st.encoder.stdin.write(buf)
+            except (BrokenPipeError, ValueError, OSError):
+                if self.stop.is_set():
+                    return
+                log(f"{st.freq}: encoder for /{st.mount} died - restarting it")
+                time.sleep(2)
+                st.encoder = self.spawn_encoder(st)
+                continue
+            n += 1
+            if n % 50 == 0 and buf is not silence:      # cheap level meter, ~1/s
+                a = np.frombuffer(buf, "<i2").astype(np.float32)
+                rms = float(np.sqrt((a * a).mean())) if len(a) else 0.0
+                st.level_db = 20 * math.log10(rms / 32768) if rms > 0 else -100.0
+
+    # -- RDS: raw channel -> FM demod -> redsea
+    def iq_rx(self):
+        sock = mcast_socket(IQ_GROUP)
+        batch = IQ_RATE // 10 * 4                       # demod in 100 ms pieces
+        while not self.stop.is_set():
+            try:
+                pkt = sock.recv(4096)
+            except socket.timeout:
+                continue
+            got = rtp_payload(pkt)
+            st = got and self.stations.get(got[0])
+            if not st:
+                continue
+            st.iq_buf += got[1]
+            if len(st.iq_buf) < batch:
+                continue
+            raw, st.iq_buf = bytes(st.iq_buf[:batch]), st.iq_buf[batch:]
+            mpx = st.demod.process(raw)
+            if st.redsea and st.redsea.poll() is None:
+                try:
+                    st.redsea.stdin.write(mpx)
+                    st.redsea.stdin.flush()
+                except (BrokenPipeError, OSError):
+                    pass
+
+    # -- API payloads
+    def status(self):
+        now = time.time()
+        with self.lock:
+            sts = [s.public(now) for s in sorted(self.stations.values(), key=lambda s: s.freq)]
+        return {"centre_mhz": self.centre, "samprate": SAMPRATE,
+                "span_mhz": [round(self.centre - IF_FRACTION * SAMPRATE / 1e6, 2),
+                             round(self.centre + IF_FRACTION * SAMPRATE / 1e6, 2)],
+                "uptime": int(now - self.started), "outside": self.outside,
+                "public_base": PUBLIC_BASE, "lan_base": LAN_BASE, "stations": sts}
+
+    def healthy(self):
+        if self.radiod.poll() is not None:
+            return "radiod exited"
+        if time.time() - self.last_audio > STALL_SEC:
+            return f"no audio from radiod for {STALL_SEC}s"
+        return None
+
+
+SUP = None
+
+
+def page():
+    try:
+        with open(PAGE_FILE, "rb") as f:
+            return f.read()
+    except OSError:
+        return b"<!doctype html><title>FM</title><p>fm_multi.html is missing."
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/":
+            self._send(200, page(), "text/html; charset=utf-8")
+        elif path == "/api/stations":
+            self._send(200, SUP.status())
+        else:
+            self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        peer = self.client_address[0]
+        if not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+            return self._send(415, {"ok": False, "error": "Content-Type must be application/json"})
+        if not lan_peer(self.headers, peer):
+            return self._send(403, {"ok": False, "error": "LAN only"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}") if 0 <= n <= 65536 else None
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return self._send(400, {"ok": False, "error": "bad JSON"})
+        path = self.path.split("?", 1)[0]
+        if path == "/api/primary":
+            f = norm_freq(body.get("freq"))
+            if f not in [s["freq"] for s in SUP.state["stations"]]:
+                return self._send(400, {"ok": False, "error": "not a served station"})
+            SUP.state["primary"] = f
+        elif path == "/api/name":
+            f = norm_freq(body.get("freq"))
+            for s in SUP.state["stations"]:
+                if s["freq"] == f:
+                    s["name"] = str(body.get("name") or "")[:40]
+                    break
+            else:
+                return self._send(400, {"ok": False, "error": "not a served station"})
+            save_state(SUP.state)
+            with SUP.lock:
+                for st in SUP.stations.values():
+                    if st.freq == f:
+                        st.name = str(body.get("name") or "")[:40]
+            return self._send(200, {"ok": True})
+        elif path == "/api/stations":
+            freqs = sorted({norm_freq(x) for x in body.get("freqs", [])} - {None})
+            if not freqs:
+                return self._send(400, {"ok": False, "error": "no valid FM channels"})
+            _, _, outside = plan_slice(freqs)
+            if outside:
+                return self._send(400, {"ok": False, "outside": outside,
+                                        "error": f"does not fit one {SAMPRATE / 1e6:g} Msps slice"})
+            names = {s["freq"]: s["name"] for s in SUP.state["stations"]}
+            SUP.state["stations"] = [{"freq": f, "name": names.get(f, "")} for f in freqs]
+            if SUP.state["primary"] not in freqs:
+                SUP.state["primary"] = freqs[0]
+        else:
+            return self._send(404, {"error": "not found"})
+        save_state(SUP.state)
+        self._send(200, {"ok": True, "restarting": True})
+        SUP.restart.set()                                # exit; systemd brings up the new set
+
+
+TRUSTED = ("192.168.", "100.", "127.", "10.")
+
+
+def lan_peer(headers, peer):
+    """Writes are LAN-only. Behind NPM the real client is X-Real-IP."""
+    ip = (headers.get("X-Real-IP") or "").strip() or peer or ""
+    return ip.startswith(TRUSTED)
+
+
+def main():
+    global SUP
+    if not ICECAST_PASS:
+        sys.exit("fm-multi: ICECAST_PASS is not set (EnvironmentFile=/etc/sdr-streams/tuner.env)")
+    SUP = Supervisor()
+    signal.signal(signal.SIGTERM, lambda *a: SUP.restart.set())
+    signal.signal(signal.SIGINT, lambda *a: SUP.restart.set())
+    SUP.start()
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    code = 0
+    while not SUP.restart.wait(2):
+        if time.time() - SUP.started < 20:               # radiod start-up grace
+            SUP.last_audio = max(SUP.last_audio, SUP.started + 20 - STALL_SEC)
+            if SUP.radiod.poll() is None:
+                continue
+        why = SUP.healthy()
+        if why:
+            log(f"{why} - exiting for a clean unit restart")
+            code = 1
+            break
+    SUP.shutdown()
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

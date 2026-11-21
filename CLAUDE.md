@@ -441,6 +441,18 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   `icecast.xml` is guarded by a `platform-managed`
   marker comment (the package ships a default file, so existence alone can't
   gate it).
+- **Multi-station FM = `fm-multi.service` on .84 (2026-11-21, opt-in).** ka9q-radio's
+  `radiod` (built into `/opt/ka9q` from a pinned commit + our SoapyRemote-TCP patch) is the
+  dx-R2's single client on ONE 6 Msps slice; `fm_multi.py` publishes one mount per station
+  (primary stays `/fm.mp3`, others `/fm-<freq>.mp3`), runs `redsea | rds_watcher.py` per
+  station (same `now_playing*.json` files the tuner app reads) and serves the station grid
+  on **`http://192.168.6.84:8092`** (no NPM host yet). **`fm-mode multi|single|status`**
+  switches; the unit `Conflicts=` `sdr-fm@active`, so an old-UI tune or a band scan drops
+  back to single mode. Station list/primary: UI or `/var/lib/radio-compute/fm-multi.json`.
+  **8 Msps does NOT work with radiod here** (link + tuner proven clean, radiod outputs
+  noise - unexplained), so the slice is 6 Msps = ~5.6 MHz. fm-watch stands down in multi
+  mode: the supervisor exits on a dead radiod / 30 s of no audio, but there is no Pi-source
+  bounce or ntfy escalation for it yet.
 - **A healthy mount can still be pure static.** 2026-11-20: the NWR whip lost the
   transmitter (carrier ~6 dB over the floor) and `/wx.mp3` was FM hiss for hours with
   every watchdog green — no SAME burst could have decoded. `wx_alert.py` now runs a
