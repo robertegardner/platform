@@ -6,11 +6,12 @@
 # Re-run safe, and quiet on a live stream: packages install only if absent, env
 # files are keep-if-absent, and a source is restarted ONLY when its unit or env
 # changed or it is not running (a restart drops the consumer's stream).
+# Also installs the source/dongle watchdog (sdr-source-watch, 1-min timer).
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 need=""
-for p in soapyremote-server soapysdr-module-rtlsdr soapysdr-tools; do
+for p in soapyremote-server soapysdr-module-rtlsdr soapysdr-tools usbutils iproute2; do
   dpkg -s "$p" >/dev/null 2>&1 || need="$need $p"
 done
 if [ -n "$need" ]; then
@@ -24,6 +25,9 @@ fi
 # The Debian package ships its own catch-all server unit on the default port; we
 # run one server per device on the registry port instead.
 systemctl disable --now SoapySDRServer.service >/dev/null 2>&1 || true
+# trixie names that unit soapyremote-server.service; its postinst starts it on
+# :55132, where a bare driver=remote client would open (and hold) our dongle.
+systemctl disable --now soapyremote-server.service >/dev/null 2>&1 || true
 
 SERVER_BIN=$(command -v SoapySDRServer || true)
 [ -n "$${SERVER_BIN}" ] || { echo "FATAL: SoapySDRServer not found after install"; exit 1; }
@@ -83,6 +87,63 @@ else
   echo "    sdr-source@${id} running, nothing changed - left alone"
 fi
 %{ endfor ~}
+
+echo "==> source/dongle watchdog (sdr-source-watch, 1-min timer)"
+# An "active" source can serve nothing for days: dongle off the bus or wedged,
+# server hung, unit crash-looping. The watchdog reads sysfs/ss/systemctl only -
+# it never opens the dongle or connects to the source - restarts the source
+# (usbreset x2 first for a wedge; that one RTL device only, never a hub: the LTE
+# modem shares it), with a cooldown, and pushes to the self-hosted ntfy.
+# CODE: always rewritten. Config: keep-if-absent. Restarting the timer never
+# touches a source.
+cat > /usr/local/sbin/sdr-source-watch.py <<'WATCHPYEOF'
+${pi_source_watch_py}
+WATCHPYEOF
+chmod 0755 /usr/local/sbin/sdr-source-watch.py
+
+mkdir -p /etc/sdr-source-watch
+if [ -f /etc/sdr-source-watch/watch.env ]; then
+  echo "    /etc/sdr-source-watch/watch.env exists - keeping it"
+else
+  cat > /etc/sdr-source-watch/watch.env <<'EOF'
+# keep-if-absent: sdr-source-watch overrides (systemd EnvironmentFile syntax)
+# NTFY_URL=https://ntfy.bobgardner.org   # self-hosted - never ntfy.sh
+# NTFY_CRIT_TOPIC=sdr-critical           # empty = journal-only
+# WATCH_COOLDOWN_SEC=600                 # between recoveries
+# WATCH_BACKOFF_SEC=3600                 # ... after 3 that did not cure it
+# WATCH_NO_CLIENT_ALERT_RUNS=15          # minutes with no client before a push; 0 = off
+# WATCH_USB_RESET=yes                    # no = restart the source only, never usbreset
+EOF
+fi
+
+cat > /etc/systemd/system/sdr-source-watch.service <<'EOF'
+[Unit]
+Description=Source/dongle watchdog (silent, hung or crash-looping sdr-source@ -> restart, usbreset, ntfy)
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sdr-source-watch/watch.env
+ExecStart=/usr/bin/python3 /usr/local/sbin/sdr-source-watch.py
+TimeoutStartSec=120
+EOF
+
+# No Persistent=: with OnBootSec it leaves the timer elapsed forever after a reboot.
+cat > /etc/systemd/system/sdr-source-watch.timer <<'EOF'
+[Unit]
+Description=Run the source/dongle watchdog every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+systemctl enable sdr-source-watch.timer >/dev/null 2>&1
+systemctl restart sdr-source-watch.timer
+echo "    sdr-source-watch.timer enabled+restarted"
 
 echo "==> dongles visible to SoapySDR"
 SoapySDRUtil --find="driver=rtlsdr" 2>/dev/null | grep -E "serial" || echo "    (none - is the dongle plugged in?)"
