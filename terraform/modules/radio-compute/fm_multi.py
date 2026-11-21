@@ -263,6 +263,44 @@ def rtp_payload(pkt):
     return struct.unpack_from("!I", pkt, 8)[0], pkt[off:]
 
 
+def rtp_fields(pkt):
+    """(ssrc, payload_type, seq, timestamp, payload) from an RTP datagram, or None."""
+    got = rtp_payload(pkt)
+    if not got:
+        return None
+    seq, ts = struct.unpack_from("!HI", pkt, 2)
+    return got[0], pkt[1] & 0x7F, seq, ts, got[1]
+
+
+class ChannelSniffer:
+    """Is a station's audio packet mono or stereo?
+
+    radiod sends a weak station (no stereo pilot) as MONO, switches back and
+    forth as the pilot comes and goes, and marks the two with payload types it
+    picks itself. The RTP timestamp counts audio frames, so two consecutive
+    packets give bytes-per-frame for a payload type: 2 = mono, 4 = stereo.
+    Feeding mono to the stereo encoder played it at double speed (2026-11-21)."""
+
+    def __init__(self):
+        self.frame_bytes = {}                            # payload type -> 2 | 4
+        self.last = None                                 # (pt, seq, ts, nbytes)
+
+    def to_stereo(self, pt, seq, ts, payload):
+        """The packet as stereo s16, or None while its payload type is unknown."""
+        last, self.last = self.last, (pt, seq, ts, len(payload))
+        if pt not in self.frame_bytes and last and last[0] == pt \
+                and seq == (last[1] + 1) & 0xFFFF:
+            frames = (ts - last[2]) & 0xFFFFFFFF
+            if frames and last[3] / frames in (2, 4):
+                self.frame_bytes[pt] = last[3] // frames
+        fb = self.frame_bytes.get(pt)
+        if fb == 4:
+            return payload
+        if fb == 2:
+            return np.frombuffer(payload[:len(payload) // 2 * 2], "<i2").repeat(2).tobytes()
+        return None
+
+
 def mcast_socket(group):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -315,6 +353,8 @@ class Station:
         self.np_path = now_playing_path(self.mount)
         self.fcc = {}
         self.audio_at = 0
+        self.sniffer = ChannelSniffer()
+        self.mono = False                                # radiod is sending this one in mono
         self.silent_since = None                         # radiod sending all-zero audio since
         self.silent_logged = False
         self.level_db = None
@@ -332,6 +372,7 @@ class Station:
         return {"freq": self.freq, "name": self.name, "primary": self.primary,
                 "mount": self.mount, "live": now - self.audio_at < 3,
                 "silent": self.silent_since is not None and now - self.silent_since >= SILENT_SEC,
+                "stereo": not self.mono,
                 "snr_db": None if self.demod.snr_db is None else round(self.demod.snr_db, 1),
                 "level_db": None if self.level_db is None else round(self.level_db, 1),
                 "bitrate": PRIMARY_BITRATE if self.primary else BITRATE,
@@ -539,14 +580,18 @@ class Supervisor:
                 pkt = sock.recv(4096)
             except socket.timeout:
                 continue
-            got = rtp_payload(pkt)
+            got = rtp_fields(pkt)
             st = got and self.station_for(got[0])
             if not st:
                 continue
             self.last_audio = st.audio_at = now = time.time()
-            self.note_audio(st, got[1], now)
+            self.note_audio(st, got[4], now)
+            audio = st.sniffer.to_stereo(*got[1:])
+            if audio is None:                            # first packet of a new payload type
+                continue
+            st.mono = len(audio) != len(got[4])
             try:
-                st.audio_q.put_nowait(got[1])
+                st.audio_q.put_nowait(audio)
             except queue.Full:
                 pass                                    # a stuck encoder never blocks the rest
 

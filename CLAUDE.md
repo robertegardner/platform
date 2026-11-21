@@ -466,6 +466,10 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   `KA9Q_BUILD` in the provisioner; bump its suffix to force a rebuild). Backstop: 20 s of
   all-zero audio on the PRIMARY counts as a bad start (restart, 3 = fallback); a silent
   side station is only logged and flagged `silent` in `/api/stations`.
+  **A weak station arrives in MONO**: radiod drops to one channel when it sees no stereo
+  pilot and flips payload type as the pilot comes and goes; `fm_multi.py` works out
+  channels per payload type from the RTP timestamps and doubles mono packets (fed as
+  stereo they played at double speed - that, not the squelch, was the "half rate" audio).
 - **A healthy mount can still be pure static.** 2026-11-20: the NWR whip lost the
   transmitter (carrier ~6 dB over the floor) and `/wx.mp3` was FM hiss for hours with
   every watchdog green — no SAME burst could have decoded. `wx_alert.py` now runs a
