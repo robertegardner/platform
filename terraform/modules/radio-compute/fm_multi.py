@@ -206,9 +206,12 @@ agc = no
 [audio]
 stereo = yes
 encoding = s16le
-# always open: a weak station hisses like a real radio instead of dropping its mount
-squelch-open = -30
-squelch-close = -31
+# Always open: a weak station hisses like a real radio instead of going silent.
+# radiod clamps a negative SNR estimate to 0 and compares it with this threshold
+# as a power ratio, so only a threshold that underflows to 0 never closes
+# (-30 dB still chopped every station next to a strong neighbour, 2026-11-21).
+squelch-open = -999
+squelch-close = -999
 freq = "{flist(freqs)}"
 {rds}"""
 
@@ -400,6 +403,12 @@ class Supervisor:
             except OSError:
                 pass
 
+    def station_for(self, ssrc):
+        """radiod numbers a channel by its frequency in kHz, and bumps the number
+        by one when the other channel on that frequency (audio vs raw) took it
+        first. Which one wins varies from start to start, so accept both."""
+        return self.stations.get(ssrc) or self.stations.get(ssrc - 1)
+
     # -- audio: RTP -> per-station queue -> ffmpeg
     def audio_rx(self):
         sock = mcast_socket(AUDIO_GROUP)
@@ -409,7 +418,7 @@ class Supervisor:
             except socket.timeout:
                 continue
             got = rtp_payload(pkt)
-            st = got and self.stations.get(got[0])
+            st = got and self.station_for(got[0])
             if not st:
                 continue
             self.last_audio = st.audio_at = time.time()
@@ -453,7 +462,7 @@ class Supervisor:
             except socket.timeout:
                 continue
             got = rtp_payload(pkt)
-            st = got and self.stations.get(got[0])
+            st = got and self.station_for(got[0])
             if not st:
                 continue
             st.iq_buf += got[1]
