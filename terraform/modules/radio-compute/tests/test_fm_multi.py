@@ -236,3 +236,11 @@ def test_deaf_exit_code_escalates(monkeypatch, tmp_path):
     monkeypatch.setattr(fm, "SUP", make_sup(monkeypatch, {100.7: 1.5}))
     codes = [fm.deaf_exit("test") for _ in range(fm.DEAF_TRIES)]
     assert codes == [1] * (fm.DEAF_TRIES - 1) + [fm.EXIT_DEAF]
+
+
+def test_tuner_agc_knob_drops_the_fixed_gain(monkeypatch):
+    conf = fm.radiod_conf([100.7], 100.6)
+    assert f"gain = {fm.GAIN}\nagc = no\n" in conf      # default unchanged
+    monkeypatch.setattr(fm, "TUNER_AGC", True)
+    hw = fm.radiod_conf([100.7], 100.6).split("[audio]")[0]
+    assert "agc = yes" in hw and "gain =" not in hw      # a gain line would switch AGC off
