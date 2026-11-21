@@ -449,8 +449,8 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   on **`http://192.168.6.84:8092`** (no NPM host yet). **`fm-mode multi|single|status`**
   switches; the unit `Conflicts=` `sdr-fm@active`, so an old-UI tune or a band scan drops
   back to single mode. Station list/primary: UI or `/var/lib/radio-compute/fm-multi.json`.
-  **8 Msps does NOT work with radiod here** (link + tuner proven clean, radiod outputs
-  noise - unexplained), so the slice is 6 Msps = ~5.6 MHz. fm-watch stands down in multi
+  The slice is 6 Msps = ~5.6 MHz; 8 Msps also works (2 of 2 starts, radiod ~82% of a core
+  vs ~73%) - the 2026-11-20 "8 Msps is noise" result was the fixed-gain fault below. fm-watch stands down in multi
   mode: the supervisor exits on a dead radiod / 30 s of no audio.
   **radiod started DEAF with a fixed tuner gain** (2026-11-21: 3 of 4 production starts
   heard no station at all, every mount was hiss for 7 min). With the SDRplay AGC left on
@@ -460,6 +460,12 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   retries, and 3 deaf starts in 15 min exit 75 -> `fm-multi-fallback.service` ->
   `fm-mode fallback` (Pi source bounce, single-station chain, ntfy `sdr-critical`). Same
   check on air (60 s). radiod's own output is in `journalctl -u fm-multi`.
+  **A station's audio could start as digital silence** (2 of 4 starts, random channels,
+  raw channel + RDS fine): radiod's stereo decoder divides by |pilot|^2, and a zero sample
+  puts a NaN in its de-emphasis state for good. Our build patches `wfm.c` (patch p2 -
+  `KA9Q_BUILD` in the provisioner; bump its suffix to force a rebuild). Backstop: 20 s of
+  all-zero audio on the PRIMARY counts as a bad start (restart, 3 = fallback); a silent
+  side station is only logged and flagged `silent` in `/api/stations`.
 - **A healthy mount can still be pure static.** 2026-11-20: the NWR whip lost the
   transmitter (carrier ~6 dB over the floor) and `/wx.mp3` was FM hiss for hours with
   every watchdog green — no SAME burst could have decoded. `wx_alert.py` now runs a

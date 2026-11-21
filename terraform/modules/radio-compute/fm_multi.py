@@ -86,7 +86,11 @@ DEAF_SEC = float(ENV("FM_MULTI_DEAF_SEC", "60"))          # on air: this long de
 DEAF_TRIES = int(ENV("FM_MULTI_DEAF_TRIES", "3"))
 DEAF_WINDOW = int(ENV("FM_MULTI_DEAF_WINDOW", "900"))
 DEAF_FILE = ENV("FM_MULTI_DEAF_FILE", "/var/lib/radio-compute/fm-multi.deaf")
-EXIT_DEAF = 75                           # fm-multi.service: no restart, OnFailure= fallback
+EXIT_DEAF = 75                           # fm-multi.service: no restart, ExecStopPost= fallback
+# radiod's stereo decoder could latch a channel into all-zero audio at start-up
+# (a NaN in its de-emphasis state; patched in our build, 2026-11-21). Real audio,
+# even hiss, is never exactly zero: this long of it on the primary = bad start.
+SILENT_SEC = float(ENV("FM_MULTI_SILENT_SEC", "20"))
 AUDIO_GROUP = ENV("FM_MULTI_AUDIO_GROUP", "239.84.100.1")
 IQ_GROUP = ENV("FM_MULTI_IQ_GROUP", "239.84.100.3")
 STATUS_GROUP = ENV("FM_MULTI_STATUS_GROUP", "239.84.100.2")
@@ -311,6 +315,8 @@ class Station:
         self.np_path = now_playing_path(self.mount)
         self.fcc = {}
         self.audio_at = 0
+        self.silent_since = None                         # radiod sending all-zero audio since
+        self.silent_logged = False
         self.level_db = None
         self.encoder = self.redsea = self.watcher = None
 
@@ -325,6 +331,7 @@ class Station:
     def public(self, now):
         return {"freq": self.freq, "name": self.name, "primary": self.primary,
                 "mount": self.mount, "live": now - self.audio_at < 3,
+                "silent": self.silent_since is not None and now - self.silent_since >= SILENT_SEC,
                 "snr_db": None if self.demod.snr_db is None else round(self.demod.snr_db, 1),
                 "level_db": None if self.level_db is None else round(self.level_db, 1),
                 "bitrate": PRIMARY_BITRATE if self.primary else BITRATE,
@@ -536,11 +543,37 @@ class Supervisor:
             st = got and self.station_for(got[0])
             if not st:
                 continue
-            self.last_audio = st.audio_at = time.time()
+            self.last_audio = st.audio_at = now = time.time()
+            self.note_audio(st, got[1], now)
             try:
                 st.audio_q.put_nowait(got[1])
             except queue.Full:
                 pass                                    # a stuck encoder never blocks the rest
+
+    @staticmethod
+    def note_audio(st, payload, now):
+        """Track how long radiod has been sending this station digital silence."""
+        if payload.strip(b"\0"):
+            st.silent_since = None
+            st.silent_logged = False
+        elif st.silent_since is None:
+            st.silent_since = now
+
+    def silent_primary(self, now):
+        """The primary station if its audio has been all zeros for SILENT_SEC.
+        Other stations are only logged: one dead side channel is not worth
+        interrupting /fm.mp3 for."""
+        hit = None
+        for st in self.stations.values():
+            if st.silent_since is None or now - st.silent_since < SILENT_SEC:
+                continue
+            if st.primary:
+                hit = st
+            elif not st.silent_logged:
+                st.silent_logged = True
+                log(f"{st.freq:.1f}: radiod is sending digital silence on /{st.mount} "
+                    f"(not the primary - left running; a restart clears it)")
+        return hit
 
     def audio_writer(self, st):
         """Feed the encoder; pad with silence when the channel goes quiet so the
@@ -740,6 +773,11 @@ def main():
             if SUP.gone_deaf(time.time()):
                 code = deaf_exit(f"on air but no station above {DEAF_SNR_DB:g} dB for {DEAF_SEC:g}s")
                 break
+            st = SUP.silent_primary(time.time())
+            if st:
+                code = deaf_exit(f"radiod has sent digital silence for {st.freq:.1f} "
+                                 f"(/{st.mount}) for {SILENT_SEC:g}s")
+                break
     elif verdict == "deaf":
         code = deaf_exit("radiod started deaf, nothing published")
     elif verdict == "dead":
@@ -750,11 +788,12 @@ def main():
 
 
 def deaf_exit(why):
-    """Log a deaf verdict, count it, and pick the exit code: 1 = let the unit
-    retry, EXIT_DEAF = stop retrying and fall back to the single-station chain."""
+    """Log a bad-start verdict (deaf, or a silent primary), count it, and pick
+    the exit code: 1 = let the unit retry, EXIT_DEAF = stop retrying and fall
+    back to the single-station chain."""
     n = deaf_strike(time.time())
-    log(f"DEAF: {why} ({SUP.signal_report()}; need {DEAF_SNR_DB:g}). "
-        f"Deaf start {n} of {DEAF_TRIES} in {DEAF_WINDOW // 60} min")
+    log(f"BAD START: {why} ({SUP.signal_report()}; need {DEAF_SNR_DB:g}). "
+        f"Bad start {n} of {DEAF_TRIES} in {DEAF_WINDOW // 60} min")
     if n >= DEAF_TRIES:
         log("giving up on multi mode - handing FM back to the single-station chain")
         return EXIT_DEAF

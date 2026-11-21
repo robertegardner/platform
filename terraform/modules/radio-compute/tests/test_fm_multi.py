@@ -245,3 +245,28 @@ def test_tuner_agc_knob_drops_the_fixed_gain(monkeypatch):
     monkeypatch.setattr(fm, "TUNER_AGC", True)
     hw = fm.radiod_conf([100.7], 100.6).split("[audio]")[0]
     assert "agc = yes" in hw and "gain =" not in hw      # a gain line would switch AGC off
+
+
+# ---- silent audio (2026-11-21: radiod sent all-zero audio for 96.3/96.5 from start-up) ----
+def test_only_exact_zeros_count_as_silence(monkeypatch):
+    sup = make_sup(monkeypatch, {100.7: 20.0})
+    st = sup.stations[fm.ssrc_for(100.7)]
+    sup.note_audio(st, bytes(320), 100)
+    assert st.silent_since == 100
+    sup.note_audio(st, bytes(320), 105)
+    assert st.silent_since == 100                        # keeps the first moment
+    sup.note_audio(st, bytes(318) + b"\x01\x00", 106)    # one LSB of hiss is not silence
+    assert st.silent_since is None
+
+
+def test_silent_primary_trips_after_the_window_but_a_side_station_does_not(monkeypatch):
+    sup = make_sup(monkeypatch, {96.5: 30.0, 100.7: 20.0})
+    side, primary = sup.stations[fm.ssrc_for(96.5)], sup.stations[fm.ssrc_for(100.7)]
+    sup.note_audio(side, bytes(320), 100)
+    assert sup.silent_primary(100 + fm.SILENT_SEC + 1) is None
+    assert side.silent_logged and side.public(100 + fm.SILENT_SEC + 1)["silent"]
+    sup.note_audio(primary, bytes(320), 200)
+    assert sup.silent_primary(200 + fm.SILENT_SEC - 1) is None
+    assert sup.silent_primary(200 + fm.SILENT_SEC) is primary
+    sup.note_audio(primary, b"\x05\x00" * 160, 300)
+    assert sup.silent_primary(400) is None and not primary.public(400)["silent"]

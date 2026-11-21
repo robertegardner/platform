@@ -549,8 +549,10 @@ echo "==> fm-multi (several FM stations from one dx-R2 slice; opt-in, see fm-mod
 # it, `fm-mode single` goes back to sdr-fm@active. The two units Conflict
 # (one client per device), so starting either stands the other down.
 KA9Q_COMMIT=095ab864c4c76a53dd15620452ed919ebfc45fad
-if [ -f "/opt/ka9q/.platform-built-$KA9Q_COMMIT" ]; then
-  echo "    ka9q-radio $KA9Q_COMMIT already built - keeping it"
+# Bump the suffix whenever the platform patches below change: it forces a rebuild.
+KA9Q_BUILD="$KA9Q_COMMIT-p2"
+if [ -f "/opt/ka9q/.platform-built-$KA9Q_BUILD" ]; then
+  echo "    ka9q-radio $KA9Q_BUILD already built - keeping it"
 else
   apt-get install -y -qq --no-install-recommends build-essential pkg-config git \
     libfftw3-dev libopus-dev libogg-dev libiniparser-dev libusb-1.0-0-dev libbsd-dev \
@@ -572,6 +574,29 @@ new = ("  char const *sa_text = getenv(\"SOAPY_STREAM_ARGS\");\n"
 assert s.count(old) == 1, "ka9q soapy.c changed upstream - re-derive the stream-args patch"
 open(p, "w").write(s.replace(old, new))
 PATCHEOF
+  # Platform patch 2 (2026-11-21): the stereo decoder normalises the pilot with
+  # pilot^2/|pilot|^2. One exactly-zero pilot sample (filter start-up) is 0/0 =
+  # NaN, which enters the de-emphasis IIR state and stays there: that channel
+  # then sends all-zero audio until radiod restarts (seen on 96.3/96.5, random
+  # per start). Guard the division and never let a non-finite value live in
+  # the filter state.
+  python3 - "$tmp/ka9q-radio/src/wfm.c" <<'PATCHEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+for old, new in (
+    ("float complex const subc_phasor = (pilot_phasor * pilot_phasor) / cnrmf(pilot_phasor);",
+     "float const pilot_norm = cnrmf(pilot_phasor); "
+     "float complex const subc_phasor = pilot_norm > 0 ? (pilot_phasor * pilot_phasor) / pilot_norm : 0;"),
+    ("s = stereo_deemph += fm_rate * (fm_gain * s - stereo_deemph);",
+     "{ stereo_deemph += fm_rate * (fm_gain * s - stereo_deemph); "
+     "if(!isfinite(crealf(stereo_deemph)) || !isfinite(cimagf(stereo_deemph))) stereo_deemph = 0; "
+     "s = stereo_deemph; }"),
+):
+    assert s.count(old) == 1, "ka9q wfm.c changed upstream - re-derive the stereo NaN patch"
+    s = s.replace(old, new)
+open(p, "w").write(s)
+PATCHEOF
   ( cd "$tmp/ka9q-radio/src" && make -j2 prefix=/opt/ka9q confdir=/opt/ka9q/etc \
       localstatedir=/opt/ka9q/var ENABLE_SOAPY=1 radiod soapy.so tune ) > "$tmp/build.log" 2>&1 \
     || { tail -30 "$tmp/build.log"; echo "    WARN: ka9q-radio build failed (fm-multi unavailable; the rest continues)"; }
@@ -583,8 +608,8 @@ PATCHEOF
     install -m 0644 "$tmp/ka9q-radio/src/soapy.so" /opt/ka9q/lib/ka9q-radio/soapy.so
     cp -r "$tmp/ka9q-radio/share/." /opt/ka9q/share/ka9q-radio/
     rm -f /opt/ka9q/.platform-built-*
-    touch "/opt/ka9q/.platform-built-$KA9Q_COMMIT"
-    echo "    ka9q-radio $KA9Q_COMMIT built into /opt/ka9q"
+    touch "/opt/ka9q/.platform-built-$KA9Q_BUILD"
+    echo "    ka9q-radio $KA9Q_BUILD built into /opt/ka9q"
   fi
   rm -rf "$tmp"
 fi
@@ -622,7 +647,8 @@ else
 # FM_MULTI_RDS=all              # all | primary | off
 # Deaf guard: nothing is published until one station shows a carrier.
 # FM_MULTI_DEAF_SNR_DB=8        # best station must reach this; -99 = guard off
-# FM_MULTI_DEAF_TRIES=3         # deaf starts (in 15 min) before falling back to single
+# FM_MULTI_DEAF_TRIES=3         # bad starts (in 15 min) before falling back to single
+# FM_MULTI_SILENT_SEC=20        # primary all-zero audio this long = bad start
 EOF
 fi
 cat > /etc/systemd/system/fm-multi.service <<'EOF'
