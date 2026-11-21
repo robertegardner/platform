@@ -17,7 +17,9 @@ This supervisor:
   * FM-demodulates each raw channel into `redsea | rds_watcher.py` - the same
     RDS tail the single-station chain uses - so the primary still writes
     /run/sdr-streams/now_playing.json and the others now_playing-<mount>.json,
-  * serves the station grid UI and its JSON API.
+  * serves the station grid UI and its JSON API,
+  * pushes each SIDE mount's now-playing line to Icecast as its StreamTitle
+    (/fm.mp3 and /fm-duck.mp3 stay with icy-pusher on the Icecast host).
 
 It exits (systemd restarts it) if radiod dies or the sample stream stops, the
 same contract as the single-station chain. fm-multi.service Conflicts= with
@@ -34,7 +36,9 @@ ntfy). The same check runs while on air.
 Stdlib + numpy. Config: /etc/radio-compute/fm-multi.env (keep-if-absent) and the
 station list /var/lib/radio-compute/fm-multi.json (edited by the UI).
 """
+import base64
 import collections
+import ipaddress
 import json
 import math
 import os
@@ -46,6 +50,9 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
@@ -102,6 +109,13 @@ ICECAST_USER = "source"
 ICECAST_PASS = ENV("ICECAST_PASS", "")
 PUBLIC_BASE = ENV("FM_MULTI_PUBLIC_BASE", "https://icecast.rg2.io")
 LAN_BASE = ENV("FM_MULTI_LAN_BASE", f"http://{ICECAST_HOST}:{ICECAST_PORT}")
+# Where the page gets audio when it is itself served over HTTPS (behind NPM).
+# Empty = the page's own origin: the NPM host forwards /fm* to Icecast, so the
+# <audio> rides that host's Authentik session. The page falls back to
+# PUBLIC_BASE if the same-origin stream does not play.
+PROXIED_BASE = ENV("FM_MULTI_PROXIED_BASE", "").rstrip("/")
+# Side-mount StreamTitle pushes: how often to look for a changed title. 0 = off.
+TITLE_SEC = float(ENV("FM_MULTI_TITLE_SEC", "5"))
 PRIMARY_MOUNT = ENV("FM_MULTI_PRIMARY_MOUNT", "fm.mp3")
 NOW_PLAYING_DIR = ENV("FM_MULTI_NOW_PLAYING_DIR", "/run/sdr-streams")
 RDS_WATCHER = ENV("FM_MULTI_RDS_WATCHER", "/opt/sdr-tuner/rds_watcher.py")
@@ -445,6 +459,81 @@ def encoder_cmd(mount, bitrate):
             "-f", "mp3", f"icecast://{ICECAST_USER}:{ICECAST_PASS}@{ICECAST_HOST}:{ICECAST_PORT}/{mount}"]
 
 
+# ---- now-playing titles on the side mounts ---------------------------------
+def clean_title(text, limit=120):
+    """One printable line: control characters out, whitespace collapsed."""
+    text = "".join(c if c.isprintable() else " " for c in str(text or ""))
+    return " ".join(text.split())[:limit]
+
+
+def title_line(pub):
+    """The StreamTitle for a station, from its public() record: the song when
+    its RDS names one, else the station (given name, call sign + frequency,
+    RDS PS, bare frequency)."""
+    song = " - ".join(x for x in (clean_title(pub.get("artist")), clean_title(pub.get("title"))) if x)
+    if song:
+        return song
+    freq = f"{pub['freq']:.1f}"
+    call = clean_title(pub.get("call"))
+    return (clean_title(pub.get("name")) or (f"{call} {freq}" if call else "")
+            or clean_title(pub.get("ps")) or f"FM {freq}")
+
+
+def push_title(mount, song, opener=None):
+    """Set a mount's StreamTitle through Icecast's metadata endpoint, as the
+    source user that owns the mount. Returns (ok, why): why is None when the
+    mount simply has no source yet (HTTP 400 - try again later), else a short
+    reason. The password travels in the Authorization header only and is never
+    part of anything returned or logged."""
+    qs = urllib.parse.urlencode({"mode": "updinfo", "mount": "/" + mount.lstrip("/"),
+                                 "song": song, "charset": "UTF-8"})
+    req = urllib.request.Request(f"http://{ICECAST_HOST}:{ICECAST_PORT}/admin/metadata?{qs}")
+    req.add_header("Authorization", "Basic " + base64.b64encode(
+        f"{ICECAST_USER}:{ICECAST_PASS}".encode()).decode())
+    try:
+        with (opener or urllib.request.urlopen)(req, timeout=5):
+            return True, None
+    except urllib.error.HTTPError as e:
+        return False, None if e.code == 400 else f"HTTP {e.code}"
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return False, type(e).__name__
+
+
+class TitlePusher:
+    """Keeps each side mount's StreamTitle on its own station's now-playing.
+
+    The primary is skipped: /fm.mp3 (and /fm-duck.mp3, with its commercial
+    marker) are icy-pusher's. A title is pushed only when it changes, or when
+    the mount's encoder is a new process - a reconnected mount has lost its
+    title. A failed push is retried on the next tick and logged once."""
+
+    def __init__(self, push=push_title, say=log):
+        self.push, self.say = push, say
+        self.sent = {}                                   # mount -> (encoder pid, title)
+        self.failing = set()
+
+    def tick(self, stations, now):
+        mounts = set()
+        for st in stations:
+            if st.primary or st.encoder is None:
+                continue
+            mounts.add(st.mount)
+            want = (st.encoder.pid, title_line(st.public(now)))
+            if self.sent.get(st.mount) == want:
+                continue
+            ok, why = self.push(st.mount, want[1])
+            if ok:
+                self.sent[st.mount] = want
+                self.failing.discard(st.mount)
+                self.say(f'title /{st.mount}: "{want[1]}"')
+            elif why and st.mount not in self.failing:
+                self.failing.add(st.mount)
+                self.say(f"title push for /{st.mount} failed ({why}) - will keep trying")
+        for gone in set(self.sent) - mounts:             # a mount that is no longer ours
+            del self.sent[gone]
+        self.failing &= mounts
+
+
 class Supervisor:
     def __init__(self):
         self.lock = threading.Lock()
@@ -513,6 +602,16 @@ class Supervisor:
             threading.Thread(target=self.audio_writer, args=(st,), daemon=True).start()
         self.last_audio = time.time()
         self.phase = "on_air"
+        if TITLE_SEC > 0:
+            threading.Thread(target=self.title_loop, daemon=True).start()
+
+    def title_loop(self):
+        pusher = TitlePusher()
+        while not self.stop.wait(TITLE_SEC):
+            try:
+                pusher.tick(list(self.stations.values()), time.time())
+            except Exception as e:                       # titles must never hurt the audio
+                log(f"title pusher: {type(e).__name__}")
 
     # -- deaf guard
     def best_snr(self):
@@ -680,7 +779,8 @@ class Supervisor:
                              round(self.centre + IF_FRACTION * SAMPRATE / 1e6, 2)],
                 "uptime": int(now - self.started), "outside": self.outside,
                 "phase": self.phase,
-                "public_base": PUBLIC_BASE, "lan_base": LAN_BASE, "stations": sts}
+                "public_base": PUBLIC_BASE, "lan_base": LAN_BASE,
+                "proxied_base": PROXIED_BASE, "stations": sts}
 
     def healthy(self):
         if self.radiod.poll() is not None:
@@ -730,6 +830,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, page(), "text/html; charset=utf-8")
         elif path == "/api/stations":
             self._send(200, SUP.status())
+        elif path == "/api/whoami":
+            self._send(200, auth_context(self.headers, self.client_address[0]))
         else:
             self._send(404, {"error": "not found"})
 
@@ -737,8 +839,9 @@ class Handler(BaseHTTPRequestHandler):
         peer = self.client_address[0]
         if not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
             return self._send(415, {"ok": False, "error": "Content-Type must be application/json"})
-        if not lan_peer(self.headers, peer):
-            return self._send(403, {"ok": False, "error": "LAN only"})
+        if is_forbidden_write("POST", self.headers, peer):
+            return self._send(403, {"ok": False,
+                                    "error": f"off-LAN changes need the {ADMIN_GROUP} group"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n) or b"{}") if 0 <= n <= 65536 else None
@@ -785,13 +888,54 @@ class Handler(BaseHTTPRequestHandler):
         SUP.restart.set()                                # exit; systemd brings up the new set
 
 
-TRUSTED = ("192.168.", "100.", "127.", "10.")
+# ---- access control (spec 2026-10-01-radio-authentik-access; same guard as
+# rf_inventory.py) -------------------------------------------------------------
+# NPMplus sets X-Real-IP to the true client and, for off-LAN requests, forwards
+# Authentik's X-authentik-* identity. LAN/tailnet clients (and direct calls that
+# never touched NPM) are trusted; an off-LAN write needs ADMIN_GROUP.
+WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+ADMIN_GROUP = ENV("ADMIN_GROUP", "homelab-admin")
+# Keep in step with registry/auth.json lan_cidrs (tools/validate_registry.py checks).
+DEFAULT_TRUSTED_CIDRS = (
+    "192.168.6.0/24,192.168.85.0/24,192.168.4.0/24,192.168.15.0/24,"
+    "192.168.152.0/24,192.168.20.0/24,192.168.2.0/24,192.168.3.0/24,"
+    "192.168.10.0/24,100.64.0.0/10,127.0.0.0/8")
+TRUSTED_NETS = tuple(
+    ipaddress.ip_network(c.strip())
+    for c in ENV("TRUSTED_CIDRS", DEFAULT_TRUSTED_CIDRS).split(",") if c.strip())
+# Optional: the reverse proxies allowed to assert X-Real-IP / X-authentik-*.
+# Empty = honour those headers from any peer. Set it to NPM's address and a
+# caller that reaches :8092 directly can no longer forge an identity.
+TRUSTED_PROXIES = tuple(
+    ipaddress.ip_network(c.strip())
+    for c in ENV("TRUSTED_PROXIES", "").split(",") if c.strip())
 
 
-def lan_peer(headers, peer):
-    """Writes are LAN-only. Behind NPM the real client is X-Real-IP."""
-    ip = (headers.get("X-Real-IP") or "").strip() or peer or ""
-    return ip.startswith(TRUSTED)
+def _in_nets(ip, nets):
+    try:
+        addr = ipaddress.ip_address(ip or "")
+    except ValueError:
+        return False
+    return any(addr in net for net in nets)
+
+
+def auth_context(headers, peer=None):
+    """Who is asking. peer = the socket's remote address. Fails closed: with no
+    X-Real-IP the caller is judged by its peer address, and with neither it is
+    untrusted."""
+    via_proxy = not TRUSTED_PROXIES or _in_nets(peer, TRUSTED_PROXIES)
+    real_ip = (headers.get("X-Real-IP") or "").strip() if via_proxy else ""
+    user = (headers.get("X-authentik-username") or "") if via_proxy else ""
+    groups = ([g for g in (headers.get("X-authentik-groups") or "").split("|") if g]
+              if via_proxy else [])
+    real_ip = real_ip or (peer or "")
+    trusted = _in_nets(real_ip, TRUSTED_NETS)
+    return {"real_ip": real_ip, "user": user, "groups": groups,
+            "trusted": trusted, "admin": trusted or ADMIN_GROUP in groups}
+
+
+def is_forbidden_write(method, headers, peer=None):
+    return method.upper() in WRITE_METHODS and not auth_context(headers, peer)["admin"]
 
 
 def main():
