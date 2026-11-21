@@ -470,6 +470,14 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   pilot and flips payload type as the pilot comes and goes; `fm_multi.py` works out
   channels per payload type from the RTP timestamps and doubles mono packets (fed as
   stereo they played at double speed - that, not the squelch, was the "half rate" audio).
+- **NWR001 (NOAA `/wx.mp3`) lives on poolpi (192.168.6.63) since 2026-11-21**, not
+  sdr-indoor: it kept dropping off beelink's USB port 1-3 and would not re-enumerate.
+  `module.pi_source_poolpi` (`modules/pi-source`, bare metal) runs
+  `sdr-source@nooelec-nwr` on the same port 55006 and restarts it only when its unit/env
+  changed; the client address is `SOAPY_ARGS` in the keep-if-absent
+  `/etc/radio-compute/wx-test.env` on .84. When `/wx.mp3` is down, look at poolpi first.
+  poolpi has no dongle-wedge watchdog (sdr-indoor's `indoor-sdr-watch` did not move) and
+  is not in `module.observability`. Older notes that say "NWR001 on sdr-indoor" are history.
 - **A healthy mount can still be pure static.** 2026-11-20: the NWR whip lost the
   transmitter (carrier ~6 dB over the floor) and `/wx.mp3` was FM hiss for hours with
   every watchdog green — no SAME burst could have decoded. `wx_alert.py` now runs a

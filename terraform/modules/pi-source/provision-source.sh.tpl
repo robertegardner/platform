@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Serve this Pi's registry dongles over SoapyRemote: one sdr-source@<id> per
+# device on its registry port. The CLIENT selects the dongle with
+# remote:driver=rtlsdr + remote:serial=..., so the server needs no device config.
+#
+# Re-run safe, and quiet on a live stream: packages install only if absent, env
+# files are keep-if-absent, and a source is restarted ONLY when its unit or env
+# changed or it is not running (a restart drops the consumer's stream).
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+need=""
+for p in soapyremote-server soapysdr-module-rtlsdr soapysdr-tools; do
+  dpkg -s "$p" >/dev/null 2>&1 || need="$need $p"
+done
+if [ -n "$need" ]; then
+  echo "==> apt install:$need"
+  apt-get update -qq
+  # shellcheck disable=SC2086
+  apt-get install -y -qq --no-install-recommends $need >/dev/null
+else
+  echo "==> SoapyRemote server + RTL module already installed"
+fi
+# The Debian package ships its own catch-all server unit on the default port; we
+# run one server per device on the registry port instead.
+systemctl disable --now SoapySDRServer.service >/dev/null 2>&1 || true
+
+SERVER_BIN=$(command -v SoapySDRServer || true)
+[ -n "$${SERVER_BIN}" ] || { echo "FATAL: SoapySDRServer not found after install"; exit 1; }
+
+changed=""
+mkdir -p /etc/sdr-source
+%{ for id, dev in devices ~}
+if [ -f /etc/sdr-source/${id}.env ]; then
+  echo "    /etc/sdr-source/${id}.env exists - keeping it"
+else
+  cat > /etc/sdr-source/${id}.env <<'ENVEOF'
+# Source server config for device '${id}' (rendered from the device registry).
+# SOAPY_SERIAL is documentary (the CLIENT selects by remote:serial=...).
+SOAPY_PORT=${dev.port}
+SOAPY_SERIAL=${dev.serial}
+ENVEOF
+  changed="yes"
+  echo "    wrote /etc/sdr-source/${id}.env (port ${dev.port}, serial ${dev.serial})"
+fi
+%{ endfor ~}
+
+unit=/etc/systemd/system/sdr-source@.service
+new_unit="$(mktemp)"
+cat > "$new_unit" <<'UNITEOF'
+[Unit]
+Description=SoapyRemote source server for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/sdr-source/%i.env
+ExecStart=__SERVER_BIN__ --bind=0.0.0.0:$${SOAPY_PORT}
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+sed -i "s#__SERVER_BIN__#$${SERVER_BIN}#" "$new_unit"
+if cmp -s "$new_unit" "$unit"; then
+  echo "    sdr-source@.service unchanged"
+else
+  install -m 0644 "$new_unit" "$unit"
+  systemctl daemon-reload
+  changed="yes"
+  echo "    sdr-source@.service written"
+fi
+rm -f -- "$new_unit"
+
+%{ for id, dev in devices ~}
+systemctl enable sdr-source@${id} >/dev/null 2>&1
+if [ -n "$changed" ] || ! systemctl is-active --quiet sdr-source@${id}; then
+  systemctl restart sdr-source@${id}
+  echo "    sdr-source@${id} restarted (port ${dev.port})"
+else
+  echo "    sdr-source@${id} running, nothing changed - left alone"
+fi
+%{ endfor ~}
+
+echo "==> dongles visible to SoapySDR"
+SoapySDRUtil --find="driver=rtlsdr" 2>/dev/null | grep -E "serial" || echo "    (none - is the dongle plugged in?)"
+echo "==> provisioning complete"

@@ -847,7 +847,7 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 # 2026-07-11: HF+ NOAA RETIRED — HF+ is now the YouLoop/AM receiver. NOAA moved to
-# the indoor whip (NWR001 on sdr-indoor), which publishes the canonical /wx.mp3 via
+# the indoor whip (NWR001 - on poolpi since 2026-11-21, was sdr-indoor), which publishes the canonical /wx.mp3 via
 # the wx-test-stream chain provisioned just below. wx-stream is kept (rollback) but
 # DISABLED and inert (never-met Condition) so it can't re-grab /wx.mp3.
 # Revive HF+ NOAA: touch /etc/radio-compute/hfplus-noaa-enabled.
@@ -861,14 +861,15 @@ systemctl stop wx-stream.service >/dev/null 2>&1 || true
 
 echo "==> wx-test-stream — the DEDICATED NOAA (indoor whip -> canonical /wx.mp3)"
 # 2026-07-11: promoted from audition to production (HF+ wx-stream retired above).
-# NWR001 (Nooelec v5) on the 162.5 whip in the sdr-indoor LXC (.90), served over
+# NWR001 (Nooelec v5) on the 162.5 whip, on poolpi (.63; sdr-indoor .90 until 2026-11-21), served over
 # rtl_tcp :55006. RTL2832 has no legal rate in 300-900k -> 960k decimated by 20.
 # Reuses the same noaa_stream.py as wx-stream (shipped above).
 if [ -f /etc/radio-compute/wx-test.env ]; then
   echo "    wx-test.env exists - keeping it"
 else
   cat > /etc/radio-compute/wx-test.env <<'EOF'
-# Dedicated NOAA Weather Radio: indoor 162.5 whip (NWR001 on sdr-indoor .90) -> /wx.mp3.
+# Dedicated NOAA Weather Radio: indoor 162.5 whip (NWR001 on poolpi .63 since
+# 2026-11-21; was sdr-indoor .90) -> /wx.mp3.
 WX_FREQ=162550000
 WX_GAIN=32
 WX_HW_RATE=960000
@@ -877,7 +878,7 @@ MOUNT=wx.mp3
 ICECAST_HOST=${icecast_host}
 ICECAST_PORT=${icecast_port}
 ICECAST_PASS=${icecast_source_password}
-SOAPY_ARGS=driver=remote,remote=tcp://192.168.6.90:55006,remote:driver=rtlsdr,remote:serial=NWR001
+SOAPY_ARGS=driver=remote,remote=tcp://192.168.6.63:55006,remote:driver=rtlsdr,remote:serial=NWR001
 EOF
   chmod 0640 /etc/radio-compute/wx-test.env
   chown root:radio /etc/radio-compute/wx-test.env 2>/dev/null || true
@@ -897,7 +898,7 @@ EOF
 chmod +x /opt/sdr-tuner/wx-test-stream.sh
 cat > /etc/systemd/system/wx-test-stream.service <<'EOF'
 [Unit]
-Description=NOAA Weather Radio (indoor whip via sdr-indoor -> /wx.mp3)
+Description=NOAA Weather Radio (NWR001 whip via poolpi -> /wx.mp3)
 After=network-online.target
 Wants=network-online.target
 [Service]

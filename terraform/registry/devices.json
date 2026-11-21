@@ -111,9 +111,9 @@
       "usb_controller": "poolpi-pi4"
     },
     "nooelec-nwr": {
-      "_comment": "Nooelec NESDR SMArt v5 (RTL2838/R820T, EEPROM serial BURNED to NWR001 2026-07-04, ex-22012952) AUDITIONING indoors on beelink-proxmox's USB, inside the sdr-indoor LXC (908/.90, modules/indoor-acquisition) \u2014 its 2026-07-01 death on goes.srvr was USB-level in the hot outdoor box, so a cool indoor port is the health verdict: flaky here = bad dongle (the RTL v4 inherits this role), stable = heat was the killer. Audition so far: clean (0 ppm loss @ 2.4 Msps). NOTE the RTL only re-reads its EEPROM serial on a VBUS power cycle \u2014 beelink's ports can't switch power (no PPPS, port/disable doesn't cut VBUS), so a serial change needs a PHYSICAL replug. Antenna = the NEW 162.5 MHz quarter-wave whip (KXI93 21 dB SNR once the SMA was seated \u2014 an open SMA reads ~2 dB with a phantom birdie at 162.475; sanity-check antenna presence via broadcast-FM scan). Consumer = radio-compute wx-test-stream, then wx-stream at cutover (noaa_stream.py NBFM 162.550 KXI93 -> /wx.mp3), selecting by remote:driver=rtlsdr + remote:serial. sample_rate note: RTL2832 has NO valid rates in 300k-900k \u2014 the chain runs WX_HW_RATE=960000/WX_DECIM1=20 (the HF+ 384k does NOT port over).",
+      "_comment": "MOVED 2026-11-21 to poolpi.srvr (192.168.6.63, USB 1-1.3; modules/pi-source serves it on the same port 55006): on sdr-indoor it dropped off beelink port 1-3 at 23:36 CST 11-20 and did not re-enumerate after a reseat. HISTORY: Nooelec NESDR SMArt v5 (RTL2838/R820T, EEPROM serial BURNED to NWR001 2026-07-04, ex-22012952) AUDITIONING indoors on beelink-proxmox's USB, inside the sdr-indoor LXC (908/.90, modules/indoor-acquisition) \u2014 its 2026-07-01 death on goes.srvr was USB-level in the hot outdoor box, so a cool indoor port is the health verdict: flaky here = bad dongle (the RTL v4 inherits this role), stable = heat was the killer. Audition so far: clean (0 ppm loss @ 2.4 Msps). NOTE the RTL only re-reads its EEPROM serial on a VBUS power cycle \u2014 beelink's ports can't switch power (no PPPS, port/disable doesn't cut VBUS), so a serial change needs a PHYSICAL replug. Antenna = the NEW 162.5 MHz quarter-wave whip (KXI93 21 dB SNR once the SMA was seated \u2014 an open SMA reads ~2 dB with a phantom birdie at 162.475; sanity-check antenna presence via broadcast-FM scan). Consumer = radio-compute wx-test-stream, then wx-stream at cutover (noaa_stream.py NBFM 162.550 KXI93 -> /wx.mp3), selecting by remote:driver=rtlsdr + remote:serial. sample_rate note: RTL2832 has NO valid rates in 300k-900k \u2014 the chain runs WX_HW_RATE=960000/WX_DECIM1=20 (the HF+ 384k does NOT port over).",
       "present": true,
-      "host": "sdr-indoor",
+      "host": "poolpi.srvr",
       "soapy_args": "driver=rtlsdr",
       "serial": "NWR001",
       "antenna": "single",
@@ -123,12 +123,12 @@
       "domain": "nwr",
       "transport": "soapy-remote",
       "wire_format": "CU8",
-      "endpoint": "tcp://192.168.6.90:55006",
+      "endpoint": "tcp://192.168.6.63:55006",
       "port": 55006,
       "freq_hz": 162550000,
       "sample_rate_default": 1024000,
       "bias_tee": false,
-      "usb_controller": "beelink"
+      "usb_controller": "poolpi"
     },
     "rtl-v4-ais-attic": {
       "_comment": "LIVE 2026-07-11 (runbook below executed; kept for history) \u2014 the RTL v4/AIS001's ATTIC seat, was waiting on the antenna hardware ordered 2026-07-05 (Mini-Circuits ZFSC-2-1B+ 2-way for the Shakespeare 5120, + Nooelec LaNA + 4-way for the discone multicoupler). The basement V4 heard NOTHING in 6+ h; the 5120 is a MARINE VHF antenna (156-162 native) doing FM duty \u2014 its split AIS leg (pre-FM-bandpass) is the best 162 MHz aperture owned. ARRIVAL RUNBOOK: (1) install the 2-way splitter on the 5120 feed AHEAD of the FM bandpass \u2014 bandpass leg -> dx-R2 A as today, new leg -> V4; (2) move the V4 to the attic Pi USB (prefer a port away from the dx-R2's controller \u2014 8 Msps hub budget); (3) flip THIS entry present:true and rtl-v4-ais (sdr-indoor) present:false; (4) rsync + terraform apply -target=module.pi_acquisition -target=module.indoor_acquisition; (5) on .83 edit /etc/scanner-compute/ais.env AIS_SOURCE_HOST=radio.srvr + restart ais.service; (6) verify: rtltcp@rtl-v4-ais-attic active on the Pi, AIS-catcher CPU ~10%, first vessels on ais.rg2.io; (7) update AIS_STATION_NAME + registry/docs. FM sanity check after splitter install: /fm.mp3 still clean (the split costs FM ~3.4 dB \u2014 strong local KGMO shrugs).",
