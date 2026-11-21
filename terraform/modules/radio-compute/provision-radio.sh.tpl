@@ -542,7 +542,7 @@ systemctl enable fm-watch.timer >/dev/null 2>&1 || true
 systemctl start fm-watch.timer || true
 
 echo "==> fm-multi (several FM stations from one dx-R2 slice; opt-in, see fm-mode)"
-# ka9q-radio's radiod channelizes ONE 6 Msps slice with a single shared FFT;
+# ka9q-radio's radiod channelizes ONE 8 Msps slice with a single shared FFT;
 # fm_multi.py supervises it, publishes one Icecast mount per station (the
 # primary stays on /fm.mp3), runs redsea + rds_watcher per station and serves
 # the station-grid UI on :8092. NOT enabled here: `fm-mode multi` switches to
@@ -638,7 +638,8 @@ else
 # /var/lib/radio-compute/fm-multi.json - these two only SEED a fresh install.
 # FM_MULTI_STATIONS=96.3,96.5,96.7,99.3,100.7,100.9
 # FM_MULTI_PRIMARY=100.7
-# FM_MULTI_SAMPRATE=6000000     # 8 Msps does not work with radiod here (2026-11-20)
+# FM_MULTI_SAMPRATE=8000000     # slice width: 8 Msps = ~7.5 MHz (the dx-R2 ceiling on one
+#                              # hub); 6000000 = ~5.6 MHz and ~10% less radiod CPU
 # FM_MULTI_TUNER_AGC=yes       # tuner AGC on, no fixed gain. no = fixed gain, which
 #                              # started deaf 3 times in 4 (2026-11-21)
 # FM_MULTI_GAIN=30             # only used with FM_MULTI_TUNER_AGC=no

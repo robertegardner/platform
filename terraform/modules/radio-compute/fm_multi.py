@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """fm_multi.py — several FM stations at once from ONE wideband dx-R2 stream.
 
-ka9q-radio's `radiod` is the dx-R2's single client. It takes one 6 Msps slice
+ka9q-radio's `radiod` is the dx-R2's single client. It takes one 8 Msps slice
 of the FM band and channelizes it with a single forward FFT shared by every
 station, which is why six stations cost about what one used to. For each
 station it emits two RTP streams on loopback multicast:
@@ -60,7 +60,9 @@ PAGE_FILE = ENV("FM_MULTI_PAGE", os.path.join(os.path.dirname(os.path.abspath(__
 RUN_DIR = ENV("FM_MULTI_RUN_DIR", "/run/fm-multi")
 STATE_FILE = ENV("FM_MULTI_STATE", "/var/lib/radio-compute/fm-multi.json")
 SOAPY_ARGS = ENV("SOAPY_ARGS", "driver=remote,remote=tcp://radio.srvr:55001,remote:driver=sdrplay")
-SAMPRATE = int(ENV("FM_MULTI_SAMPRATE", "6000000"))
+# 8 Msps = a ~7.5 MHz slice, and the dx-R2 ceiling on one USB hub. 6000000 is the
+# lighter fallback (~5.6 MHz, radiod ~73% of a core instead of ~82%).
+SAMPRATE = int(ENV("FM_MULTI_SAMPRATE", "8000000"))
 IF_FRACTION = 0.47                       # radiod's usable half-width, as a fraction of samprate
 ANTENNA = ENV("FM_MULTI_ANTENNA", "Antenna A")
 GAIN = ENV("FM_MULTI_GAIN", "30")
