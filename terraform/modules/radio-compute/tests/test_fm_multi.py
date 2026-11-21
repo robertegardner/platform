@@ -137,3 +137,16 @@ def test_page_has_no_terraform_interpolation():
     html = open(os.path.join(os.path.dirname(__file__), "..", "fm_multi.html")).read()
     assert "${" not in html and "%{" not in html
     assert "/api/stations" in html
+
+
+def test_squelch_can_never_close():
+    conf = fm.radiod_conf([100.7], 98.6)
+    assert "squelch-open = -999" in conf and "squelch-close = -999" in conf
+
+
+def test_either_stream_id_maps_to_the_station():
+    sup = fm.Supervisor.__new__(fm.Supervisor)
+    sup.stations = {fm.ssrc_for(f): f for f in (96.5, 100.7)}
+    assert sup.station_for(100700) == 100.7 and sup.station_for(100701) == 100.7
+    assert sup.station_for(96501) == 96.5
+    assert sup.station_for(100702) is None and sup.station_for(96499) is None
