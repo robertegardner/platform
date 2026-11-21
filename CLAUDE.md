@@ -451,8 +451,14 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   back to single mode. Station list/primary: UI or `/var/lib/radio-compute/fm-multi.json`.
   **8 Msps does NOT work with radiod here** (link + tuner proven clean, radiod outputs
   noise - unexplained), so the slice is 6 Msps = ~5.6 MHz. fm-watch stands down in multi
-  mode: the supervisor exits on a dead radiod / 30 s of no audio, but there is no Pi-source
-  bounce or ntfy escalation for it yet.
+  mode: the supervisor exits on a dead radiod / 30 s of no audio.
+  **radiod can start DEAF** (2026-11-21: 2 of 3 production starts heard no station at all,
+  every mount was hiss for 7 min; cause unknown, and the 8 Msps result may be the same
+  fault). Deaf guard: no mount opens until the best station's raw-channel SNR holds
+  >= `FM_MULTI_DEAF_SNR_DB` (8; noise reads 1-3); a deaf start exits unpublished and
+  retries, and 3 deaf starts in 15 min exit 75 -> `fm-multi-fallback.service` ->
+  `fm-mode fallback` (Pi source bounce, single-station chain, ntfy `sdr-critical`). Same
+  check on air (60 s). radiod's own output is in `journalctl -u fm-multi`.
 - **A healthy mount can still be pure static.** 2026-11-20: the NWR whip lost the
   transmitter (carrier ~6 dB over the floor) and `/wx.mp3` was FM hiss for hours with
   every watchdog green — no SAME burst could have decoded. `wx_alert.py` now runs a

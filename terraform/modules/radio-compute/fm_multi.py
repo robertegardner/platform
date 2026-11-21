@@ -23,6 +23,14 @@ It exits (systemd restarts it) if radiod dies or the sample stream stops, the
 same contract as the single-station chain. fm-multi.service Conflicts= with
 sdr-fm@active: starting either one stands the other down (one client per device).
 
+Deaf guard (2026-11-21): radiod sometimes comes up hearing NO station anywhere
+in the slice (cause unknown) and then every mount is hiss. Nothing is published
+until at least one station shows a real carrier on its raw channel; a deaf start
+exits without ever opening a mount, the unit retries, and after
+FM_MULTI_DEAF_TRIES deaf starts inside FM_MULTI_DEAF_WINDOW it exits with
+EXIT_DEAF, which the unit turns into `fm-mode fallback` (single-station chain +
+ntfy). The same check runs while on air.
+
 Stdlib + numpy. Config: /etc/radio-compute/fm-multi.env (keep-if-absent) and the
 station list /var/lib/radio-compute/fm-multi.json (edited by the UI).
 """
@@ -62,6 +70,19 @@ BITRATE = ENV("FM_MULTI_BITRATE", "128k")
 PRIMARY_BITRATE = ENV("FM_MULTI_PRIMARY_BITRATE", "256k")
 RDS = ENV("FM_MULTI_RDS", "all")         # all | primary | off
 STALL_SEC = int(ENV("FM_MULTI_STALL_SEC", "30"))
+RADIOD_ARGS = ENV("FM_MULTI_RADIOD_ARGS", "-v").split()
+# Deaf guard. The figure is FmDemod.snr_db of the BEST station: pure noise reads
+# about 1-3 dB, a real FM carrier well above 10. Set the threshold to -99 to
+# switch the guard off.
+DEAF_SNR_DB = float(ENV("FM_MULTI_DEAF_SNR_DB", "8"))
+SIGNAL_HOLD = float(ENV("FM_MULTI_SIGNAL_HOLD", "2"))     # s above threshold = signal
+SIGNAL_WAIT = float(ENV("FM_MULTI_SIGNAL_WAIT", "15"))    # s of samples with none = deaf
+SAMPLE_WAIT = float(ENV("FM_MULTI_SAMPLE_WAIT", "45"))    # s for radiod's first samples
+DEAF_SEC = float(ENV("FM_MULTI_DEAF_SEC", "60"))          # on air: this long deaf = exit
+DEAF_TRIES = int(ENV("FM_MULTI_DEAF_TRIES", "3"))
+DEAF_WINDOW = int(ENV("FM_MULTI_DEAF_WINDOW", "900"))
+DEAF_FILE = ENV("FM_MULTI_DEAF_FILE", "/var/lib/radio-compute/fm-multi.deaf")
+EXIT_DEAF = 75                           # fm-multi.service: no restart, OnFailure= fallback
 AUDIO_GROUP = ENV("FM_MULTI_AUDIO_GROUP", "239.84.100.1")
 IQ_GROUP = ENV("FM_MULTI_IQ_GROUP", "239.84.100.3")
 STATUS_GROUP = ENV("FM_MULTI_STATUS_GROUP", "239.84.100.2")
@@ -175,7 +196,9 @@ def radiod_conf(freqs, centre):
     """radiod config: one stereo WFM channel and one raw IQ channel per station."""
     def flist(fs):
         return " ".join(f"{int(round(f * 10)) // 10}m{int(round(f * 10)) % 10}00" for f in fs)
-    rds = "" if RDS == "off" else f"""
+    # Always present, even with RDS off: the raw channel is also the signal meter
+    # the deaf guard reads.
+    rds = f"""
 [iq]
 mode = iq
 data = {IQ_GROUP}
@@ -253,7 +276,7 @@ class FmDemod:
         self.prev = np.complex64(1)
         self.snr_db = None
 
-    def process(self, raw):
+    def process(self, raw, want_mpx=True):
         iq = np.frombuffer(raw, "<i2").astype(np.float32).view(np.complex64)
         if not len(iq):
             return b""
@@ -262,6 +285,8 @@ class FmDemod:
         if mean > 0:
             snr = 10 * math.log10(max(mean * mean / (2 * var), 1e-3)) if var > 0 else 40.0
             self.snr_db = snr if self.snr_db is None else 0.9 * self.snr_db + 0.1 * snr
+        if not want_mpx:
+            return b""
         d = np.empty(len(iq), np.complex64)
         d[0] = iq[0] * np.conj(self.prev)
         d[1:] = iq[1:] * np.conj(iq[:-1])
@@ -312,6 +337,54 @@ def rds_public(d, now):
             "pi": s("pi"), "prog_type": s("prog_type"), "rds": bool(fresh)}
 
 
+# ---- deaf guard ------------------------------------------------------------
+class SignalGate:
+    """Start-up verdict from the best station's SNR: 'ok' once it has stayed at
+    or above the threshold for `hold` seconds, 'deaf' when `wait` seconds of
+    samples have gone by without that. None while undecided or before samples."""
+
+    def __init__(self, threshold=None, hold=None, wait=None):
+        self.threshold = DEAF_SNR_DB if threshold is None else threshold
+        self.hold = SIGNAL_HOLD if hold is None else hold
+        self.wait = SIGNAL_WAIT if wait is None else wait
+        self.first = self.good_since = None
+
+    def update(self, best, now):
+        if best is None:
+            return None
+        if self.first is None:
+            self.first = now
+        if best >= self.threshold:
+            if self.good_since is None:
+                self.good_since = now
+            if now - self.good_since >= self.hold:
+                return "ok"
+        else:
+            self.good_since = None
+        if now - self.first >= self.wait:
+            return "deaf"
+        return None
+
+
+def deaf_strike(now, path=None, window=None):
+    """Record one deaf start and return how many fell inside the window. Kept on
+    disk because every deaf start is a fresh process."""
+    path, window = path or DEAF_FILE, window or DEAF_WINDOW
+    try:
+        with open(path) as f:
+            old = [t for t in json.load(f) if isinstance(t, (int, float))]
+    except (OSError, ValueError, TypeError):
+        old = []
+    strikes = [t for t in old if 0 <= now - t < window] + [now]
+    try:
+        with open(path + ".tmp", "w") as f:
+            json.dump(strikes, f)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        log(f"cannot record the deaf start ({e})")
+    return len(strikes)
+
+
 def encoder_cmd(mount, bitrate):
     return ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
             "-f", "s16le", "-ar", str(AUDIO_RATE), "-ac", "2", "-i", "pipe:0",
@@ -331,6 +404,8 @@ class Supervisor:
         self.last_audio = time.time()
         self.stop = threading.Event()
         self.restart = threading.Event()
+        self.phase = "checking"                          # checking -> on_air
+        self.deaf_since = None
 
     # -- lifecycle
     def start(self):
@@ -351,13 +426,12 @@ class Supervisor:
         env = dict(os.environ, SOAPY_STREAM_ARGS="remote:prot=tcp",
                    PATH=STUB_PATH + ":" + os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"))
         env.pop("ICECAST_PASS", None)
-        self.radiod = subprocess.Popen([RADIOD, conf], env=env, cwd=RUN_DIR,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        # radiod's own output goes to the journal with ours: it is the only
+        # record of what the tuner was told at start-up.
+        self.radiod = subprocess.Popen([RADIOD, *RADIOD_ARGS, conf], env=env, cwd=RUN_DIR)
         log(f"radiod up: centre {self.centre} MHz, {SAMPRATE / 1e6:g} Msps, "
             f"stations {inside}, primary {primary}")
         for st in self.stations.values():
-            st.encoder = self.spawn_encoder(st)
-            threading.Thread(target=self.audio_writer, args=(st,), daemon=True).start()
             try:
                 open(st.np_path, "w").close()           # no stale title from the last run
             except OSError:
@@ -372,8 +446,44 @@ class Supervisor:
                          "FREQ": f"{st.freq:.1f}M", "NOW_PLAYING_PATH": st.np_path})
                 st.redsea.stdout.close()
         threading.Thread(target=self.audio_rx, daemon=True).start()
-        if RDS != "off":
-            threading.Thread(target=self.iq_rx, daemon=True).start()
+        threading.Thread(target=self.iq_rx, daemon=True).start()
+
+    def publish(self):
+        """Open the Icecast mounts. Only called once the signal gate has passed."""
+        for st in self.stations.values():
+            while not st.audio_q.empty():                # drop what queued during the check
+                try:
+                    st.audio_q.get_nowait()
+                except queue.Empty:
+                    break
+            st.encoder = self.spawn_encoder(st)
+            threading.Thread(target=self.audio_writer, args=(st,), daemon=True).start()
+        self.last_audio = time.time()
+        self.phase = "on_air"
+
+    # -- deaf guard
+    def best_snr(self):
+        vals = [s.demod.snr_db for s in self.stations.values() if s.demod.snr_db is not None]
+        return max(vals) if vals else None
+
+    def signal_report(self):
+        return ", ".join(f"{s.freq:.1f}: " + ("-" if s.demod.snr_db is None else f"{s.demod.snr_db:.1f}")
+                         for s in sorted(self.stations.values(), key=lambda s: s.freq)) + " dB"
+
+    def wait_signal(self):
+        """Block until the start-up verdict: ok | deaf | dead | stop."""
+        gate, t0 = SignalGate(), time.time()
+        while True:
+            if self.restart.wait(0.5):
+                return "stop"
+            if self.radiod.poll() is not None:
+                return "dead"
+            now = time.time()
+            verdict = gate.update(self.best_snr(), now)
+            if verdict:
+                return verdict
+            if gate.first is None and now - t0 > SAMPLE_WAIT:
+                return "dead"
 
     @staticmethod
     def spawn_encoder(st):
@@ -469,7 +579,7 @@ class Supervisor:
             if len(st.iq_buf) < batch:
                 continue
             raw, st.iq_buf = bytes(st.iq_buf[:batch]), st.iq_buf[batch:]
-            mpx = st.demod.process(raw)
+            mpx = st.demod.process(raw, want_mpx=st.redsea is not None)
             if st.redsea and st.redsea.poll() is None:
                 try:
                     st.redsea.stdin.write(mpx)
@@ -486,6 +596,7 @@ class Supervisor:
                 "span_mhz": [round(self.centre - IF_FRACTION * SAMPRATE / 1e6, 2),
                              round(self.centre + IF_FRACTION * SAMPRATE / 1e6, 2)],
                 "uptime": int(now - self.started), "outside": self.outside,
+                "phase": self.phase,
                 "public_base": PUBLIC_BASE, "lan_base": LAN_BASE, "stations": sts}
 
     def healthy(self):
@@ -494,6 +605,16 @@ class Supervisor:
         if time.time() - self.last_audio > STALL_SEC:
             return f"no audio from radiod for {STALL_SEC}s"
         return None
+
+    def gone_deaf(self, now):
+        """True once no station has shown a carrier for DEAF_SEC while on air."""
+        best = self.best_snr()
+        if best is None or best >= DEAF_SNR_DB:
+            self.deaf_since = None
+            return False
+        if self.deaf_since is None:
+            self.deaf_since = now
+        return now - self.deaf_since >= DEAF_SEC
 
 
 SUP = None
@@ -601,18 +722,38 @@ def main():
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     code = 0
-    while not SUP.restart.wait(2):
-        if time.time() - SUP.started < 20:               # radiod start-up grace
-            SUP.last_audio = max(SUP.last_audio, SUP.started + 20 - STALL_SEC)
-            if SUP.radiod.poll() is None:
-                continue
-        why = SUP.healthy()
-        if why:
-            log(f"{why} - exiting for a clean unit restart")
-            code = 1
-            break
+    verdict = SUP.wait_signal()
+    if verdict == "ok":
+        log(f"signal check passed ({SUP.signal_report()}) - opening the mounts")
+        SUP.publish()
+        while not SUP.restart.wait(2):
+            why = SUP.healthy()
+            if why:
+                log(f"{why} - exiting for a clean unit restart")
+                code = 1
+                break
+            if SUP.gone_deaf(time.time()):
+                code = deaf_exit(f"on air but no station above {DEAF_SNR_DB:g} dB for {DEAF_SEC:g}s")
+                break
+    elif verdict == "deaf":
+        code = deaf_exit("radiod started deaf, nothing published")
+    elif verdict == "dead":
+        log("radiod exited or sent no samples - exiting for a clean unit restart")
+        code = 1
     SUP.shutdown()
     sys.exit(code)
+
+
+def deaf_exit(why):
+    """Log a deaf verdict, count it, and pick the exit code: 1 = let the unit
+    retry, EXIT_DEAF = stop retrying and fall back to the single-station chain."""
+    n = deaf_strike(time.time())
+    log(f"DEAF: {why} ({SUP.signal_report()}; need {DEAF_SNR_DB:g}). "
+        f"Deaf start {n} of {DEAF_TRIES} in {DEAF_WINDOW // 60} min")
+    if n >= DEAF_TRIES:
+        log("giving up on multi mode - handing FM back to the single-station chain")
+        return EXIT_DEAF
+    return 1
 
 
 if __name__ == "__main__":

@@ -49,7 +49,7 @@ def test_slice_reports_what_does_not_fit():
 def test_radiod_conf_has_audio_and_iq_per_station():
     conf = fm.radiod_conf([96.5, 100.7], 98.6)
     assert 'freq = "96m500 100m700"' in conf
-    assert conf.count('freq = "96m500 100m700"') == (2 if fm.RDS != "off" else 1)
+    assert conf.count('freq = "96m500 100m700"') == 2   # raw channel always: it is the signal meter
     assert "frequency = 98m600" in conf and f"samprate = {fm.SAMPRATE}" in conf
     assert "stereo = yes" in conf and fm.AUDIO_GROUP in conf and fm.IQ_GROUP in conf
     assert "ttl = 0" in conf                             # never leaves loopback
@@ -150,3 +150,89 @@ def test_either_stream_id_maps_to_the_station():
     assert sup.station_for(100700) == 100.7 and sup.station_for(100701) == 100.7
     assert sup.station_for(96501) == 96.5
     assert sup.station_for(100702) is None and sup.station_for(96499) is None
+
+
+# ---- deaf guard (2026-11-21: radiod came up hearing nothing, /fm.mp3 was hiss) ----
+def test_gate_passes_only_after_the_signal_holds():
+    g = fm.SignalGate(threshold=8, hold=2, wait=15)
+    assert g.update(None, 0) is None                     # no samples yet: clock not started
+    assert g.update(20.0, 10) is None
+    assert g.update(20.0, 11) is None
+    assert g.update(20.0, 12) == "ok"
+
+
+def test_gate_calls_noise_deaf_after_the_wait():
+    g = fm.SignalGate(threshold=8, hold=2, wait=15)
+    for t in range(0, 15):
+        assert g.update(1.6, 100 + t) is None            # the figure every station showed
+    assert g.update(1.6, 115) == "deaf"
+
+
+def test_gate_a_blip_does_not_count_as_signal():
+    g = fm.SignalGate(threshold=8, hold=2, wait=15)
+    assert g.update(9.0, 0) is None
+    assert g.update(2.0, 1) is None                      # dropped back: hold restarts
+    assert g.update(9.0, 2) is None
+    assert g.update(9.0, 3) is None
+    assert g.update(9.0, 4) == "ok"
+
+
+def test_gate_can_be_switched_off():
+    g = fm.SignalGate(threshold=-99, hold=0, wait=15)
+    assert g.update(0.5, 0) == "ok"
+
+
+def test_deaf_strikes_count_inside_the_window_only(tmp_path):
+    p = str(tmp_path / "deaf")
+    assert fm.deaf_strike(1000, p, 900) == 1
+    assert fm.deaf_strike(1100, p, 900) == 2
+    assert fm.deaf_strike(1200, p, 900) == 3
+    assert fm.deaf_strike(5000, p, 900) == 1             # the old ones aged out
+    open(p, "w").write("not json")
+    assert fm.deaf_strike(6000, p, 900) == 1
+
+
+def make_sup(monkeypatch, snrs):
+    monkeypatch.setattr(fm, "load_state", lambda: {"primary": 100.7, "stations": []})
+    sup = fm.Supervisor()
+    for f, snr in snrs.items():
+        st = fm.Station(f, "", f == 100.7)
+        st.demod.snr_db = snr
+        sup.stations[fm.ssrc_for(f)] = st
+    return sup
+
+
+def test_best_station_decides(monkeypatch):
+    sup = make_sup(monkeypatch, {96.5: 1.4, 99.3: None, 100.7: 17.0})
+    assert sup.best_snr() == 17.0
+    assert make_sup(monkeypatch, {96.5: None}).best_snr() is None
+    assert "96.5: 1.4" in sup.signal_report() and "99.3: -" in sup.signal_report()
+
+
+def test_on_air_deafness_needs_the_full_minute(monkeypatch):
+    sup = make_sup(monkeypatch, {96.5: 1.4, 100.7: 1.9})
+    assert not sup.gone_deaf(1000)
+    assert not sup.gone_deaf(1000 + fm.DEAF_SEC - 1)
+    assert sup.gone_deaf(1000 + fm.DEAF_SEC)
+    sup.stations[fm.ssrc_for(100.7)].demod.snr_db = 20.0  # one station back = not deaf
+    assert not sup.gone_deaf(2000)
+    assert sup.deaf_since is None
+
+
+def test_nothing_is_published_before_the_gate():
+    """start() must not open a mount; only publish() spawns encoders."""
+    import inspect
+    assert "spawn_encoder" not in inspect.getsource(fm.Supervisor.start)
+    assert "spawn_encoder" in inspect.getsource(fm.Supervisor.publish)
+
+
+def test_radiod_output_is_not_discarded():
+    import inspect
+    assert "DEVNULL" not in inspect.getsource(fm.Supervisor.start).split("redsea")[0]
+
+
+def test_deaf_exit_code_escalates(monkeypatch, tmp_path):
+    monkeypatch.setattr(fm, "DEAF_FILE", str(tmp_path / "deaf"))
+    monkeypatch.setattr(fm, "SUP", make_sup(monkeypatch, {100.7: 1.5}))
+    codes = [fm.deaf_exit("test") for _ in range(fm.DEAF_TRIES)]
+    assert codes == [1] * (fm.DEAF_TRIES - 1) + [fm.EXIT_DEAF]
