@@ -441,6 +441,14 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   `icecast.xml` is guarded by a `platform-managed`
   marker comment (the package ships a default file, so existence alone can't
   gate it).
+- **A healthy mount can still be pure static.** 2026-11-20: the NWR whip lost the
+  transmitter (carrier ~6 dB over the floor) and `/wx.mp3` was FM hiss for hours with
+  every watchdog green — no SAME burst could have decoded. `wx_alert.py` now runs a
+  second ffmpeg reader that classifies 30 s windows by how much the 100 ms level moves
+  (speech 4-7 dB std, static <1): static or silent for 5 min → ntfy `weather-cape` +
+  `sdr-critical` (self-hosted), a line on `wx.rg2.io`, and `quality` in `/api/alert`.
+  Tunables are `WX_QUALITY_*` in `wx-alert.env`. It is an antenna/RF alarm — restarting
+  services does not cure it; measure the carrier with `rtl_power` at the dongle.
 - **A crash-looping unit is `activating`, not `failed` or `active`** — every watchdog
   gate must treat `activating` across several checks as a stall (fm/wx/goes/r2-return
   learned it earlier; op25-watch only on 2026-11-20, after P25 sat dark 5 days behind a
