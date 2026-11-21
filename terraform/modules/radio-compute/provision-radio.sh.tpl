@@ -615,6 +615,7 @@ else
 # FM_MULTI_PRIMARY=100.7
 # FM_MULTI_SAMPRATE=6000000     # 8 Msps does not work with radiod here (2026-11-20)
 # FM_MULTI_GAIN=30
+# FM_MULTI_TUNER_AGC=no        # yes = tuner AGC on, no fixed gain (deaf-start test knob)
 # FM_MULTI_BITRATE=128k         # every station except the primary
 # FM_MULTI_PRIMARY_BITRATE=256k
 # FM_MULTI_RDS=all              # all | primary | off
