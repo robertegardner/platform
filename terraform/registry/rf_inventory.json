@@ -1,7 +1,7 @@
 {
   "_comment": "PHYSICAL RF-layer registry \u2014 antennas, LNAs, filters, splitters, hosts, and the wires between them. Complements terraform/registry/devices.json (the Terraform provisioning contract, which is a flat per-device list and cannot express shared antennas/splitters). SDR nodes reference a device KEY in devices.json; the rf-inventory app flags drift between the two. Edited live at rf.rg2.io (Node-RED-style editor); the phone view is exported to docs/rf-inventory.html. Do NOT hand-merge into devices.json.",
-  "version": 13,
-  "updated": "2026-07-13",
+  "version": 14,
+  "updated": "2026-11-21",
   "hosts": [
     {
       "id": "host-radio",
@@ -43,7 +43,17 @@
       "model": "LXC 908 on beelink-proxmox",
       "role": "indoor USB audition",
       "usb_budget": "privileged LXC, USB passthrough (the one sanctioned privileged CT)",
-      "notes": "NWR001 on the 162.5 whip + DAVIS1 XTR (433/915, unprovisioned) on beelink USB. AIS V4 relocated to radio.srvr (attic hub #2)."
+      "notes": "DAVIS1 XTR (433/915, sdr-fleet) on beelink USB. NWR001 + the 162.5 whip MOVED to poolpi.srvr 2026-11-21 (it kept dropping off beelink port 1-3). AIS V4 relocated to radio.srvr (attic hub #2)."
+    },
+    {
+      "id": "host-poolpi",
+      "name": "poolpi.srvr",
+      "host": "poolpi.srvr",
+      "ip": "192.168.6.63",
+      "model": "Raspberry Pi 4",
+      "role": "T-Mobile WAN monitor + NOAA Weather Radio source",
+      "usb_budget": "throttled=0x0; internal VIA hub on bus1: Quectel RM520N-GL LTE modem on 1-1.1, NWR001 on 1-1.3 (lsusb -t 2026-11-21)",
+      "notes": "Bare-metal Pi (modules/pi-source): serves NWR001 over SoapyRemote :55006 (sdr-source@nooelec-nwr) to radio-compute's /wx.mp3 chain. Wired, wlan0 OFF. No dongle-wedge watchdog here."
     },
     {
       "id": "host-weather",
@@ -118,7 +128,7 @@
       "name": "NWR 162.5 whip",
       "type": "quarter-wave whip",
       "band": "162.550 MHz",
-      "location": "indoor (sdr-indoor)",
+      "location": "indoor (poolpi)",
       "notes": "KXI93; ~21 dB SNR once the SMA is seated."
     },
     {
@@ -476,6 +486,18 @@
       }
     },
     {
+      "id": "n-host-poolpi",
+      "kind": "host",
+      "ref_id": "host-poolpi",
+      "x": 2061,
+      "y": 1470,
+      "ports": {
+        "in": [
+          "bus1"
+        ]
+      }
+    },
+    {
       "id": "n-ant-1090",
       "kind": "antenna",
       "ref_id": "ant-1090",
@@ -744,10 +766,10 @@
       "id": "e22",
       "from_node": "n-sdr-nwr",
       "from_port": "usb",
-      "to_node": "n-host-indoor",
+      "to_node": "n-host-poolpi",
       "to_port": "bus1",
       "link": "usb",
-      "notes": "SoapyRemote :55006 (NWR audition) \u2014 RTL2838 on beelink internal bus1"
+      "notes": "SoapyRemote :55006 (NOAA /wx.mp3 source) \u2014 RTL2838 NWR001 on poolpi USB 1-1.3 (Pi 4 internal bus1 hub, shared with the LTE modem); moved from sdr-indoor 2026-11-21"
     },
     {
       "id": "e23",
