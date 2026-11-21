@@ -22,6 +22,7 @@ WIRE_FORMATS = {"CS16", "CU8", "CS8"}
 GUARD_SOURCES = (
     "terraform/modules/radio-compute/wx_alert.py",
     "terraform/modules/rf-inventory/rf_inventory.py",
+    "terraform/modules/radio-compute/fm_multi.py",
 )
 
 

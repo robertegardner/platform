@@ -113,11 +113,11 @@ input[type=range]{accent-color:var(--accent);width:110px}
 <script>
 (function(){
 var $=function(i){return document.getElementById(i)};
-var au=$('au'),S=null,cur=null,cards={},peaks={},wantPlay=false;
+var au=$('au'),S=null,cur=null,cards={},peaks={},wantPlay=false,ADMIN=true,alt=false;
 var PLAY='<path d="M8 5v14l11-7z"/>',PAUSE='<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(m){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]})}
 function fq(f){return Number(f).toFixed(1)}
-function base(){return location.protocol==='https:'?S.public_base:S.lan_base}
+function base(){return location.protocol!=='https:'?S.lan_base:alt?S.public_base:(S.proxied_base||'')}
 function bars(snr){return snr==null?0:snr>=24?5:snr>=18?4:snr>=12?3:snr>=7?2:snr>=3?1:0}
 function title(s){return s.name||s.ps||s.call||('FM '+fq(s.freq))}
 function nowText(s){
@@ -164,7 +164,7 @@ function paint(){
     if(!s.live)tg+='<span class="tag x">Off air</span>';
     if(s.rds)tg+='<span class="tag r">RDS</span>';
     tg+='<span class="tag">'+esc(s.bitrate)+'</span>';
-    if(!s.primary)tg+='<button class="star" data-f="'+s.freq+'" title="Make this the primary station (/fm.mp3)">Make primary</button>';
+    if(!s.primary&&ADMIN)tg+='<button class="star" data-f="'+s.freq+'" title="Make this the primary station (/fm.mp3)">Make primary</button>';
     var tb=c.querySelector('.tags');if(tb.getAttribute('data-h')!==tg){tb.innerHTML=tg;tb.setAttribute('data-h',tg);
       var st=tb.querySelector('.star');if(st)st.addEventListener('click',function(e){e.stopPropagation();makePrimary(s.freq)})}
     c.classList.toggle('on',cur===s.freq);c.classList.toggle('playing',cur===s.freq&&!au.paused);
@@ -175,7 +175,7 @@ function paint(){
   $('sub').innerHTML='<b>'+S.span_mhz[0].toFixed(1)+' – '+S.span_mhz[1].toFixed(1)+'</b> MHz &middot; <b>'+S.stations.length+'</b> stations from one tuner';
   $('pip').className='pip '+(live===S.stations.length?'ok':'bad');
   $('hl').textContent=live===S.stations.length?'All on air':live+' of '+S.stations.length+' on air';
-  $('foot').textContent=(S.outside&&S.outside.length?'Outside this slice, not served: '+S.outside.map(fq).join(', ')+'. ':'')+'Double-click a station name to rename it.';
+  $('foot').textContent=(S.outside&&S.outside.length?'Outside this slice, not served: '+S.outside.map(fq).join(', ')+'. ':'')+(ADMIN?'Double-click a station name to rename it.':'');
   bar();
 }
 function bar(){
@@ -208,8 +208,9 @@ function makePrimary(f){
   post('/api/primary',{freq:f}).then(function(r){if(!r.ok)alert(r.error||'failed')});
 }
 function rename(f){
+  if(!ADMIN)return;
   var s=station(f),v=prompt('Name for '+fq(f)+' (blank = use the station’s own name)',s.name||'');
-  if(v===null)return;post('/api/name',{freq:f,name:v}).then(poll);
+  if(v===null)return;post('/api/name',{freq:f,name:v}).then(function(r){if(!r.ok)alert(r.error||'failed');poll()});
 }
 function poll(){
   fetch('/api/stations',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
@@ -225,6 +226,11 @@ function poll(){
 $('pb').addEventListener('click',function(){if(cur==null){if(S&&S.stations.length){var p=S.stations.filter(function(s){return s.primary})[0]||S.stations[0];play(p.freq)}}else toggle(cur)});
 $('prev').addEventListener('click',function(){step(-1)});$('next').addEventListener('click',function(){step(1)});
 $('vol').addEventListener('input',function(){au.volume=this.value});
+// behind NPM: a stream that will not play makes the next try (poll, 3 s) use the other base -
+// this origin's /<mount> route, or the public Icecast host when that route is not set up
+au.addEventListener('error',function(){if(location.protocol==='https:'&&S&&S.public_base&&S.public_base!==(S.proxied_base||''))alt=!alt});
+// off-LAN viewers without the admin group can listen but not change anything
+fetch('/api/whoami',{cache:'no-store'}).then(function(r){return r.json()}).then(function(w){ADMIN=!!w.admin;if(S)paint()}).catch(function(){});
 ['play','pause','playing','waiting','error','ended'].forEach(function(ev){au.addEventListener(ev,function(){
   $('pb').classList.toggle('wait',ev==='waiting'||(ev==='play'&&au.readyState<3));if(S)paint()})});
 document.addEventListener('keydown',function(e){

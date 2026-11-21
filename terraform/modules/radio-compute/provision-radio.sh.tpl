@@ -440,6 +440,13 @@ ExecStart=/opt/sdr-tuner/stream.sh
 Restart=always
 RestartSec=5
 RestartPreventExitStatus=78
+# A STOP is not a failure. The main process is the shell pipeline that ends in
+# ffmpeg, and ffmpeg exits 255 when it is signalled, so every stop used to end
+# "Failed with result 'exit-code'". A tune hides that (the unit starts again at
+# once); in multi mode fm-multi's Conflicts= stops this unit for good and it sat
+# in `failed` (PlatformUnitFailed). Restart=always still restarts the unit on
+# an unprompted 255, and the mount watchdog judges the stream, not this code.
+SuccessExitStatus=255
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -650,6 +657,13 @@ else
 # FM_MULTI_DEAF_SNR_DB=8        # best station must reach this; -99 = guard off
 # FM_MULTI_DEAF_TRIES=3         # bad starts (in 15 min) before falling back to single
 # FM_MULTI_SILENT_SEC=20        # primary all-zero audio this long = bad start
+# Now-playing StreamTitle on the side mounts (/fm.mp3 stays with icy-pusher).
+# FM_MULTI_TITLE_SEC=5          # how often to look for a changed title; 0 = off
+# Behind an NPM host (HTTPS): the page plays <its own origin>/<mount>, which the
+# NPM host must forward to Icecast; set a base here to play from somewhere else.
+# FM_MULTI_PROXIED_BASE=
+# TRUSTED_PROXIES=              # NPM's address: only it may assert X-Real-IP /
+#                              # X-authentik-* (empty = any peer may)
 EOF
 fi
 cat > /etc/systemd/system/fm-multi.service <<'EOF'
@@ -706,6 +720,9 @@ put_managed /usr/local/sbin/fm-mode <<'EOF'
 #              fresh Pi source, then single, then an ntfy push
 # The units Conflict, so starting one stops the other; this also moves the
 # boot-time enablement so the choice survives a reboot.
+# The mode that is deliberately off must read `inactive`, never `failed` (the
+# metrics alert on failed units): each switch clears the other unit's old
+# failed state. `fallback` leaves fm-multi's failure showing - that one is real.
 set -u
 single() {
   systemctl disable fm-multi >/dev/null 2>&1
@@ -733,8 +750,11 @@ case "$${1:-status}" in
   multi)
     systemctl disable sdr-fm@active >/dev/null 2>&1
     systemctl enable fm-multi >/dev/null 2>&1
-    systemctl restart fm-multi ;;
-  single) single ;;
+    systemctl restart fm-multi
+    systemctl reset-failed sdr-fm@active >/dev/null 2>&1 ;;
+  single)
+    single
+    systemctl reset-failed fm-multi >/dev/null 2>&1 ;;
   status) ;;
   *) echo "usage: fm-mode multi|single|fallback|status" >&2; exit 2 ;;
 esac
@@ -744,7 +764,12 @@ EOF
 chmod 0755 /usr/local/sbin/fm-mode
 systemctl daemon-reload
 # Converge a RUNNING fm-multi on new code; never start or enable it from here.
-if systemctl is-active --quiet fm-multi; then systemctl restart fm-multi || true; fi
+# While it runs, the single-station unit is off on purpose: clear the failed
+# state its last stop left behind (before SuccessExitStatus=255, see above).
+if systemctl is-active --quiet fm-multi; then
+  systemctl restart fm-multi || true
+  systemctl reset-failed sdr-fm@active >/dev/null 2>&1 || true
+fi
 
 echo "==> band-scan units (oneshot; the tuner admin page triggers these)"
 # fm_scan.py / am_scan.py open the dx-R2 REMOTELY (driver=remote from

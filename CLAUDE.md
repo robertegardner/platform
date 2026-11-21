@@ -470,6 +470,16 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   pilot and flips payload type as the pilot comes and goes; `fm_multi.py` works out
   channels per payload type from the RTP timestamps and doubles mono packets (fed as
   stereo they played at double speed - that, not the squelch, was the "half rate" audio).
+  **Titles:** `fm_multi.py` pushes each SIDE mount's now-playing as its StreamTitle
+  (Icecast `/admin/metadata` with the source login, on change only; `FM_MULTI_TITLE_SEC=0`
+  = off). `/fm.mp3` + `/fm-duck.mp3` stay with icy-pusher on .82. **The mode that is off
+  reads `inactive`, not `failed`:** ffmpeg exits 255 when signalled, so every stop of
+  `sdr-fm@active` used to end `failed` (hidden by the instant restart of a tune, permanent
+  in multi mode) - the unit now has `SuccessExitStatus=255` and `fm-mode multi|single`
+  `reset-failed` the other unit (`fallback` does not: fm-multi giving up stays visible).
+  **Proxy-ready, not proxied:** `:8092` serves `/api/whoami` and guards its POSTs like
+  rf-inventory (off-LAN needs `homelab-admin`); over HTTPS the page plays
+  `<own origin>/<mount>`, so its NPM host must forward `/fm` to Icecast (auth.json `proxy_paths`; steps in the `feat/fm-multi-polish` PR).
 - **NWR001 (NOAA `/wx.mp3`) lives on poolpi (192.168.6.63) since 2026-11-21**, not
   sdr-indoor: it kept dropping off beelink's USB port 1-3 and would not re-enumerate.
   `module.pi_source_poolpi` (`modules/pi-source`, bare metal) runs
