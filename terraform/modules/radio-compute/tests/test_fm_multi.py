@@ -270,3 +270,35 @@ def test_silent_primary_trips_after_the_window_but_a_side_station_does_not(monke
     assert sup.silent_primary(200 + fm.SILENT_SEC) is primary
     sup.note_audio(primary, b"\x05\x00" * 160, 300)
     assert sup.silent_primary(400) is None and not primary.public(400)["silent"]
+
+
+# ---- mono stations (2026-11-21: weak 95.7 came out of radiod in mono, played double speed) ----
+def test_rtp_fields():
+    pkt = struct.pack("!BBHII", 0x80, 80, 7, 4800, 95700) + b"abcd"
+    assert fm.rtp_fields(pkt) == (95700, 80, 7, 4800, b"abcd")
+    assert fm.rtp_fields(b"short") is None
+
+
+def test_mono_packets_are_doubled_and_stereo_passes_through():
+    sn = fm.ChannelSniffer()
+    mono = np.arange(320, dtype="<i2").tobytes()         # 320 frames, 2 bytes each
+    stereo = np.arange(640, dtype="<i2").tobytes()       # 320 frames, 4 bytes each
+    assert sn.to_stereo(80, 1, 0, mono) is None          # type 80 not known yet
+    out = sn.to_stereo(80, 2, 320, mono)
+    assert np.array_equal(np.frombuffer(out, "<i2").reshape(-1, 2)[:, 0], np.arange(320))
+    assert np.array_equal(np.frombuffer(out, "<i2").reshape(-1, 2)[:, 1], np.arange(320))
+    # the pilot appears: radiod switches payload type mid-stream
+    assert sn.to_stereo(78, 3, 640, stereo) is None
+    assert sn.to_stereo(78, 4, 960, stereo) == stereo
+    assert len(sn.to_stereo(80, 5, 1280, mono)) == 1280  # and back: already known, no gap
+
+
+def test_sniffer_ignores_a_lost_packet_and_sequence_wrap():
+    sn = fm.ChannelSniffer()
+    mono = bytes(640)
+    assert sn.to_stereo(80, 10, 0, mono) is None
+    assert sn.to_stereo(80, 12, 640, mono) is None       # seq gap: timestamp delta not trusted
+    assert sn.to_stereo(80, 13, 960, mono) is not None
+    sn = fm.ChannelSniffer()
+    assert sn.to_stereo(78, 0xFFFF, 0xFFFFFF00, bytes(1280)) is None
+    assert sn.to_stereo(78, 0, 0x40, bytes(1280)) == bytes(1280)   # both counters wrapped
