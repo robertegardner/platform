@@ -443,14 +443,14 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   gate it).
 - **Multi-station FM = `fm-multi.service` on .84 (2026-11-21, opt-in).** ka9q-radio's
   `radiod` (built into `/opt/ka9q` from a pinned commit + our SoapyRemote-TCP patch) is the
-  dx-R2's single client on ONE 6 Msps slice; `fm_multi.py` publishes one mount per station
+  dx-R2's single client on ONE 8 Msps slice; `fm_multi.py` publishes one mount per station
   (primary stays `/fm.mp3`, others `/fm-<freq>.mp3`), runs `redsea | rds_watcher.py` per
   station (same `now_playing*.json` files the tuner app reads) and serves the station grid
   on **`http://192.168.6.84:8092`** (no NPM host yet). **`fm-mode multi|single|status`**
   switches; the unit `Conflicts=` `sdr-fm@active`, so an old-UI tune or a band scan drops
   back to single mode. Station list/primary: UI or `/var/lib/radio-compute/fm-multi.json`.
-  The slice is 6 Msps = ~5.6 MHz; 8 Msps also works (2 of 2 starts, radiod ~82% of a core
-  vs ~73%) - the 2026-11-20 "8 Msps is noise" result was the fixed-gain fault below. fm-watch stands down in multi
+  The slice is 8 Msps = ~7.5 MHz (default since 2026-11-21; `FM_MULTI_SAMPRATE=6000000` = ~5.6 MHz,
+  radiod ~73% of a core vs ~82%) - the 2026-11-20 "8 Msps is noise" result was the fixed-gain fault below. fm-watch stands down in multi
   mode: the supervisor exits on a dead radiod / 30 s of no audio.
   **radiod started DEAF with a fixed tuner gain** (2026-11-21: 3 of 4 production starts
   heard no station at all, every mount was hiss for 7 min). With the SDRplay AGC left on

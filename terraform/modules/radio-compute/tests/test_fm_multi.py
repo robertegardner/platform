@@ -46,6 +46,17 @@ def test_slice_reports_what_does_not_fit():
     assert fm.plan_slice([96.3, 96.5, 96.7, 99.3, 100.7, 100.9, 102.9, 103.1], 6_000_000)[2]
 
 
+def test_default_slice_is_8_msps_and_everything_follows_the_rate():
+    assert fm.SAMPRATE == 8_000_000                     # the repo default (no env override in tests)
+    eight = [96.3, 96.5, 96.7, 99.3, 100.7, 100.9, 102.9, 103.1]
+    centre, inside, outside = fm.plan_slice(eight)      # default rate: the set 6 Msps cannot hold
+    assert outside == [] and inside == eight and round(centre * 10) % 2 == 0
+    # the usable half-width scales with the rate: 0.47 * 8 - 0.1 = 3.66 MHz
+    assert fm.plan_slice([96.1, 103.1], 8_000_000)[2] == []       # 7.0 MHz apart fits
+    assert fm.plan_slice([95.9, 103.5], 8_000_000)[2]             # 7.6 MHz apart does not
+    assert "samprate = 8000000" in fm.radiod_conf(inside, centre)
+
+
 def test_radiod_conf_has_audio_and_iq_per_station():
     conf = fm.radiod_conf([96.5, 100.7], 98.6)
     assert 'freq = "96m500 100m700"' in conf
