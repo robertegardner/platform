@@ -618,6 +618,9 @@ else
 # FM_MULTI_BITRATE=128k         # every station except the primary
 # FM_MULTI_PRIMARY_BITRATE=256k
 # FM_MULTI_RDS=all              # all | primary | off
+# Deaf guard: nothing is published until one station shows a carrier.
+# FM_MULTI_DEAF_SNR_DB=8        # best station must reach this; -99 = guard off
+# FM_MULTI_DEAF_TRIES=3         # deaf starts (in 15 min) before falling back to single
 EOF
 fi
 cat > /etc/systemd/system/fm-multi.service <<'EOF'
@@ -628,6 +631,9 @@ Wants=network-online.target
 # One client per device: this and the single-station chain exclude each other.
 Conflicts=sdr-fm@active.service
 StartLimitIntervalSec=0
+# fm_multi.py exits 75 after repeated deaf starts (radiod hearing no station):
+# stop retrying and hand FM back to the single-station chain.
+OnFailure=fm-multi-fallback.service
 
 [Service]
 Type=simple
@@ -642,6 +648,7 @@ Environment=ICECAST_HOST=${icecast_host} ICECAST_PORT=${icecast_port}
 ExecStartPre=/bin/sleep 2
 ExecStart=/usr/bin/python3 /opt/radio-compute/fm_multi.py
 Restart=always
+RestartPreventExitStatus=75
 RestartSec=5
 TimeoutStopSec=15
 CPUWeight=400
@@ -650,26 +657,55 @@ Nice=-5
 [Install]
 WantedBy=multi-user.target
 EOF
+cat > /etc/systemd/system/fm-multi-fallback.service <<'EOF'
+[Unit]
+Description=fm-multi gave up (deaf radiod): back to the single-station FM chain + ntfy
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/radio-compute/fm-multi.env
+ExecStart=/usr/local/sbin/fm-mode fallback
+EOF
 put_managed /usr/local/sbin/fm-mode <<'EOF'
 #!/bin/bash
 # fm-mode multi|single|status - which program owns the dx-R2 for FM.
-#   multi  = fm-multi.service (several stations, UI on :8092)
-#   single = sdr-fm@active    (the classic one-station tuner chain)
+#   multi    = fm-multi.service (several stations, UI on :8092)
+#   single   = sdr-fm@active    (the classic one-station tuner chain)
+#   fallback = what fm-multi-fallback.service runs when fm-multi gives up:
+#              fresh Pi source, then single, then an ntfy push
 # The units Conflict, so starting one stops the other; this also moves the
 # boot-time enablement so the choice survives a reboot.
 set -u
+single() {
+  systemctl disable fm-multi >/dev/null 2>&1
+  systemctl enable sdr-fm@active >/dev/null 2>&1
+  systemctl stop fm-multi
+  systemctl restart sdr-fm@active
+  systemctl start fm-watch.timer
+}
 case "$${1:-status}" in
+  fallback)
+    systemctl stop fm-multi
+    # A source that has just served a failed client is not trusted: bounce it
+    # before the single-station chain attaches (same scoped key as fm-watch).
+    timeout 40 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+      -i "$${FM_WATCH_KEY:-/root/.ssh/id_fm_bounce}" "$${FM_WATCH_PI:-rgardner@radio.srvr}" bounce \
+      || echo "fm-mode: WARN Pi source bounce failed"
+    single
+    topic="$${FM_MULTI_NTFY_TOPIC-sdr-critical}"
+    if [ -n "$topic" ]; then
+      curl -fsS -m 8 -H "Title: FM multi-station mode gave up" -H "Tags: radio,warning" \
+        -H "Priority: high" \
+        -d "ka9q radiod kept starting deaf (no station above the signal threshold), so nothing was published. FM is back on the single-station chain. Evidence: journalctl -u fm-multi on radio-compute. Retry with: fm-mode multi" \
+        "$${FM_MULTI_NTFY_URL:-https://ntfy.bobgardner.org}/$topic" >/dev/null 2>&1 || true
+    fi ;;
   multi)
     systemctl disable sdr-fm@active >/dev/null 2>&1
     systemctl enable fm-multi >/dev/null 2>&1
     systemctl restart fm-multi ;;
-  single)
-    systemctl disable fm-multi >/dev/null 2>&1
-    systemctl enable sdr-fm@active >/dev/null 2>&1
-    systemctl stop fm-multi
-    systemctl restart sdr-fm@active ;;
+  single) single ;;
   status) ;;
-  *) echo "usage: fm-mode multi|single|status" >&2; exit 2 ;;
+  *) echo "usage: fm-mode multi|single|fallback|status" >&2; exit 2 ;;
 esac
 echo "fm-multi: $(systemctl is-active fm-multi) ($(systemctl is-enabled fm-multi 2>/dev/null))"
 echo "sdr-fm@active: $(systemctl is-active sdr-fm@active) ($(systemctl is-enabled sdr-fm@active 2>/dev/null))"
