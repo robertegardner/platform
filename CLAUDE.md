@@ -441,7 +441,11 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   hand-tuned by design: `goes.service` (pi-goes) and p24's readsb rc (pi-adsb).
   `icecast.xml` is guarded by a `platform-managed`
   marker comment (the package ships a default file, so existence alone can't
-  gate it).
+  gate it). Because that file is kept, its passwords can be older than tfvars: the
+  distribution provisioner reads the logins for `fm-duck.env` / `icy-pusher.env` from the
+  RUNNING `icecast.xml` (2026-11-22: rendering them from tfvars 401'd `/fm-duck.mp3` off
+  air). Thebeast's tfvars Icecast passwords do not match the live ones - a fresh source
+  client rendered from tfvars on another host would be refused.
 - **Multi-station FM = `fm-multi.service` on .84 (2026-11-21, opt-in).** ka9q-radio's
   `radiod` (built into `/opt/ka9q` from a pinned commit + our SoapyRemote-TCP patch) is the
   dx-R2's single client on ONE 8 Msps slice; `fm_multi.py` publishes one mount per station
