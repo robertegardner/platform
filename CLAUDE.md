@@ -635,6 +635,11 @@ silently lost this way, incl. the first image; wxsat_notify.py now retries
   (built fresh, not cloned) + LE cert **#77** (empty-meta POST `/api/nginx/certificates`
   — note LE may transiently 500 "Service busy"; retry — then PUT `certificate_id` +
   `ssl_forced`; do NOT clone, which carries the source's cert).
+- `fm.rg2.io` → **192.168.6.84:8092** (the fm-multi station grid, 2026-11-21). NPM host **89** / cert 177
+  (issued in the NPM UI by Cloudflare DNS challenge — the HTTP challenge fails here: Let's Encrypt's
+  secondary validators time out on port 80, and the API needs the Cloudflare token per request).
+  advanced_config carries `proxy_buffering off; proxy_request_buffering off;`; `auth.json` proxies `/fm`
+  (every `/fm*.mp3` mount) to the rack Icecast so the page plays its own origin. Only up in multi mode.
 - `icecast.rg2.io` → 192.168.6.82:8000 (rack Icecast — all public audio). NPM host **39**;
   advanced_config carries `proxy_buffering off; proxy_request_buffering off;` (2026-10-20 —
   without it NPMplus bursts low-bitrate mounts in 5-12 s blocks and browsers stall) plus

@@ -36,3 +36,6 @@ __pycache__/
 
 # local session data (MCP audit log, RF survey captures) — never committed
 logs/
+
+# local credentials (never commit)
+secrets/
