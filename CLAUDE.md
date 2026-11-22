@@ -347,7 +347,8 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   on `<server-vlan-ip>:9100` with the systemd collector (unit states, restart counts,
   timer last-trigger) and the textfile gauge `platform_timer_scheduled` (written each
   minute by `/usr/local/sbin/platform-timers`; 0 = a timer that is active but will
-  never fire again). One host: `terraform apply
+  never fire again, i.e. its state is `elapsed` - a timer caught mid-fire shows no next
+  run for ~150 ms and must not count, which flapped the alert all of 2026-11-21). One host: `terraform apply
   -target='module.observability.null_resource.install["<name>"]'` — it never re-runs
   that host's provisioner. Scrape job `platform_node` + rules
   (`PlatformUnitFailed`, `PlatformServiceRestartLoop`, `PlatformTimerNotScheduled`, …)
