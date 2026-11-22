@@ -13,9 +13,9 @@ locals {
   # compute modules render their client configs from their domain's devices.
   scanner_devices = { for id, d in local.present_devices : id => d if d.domain == "scanner" }
   radio_devices   = { for id, d in local.present_devices : id => d if d.domain == "radio" }
-  # Weather-sat domain (Meteor LRPT) lives on the outdoor ADS-B Pi (p24), served
-  # as rtl_tcp and decoded on the rack — its own domain so it stays out of the
-  # radio-compute device loops.
+  # Weather-sat domain (Meteor LRPT) — its own domain so it stays out of the
+  # radio-compute device loops. EMPTY since the 2026-11-17 decommission: that is
+  # what switches pi_wxsat and radio_compute from provisioning to retiring.
   wxsat_devices = { for id, d in local.present_devices : id => d if d.domain == "wxsat" }
   # GOES geostationary downlink lives on a dedicated Pi (goes.srvr) that DECODES
   # live (SatDump goes_hrit) — its own domain so it stays out of the radio loops.
@@ -73,9 +73,12 @@ module "pi_acquisition" {
   devices = merge(local.radio_devices, local.scanner_devices, local.pi_hosted_extras)
 }
 
-# Tier 1 (extra) — Weather-sat acquisition on the outdoor ADS-B Pi (p24). Bare
-# metal, no container; thin rtl_tcp source for the Nooelec/Meteor dipole. No
-# depends_on the rack: a down decoder is a runtime concern.
+# Tier 1 (extra) — Weather-sat (Meteor LRPT) acquisition. DECOMMISSIONED
+# 2026-11-17: local.wxsat_devices is empty (nooelec-wx is present:false +
+# retired), so the module provisions nothing and instead RETIRES the leftover
+# wxsat-* units (stop + disable only) on each host in var.wxsat_retire_hosts —
+# `-target='module.pi_wxsat.null_resource.retire["<name>"]'`. No apply of this
+# module can re-enable Meteor while the registry says retired.
 module "pi_wxsat" {
   source = "./modules/pi-wxsat"
 
@@ -83,6 +86,7 @@ module "pi_wxsat" {
   ssh_user             = var.wxsat_ssh_user
   ssh_private_key_path = var.ssh_private_key_path
   devices              = local.wxsat_devices
+  retire_hosts         = var.wxsat_retire_hosts
 }
 
 # Tier 1 (extra) — SoapyRemote sources on poolpi (bare metal, no container):

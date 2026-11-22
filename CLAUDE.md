@@ -9,7 +9,21 @@ lives in the sibling repos `radio` (v2) and `scanner` (v2); this repo owns the
 device registry, the source/mount contracts, and the Terraform that stands the
 whole thing up.
 
-## Current state (2026-10-20: home.rg2.io audio fixes; P25 live talkgroup filter LIVE; AIS + Meteor paused; full V2 platform otherwise LIVE)
+## Current state (2026-11-17: Meteor DECOMMISSIONED; AIS paused / not running; P25 live talkgroup filter LIVE; full V2 platform otherwise LIVE)
+
+- **2026-11-17: Meteor LRPT is DECOMMISSIONED (owner) — not paused; do not resume it.** Every
+  Meteor / wxsat / ORBCOMM note further down is history. The registry seat `nooelec-wx` is
+  `present:false` + `retired`, so the `wxsat` domain is empty and the Meteor code RETIRES
+  instead of provisioning: `module.pi_wxsat.null_resource.retire["poolpi"|"radio"]` and
+  `module.radio_compute.null_resource.wxsat_retire[0]` run `wxsat_retire.sh`, which only stops
+  + disables `wxsat-*` units (unit files, env, `/var/lib/wxsat` and the decoded imagery in
+  `.84:/var/lib/sdr-streams/wxsat` stay). **No apply re-enables Meteor** — the old "do not apply
+  `pi_wxsat`" warning is gone. The SmarTee (74111838) is unplugged (on no platform host,
+  2026-11-22); the antenna has been out since 2026-10-04. poolpi (.63) = T-Mobile WAN monitor +
+  the NWR001 `/wx.mp3` source (`module.pi_source_poolpi` — untouched by any of this). The Meteor
+  tile is off `home.rg2.io`; `radio.rg2.io/wxsat` (radio repo) still serves the image archive.
+  **AIS is separate and only PAUSED** (`rtl-v4-ais-attic` `present:false` + `paused`): nothing of
+  it was removed.
 
 - **2026-10-20: home.rg2.io audio fixes (PR #59).** Tile players died ~6 s after play: the
   10 s `/api/dashboard` poll rebuilt every tile with `innerHTML`, replacing the `<audio>`
@@ -44,10 +58,11 @@ whole thing up.
   failed → **move it to hub port 2** on the next attic trip. **Root power for the radio Pi + hubs
   = Attic Camera Flex 2.5G p8** (USW Flex Radio Attic p2 = the Pi only; its p3 = the hub link,
   PoE off).
-  **PAUSED (disabled):** AIS = radio.srvr `rtltcp@rtl-v4-ais-attic` + .83 `ais.service`/
-  `ais-watch.timer`. Meteor (antenna out, placement TBD) = poolpi `wxsat-{scheduler,rtltcp,
-  orbcomm,downtime}`. Resume = `enable --now` the same units. **Do not apply `pi-acquisition` /
-  `pi_wxsat` while paused** (it re-enables them). Detail: `docs/session_notes.md` 2026-10-04.
+  **PAUSED:** AIS = radio.srvr `rtltcp@rtl-v4-ais-attic` (masked; registry `present:false` +
+  `paused`, so `pi-acquisition` no longer re-enables it) — resume steps are in that registry
+  entry. Meteor was paused here too (poolpi `wxsat-{scheduler,rtltcp,orbcomm,downtime}`) and is
+  now **decommissioned — see the 2026-11-17 bullet at the top; do not resume it**. Detail:
+  `docs/session_notes.md` 2026-10-04.
 
 - **2026-10-03: P25 talkgroup labeling LIVE at `ems.rg2.io/archive/talkgroups`** (spec/plan
   `docs/superpowers/{specs,plans}/2026-10-03-p25-talkgroup-labeling*`; merged to main —

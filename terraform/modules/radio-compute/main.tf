@@ -173,3 +173,45 @@ resource "null_resource" "extra_keys" {
     )
   }
 }
+
+# Meteor decommissioned 2026-11-17: with no present wxsat device the provisioner's
+# wxsat block is skipped, which left wxsat-sync.timer (ssh to poolpi every 5 min)
+# and wxsat-live-relay running on the box. This stops + disables them and nothing
+# else: /var/lib/sdr-streams/wxsat (the decoded imagery radio.rg2.io/wxsat serves),
+# /opt/wxsat and wxsat.env stay. Separate from null_resource.provision so retiring
+# Meteor never re-runs the radio provisioner (no FM / NOAA restart):
+#   terraform apply -target='module.radio_compute.null_resource.wxsat_retire[0]'
+# No depends_on / container trigger: like module.observability it only needs SSH.
+locals {
+  wxsat_retire_units  = ["wxsat-sync.timer", "wxsat-sync.service", "wxsat-live-relay.service"]
+  wxsat_retire_script = file("${path.module}/../pi-wxsat/wxsat_retire.sh")
+}
+
+resource "null_resource" "wxsat_retire" {
+  count = local.wxsat_dev == null ? 1 : 0
+
+  triggers = {
+    script_hash = sha256(local.wxsat_retire_script)
+    units       = join(" ", local.wxsat_retire_units)
+  }
+
+  connection {
+    type        = "ssh"
+    host        = var.ip
+    user        = "root"
+    private_key = file(pathexpand(var.ssh_private_key_path))
+    timeout     = "5m"
+  }
+
+  provisioner "file" {
+    content     = local.wxsat_retire_script
+    destination = "/tmp/wxsat-retire.sh"
+  }
+
+  # remote-exec runs WITHOUT set -e — chain so a failure isn't masked as success.
+  provisioner "remote-exec" {
+    inline = [
+      "chmod +x /tmp/wxsat-retire.sh && /tmp/wxsat-retire.sh ${join(" ", local.wxsat_retire_units)} && rm -f /tmp/wxsat-retire.sh",
+    ]
+  }
+}

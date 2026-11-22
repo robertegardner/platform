@@ -46,6 +46,13 @@ def check_devices(reg):
         if d["present"] and d.get("paused"):
             errs.append(f"{where}: present:true and 'paused' are contradictory "
                         f"(a paused device must be present:false or it gets re-enabled)")
+        if d["present"] and d.get("retired"):
+            errs.append(f"{where}: present:true and 'retired' are contradictory "
+                        f"(a decommissioned device must be present:false or its units "
+                        f"get provisioned again)")
+        if d.get("retired") and d.get("paused"):
+            errs.append(f"{where}: 'retired' and 'paused' are contradictory "
+                        f"(paused means it comes back; retired means it does not)")
         if d["present"] and d.get("managed_by"):
             errs.append(f"{where}: present:true and 'managed_by' are contradictory "
                         f"(two owners would both lay down units)")
@@ -153,6 +160,10 @@ def check_rf_inventory(reg, devices):
         if n.get("kind") == "sdr" and n.get("ref_id") not in devices:
             errs.append(f"rf_inventory.json: sdr node {nid} references unknown device "
                         f"{n.get('ref_id')!r}")
+        elif (n.get("kind") == "sdr" and not n.get("staged")
+              and (devices.get(n.get("ref_id")) or {}).get("retired")):
+            errs.append(f"rf_inventory.json: sdr node {nid} draws retired device "
+                        f"{n.get('ref_id')!r} as live (mark the node staged or remove it)")
     eids = set()
     for e in reg.get("edges", []):
         if e.get("id") in eids:

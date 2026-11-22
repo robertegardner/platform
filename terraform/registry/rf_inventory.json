@@ -1,7 +1,7 @@
 {
   "_comment": "PHYSICAL RF-layer registry \u2014 antennas, LNAs, filters, splitters, hosts, and the wires between them. Complements terraform/registry/devices.json (the Terraform provisioning contract, which is a flat per-device list and cannot express shared antennas/splitters). SDR nodes reference a device KEY in devices.json; the rf-inventory app flags drift between the two. Edited live at rf.rg2.io (Node-RED-style editor); the phone view is exported to docs/rf-inventory.html. Do NOT hand-merge into devices.json.",
-  "version": 14,
-  "updated": "2026-11-21",
+  "version": 15,
+  "updated": "2026-11-22",
   "hosts": [
     {
       "id": "host-radio",
@@ -20,10 +20,10 @@
       "host": "goes.srvr",
       "ip": "192.168.6.134",
       "model": "Raspberry Pi 5 (PoE, outdoor)",
-      "role": "GOES + Meteor + AIS",
+      "role": "GOES",
       "draw_w": 9,
       "usb_budget": "throttled=0x0; 2 dongles direct on separate USB2 buses (no hub since 2026-07-12), usb_max_current_enable=1",
-      "notes": "GOES decodes on-Pi (SatDump live). Meteor decode-on-Pi (jittery ~40 Mbps wireless bridge to rack). AIS left 2026-07-11."
+      "notes": "GOES decodes on-Pi (SatDump live). Meteor left 2026-08-23 (to poolpi; decommissioned 2026-11-17). AIS left 2026-07-11."
     },
     {
       "id": "host-p24",
@@ -53,7 +53,7 @@
       "model": "Raspberry Pi 4",
       "role": "T-Mobile WAN monitor + NOAA Weather Radio source",
       "usb_budget": "throttled=0x0; internal VIA hub on bus1: Quectel RM520N-GL LTE modem on 1-1.1, NWR001 on 1-1.3 (lsusb -t 2026-11-21)",
-      "notes": "Bare-metal Pi (modules/pi-source): serves NWR001 over SoapyRemote :55006 (sdr-source@nooelec-nwr) to radio-compute's /wx.mp3 chain. Wired, wlan0 OFF. No dongle-wedge watchdog here."
+      "notes": "Bare-metal Pi (modules/pi-source): serves NWR001 over SoapyRemote :55006 (sdr-source@nooelec-nwr) to radio-compute's /wx.mp3 chain. Wired, wlan0 OFF. sdr-source-watch.timer (1 min) restarts a hung or crash-looping source and usbresets a connected-but-silent dongle; node-exporter metrics via module.observability. The Meteor chain that lived here 2026-08-23 \u2192 2026-10-04 is decommissioned (dongle unplugged, wxsat-* units retired)."
     },
     {
       "id": "host-weather",
@@ -96,8 +96,8 @@
       "name": "Meteor V-dipole",
       "type": "V-dipole",
       "band": "137 MHz",
-      "location": "over the pool (fiberglass diving board), goes.srvr",
-      "notes": "\u226530\u00b0 elevation is the confirmed decode floor here. M2-4 is the reliable target (M2-3 tx antenna is weak)."
+      "location": "out of service since 2026-10-04 (was: over the pool, fiberglass diving board)",
+      "notes": "RETIRED 2026-11-17 (Meteor LRPT decommissioned). \u226530\u00b0 elevation is the confirmed decode floor here. M2-4 is the reliable target (M2-3 tx antenna is weak)."
     },
     {
       "id": "ant-goesdish",
@@ -169,7 +169,7 @@
       "name": "Sawbird+ NOAA",
       "gain_db": 40,
       "powered": "XTR always-on bias-tee",
-      "notes": "Meteor chain. Gain MUST stay AGC on the E4000 \u2014 stacked gain rails the ADC."
+      "notes": "RETIRED 2026-11-17 (Meteor LRPT decommissioned). Meteor chain. Gain MUST stay AGC on the E4000 \u2014 stacked gain rails the ADC."
     },
     {
       "id": "lna-lana",
@@ -388,21 +388,24 @@
       "kind": "antenna",
       "ref_id": "ant-vdipole",
       "x": 1145,
-      "y": 1013
+      "y": 1013,
+      "staged": true
     },
     {
       "id": "n-lna-noaa",
       "kind": "lna",
       "ref_id": "lna-sawbird-noaa",
       "x": 1401,
-      "y": 1069
+      "y": 1069,
+      "staged": true
     },
     {
       "id": "n-sdr-meteor",
       "kind": "sdr",
       "ref_id": "nooelec-wx",
       "x": 1648,
-      "y": 1063
+      "y": 1063,
+      "staged": true
     },
     {
       "id": "n-ant-goesdish",
@@ -720,7 +723,8 @@
       "from_port": "out",
       "to_node": "n-lna-noaa",
       "to_port": "in",
-      "connector": "SMA"
+      "connector": "SMA",
+      "staged": true
     },
     {
       "id": "e13",
@@ -728,7 +732,8 @@
       "from_port": "out",
       "to_node": "n-sdr-meteor",
       "to_port": "in",
-      "connector": "SMA"
+      "connector": "SMA",
+      "staged": true
     },
     {
       "id": "e15",
@@ -952,15 +957,6 @@
       "from_port": "out",
       "to_node": "n-sdr-1",
       "to_port": "in"
-    },
-    {
-      "id": "e-14",
-      "from_node": "n-sdr-meteor",
-      "from_port": "usb",
-      "to_node": "n-host-goes",
-      "to_port": "bus1",
-      "link": "usb",
-      "notes": "rtl_tcp :1234 (Meteor decode on-Pi) \u2014 Meteor XTR (74111838) direct on Pi bus1"
     },
     {
       "id": "e-15",

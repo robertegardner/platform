@@ -3,7 +3,7 @@
 # Each host gets the distro prometheus-node-exporter (systemd + textfile
 # collectors) and the platform-timers gauge script. Deliberately separate from the
 # per-host provisioners: adding metrics must not re-run a host's whole provision
-# (several are stale and one must not be applied while AIS/Meteor are paused), and
+# (several are stale and one must not be applied while AIS is paused), and
 # one host can be (re)done with
 #   terraform apply -target='module.observability.null_resource.install["<name>"]'
 #
