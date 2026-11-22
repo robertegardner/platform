@@ -100,22 +100,49 @@ if [ "$${ICECAST_CONFIG_FRESH}" = "1" ] || ! systemctl is-active icecast2 >/dev/
 fi
 systemctl is-active icecast2
 
+# The logins fm-duck and icy-pusher use come from the icecast.xml THAT IS RUNNING,
+# not from the template variables. icecast.xml is only written when it lacks the
+# platform-managed marker, so the passwords in it can be older than the ones in
+# tfvars - and the two env files below are rewritten on every provision. Rendering
+# them from tfvars took /fm-duck.mp3 off air on 2026-11-22 (401 on every connect).
+# BEGIN ice_xml_value
+ice_xml_value() {  # ice_xml_value <tag> [file] -> the tag's text, XML entities decoded
+  local v
+  v="$(sed -n "s:.*<$1>\(.*\)</$1>.*:\1:p" "$${2:-/etc/icecast2/icecast.xml}" | head -n 1)"
+  [ -n "$v" ] || return 1
+  v="$${v//&lt;/<}"
+  v="$${v//&gt;/>}"
+  v="$${v//&quot;/\"}"
+  v="$${v//&apos;/\'}"
+  local amp='&'               # bash 5.2 reads a bare & in the replacement as "the match"
+  v="$${v//&amp;/"$amp"}"
+  printf '%s' "$v"
+}
+# END ice_xml_value
+ICE_SOURCE_PW="$(ice_xml_value source-password)" || { echo "ERROR: no <source-password> in /etc/icecast2/icecast.xml" >&2; exit 1; }
+ICE_ADMIN_USER="$(ice_xml_value admin-user)" || ICE_ADMIN_USER=admin
+ICE_ADMIN_PW="$(ice_xml_value admin-password)" || { echo "ERROR: no <admin-password> in /etc/icecast2/icecast.xml" >&2; exit 1; }
+if [ "$ICE_SOURCE_PW" != '${source_password}' ] || [ "$ICE_ADMIN_PW" != '${admin_password}' ]; then
+  echo "    NOTE: the running icecast.xml's passwords differ from tfvars - using the running ones."
+  echo "    (Source clients on other hosts keep whatever their own env files hold.)"
+fi
+
 echo "==> fm-duck: server-side talk-ducked relay mount (/fm-duck.mp3)"
 # Decode->classify->gain->re-encode of the local /fm.mp3 so GUI-less network
 # streamers (WiiM) get ducking by URL choice. App + unit + env are
-# deterministic from this template, so they are (re)written every provision —
-# unlike icecast.xml there is no manual state to preserve.
+# (re)written every provision; the one thing not taken from this template is
+# the Icecast login (read from the running icecast.xml, above).
 apt-get install -y -qq ffmpeg python3-numpy
 install -d -m 0755 /opt/fm-duck
 # fm_duck.py is pushed to /tmp by a Terraform file provisioner (see main.tf).
 install -m 0755 /tmp/fm_duck.py /opt/fm-duck/fm_duck.py && rm -f /tmp/fm_duck.py
 
-cat > /etc/fm-duck.env <<'EOF'
-SOURCE_URL=http://127.0.0.1:8000/fm.mp3
-MOUNT_URL=icecast://source:${source_password}@127.0.0.1:8000/fm-duck.mp3
-STATE_FILE=/run/fm-duck/state
-EOF
+touch /etc/fm-duck.env
 chmod 600 /etc/fm-duck.env
+printf '%s\n' \
+  "SOURCE_URL=http://127.0.0.1:8000/fm.mp3" \
+  "MOUNT_URL=icecast://source:$${ICE_SOURCE_PW}@127.0.0.1:8000/fm-duck.mp3" \
+  "STATE_FILE=/run/fm-duck/state" > /etc/fm-duck.env
 
 cat > /etc/systemd/system/fm-duck.service <<'EOF'
 [Unit]
@@ -150,16 +177,16 @@ install -d -m 0755 /opt/icy-pusher
 # icy_pusher.py is pushed to /tmp by a Terraform file provisioner (see main.tf).
 install -m 0755 /tmp/icy_pusher.py /opt/icy-pusher/icy_pusher.py && rm -f /tmp/icy_pusher.py
 
-cat > /etc/icy-pusher.env <<'EOF'
-NOW_PLAYING_URL=https://radio.rg2.io/api/now_playing
-ICECAST_ADMIN=http://127.0.0.1:8000
-ADMIN_USER=admin
-ADMIN_PASS=${admin_password}
-MOUNTS=/fm.mp3 /fm-duck.mp3
-DUCK_STATE_FILE=/run/fm-duck/state
-DUCK_MOUNTS=/fm-duck.mp3
-EOF
+touch /etc/icy-pusher.env
 chmod 600 /etc/icy-pusher.env
+printf '%s\n' \
+  "NOW_PLAYING_URL=https://radio.rg2.io/api/now_playing" \
+  "ICECAST_ADMIN=http://127.0.0.1:8000" \
+  "ADMIN_USER=$${ICE_ADMIN_USER}" \
+  "ADMIN_PASS=$${ICE_ADMIN_PW}" \
+  "MOUNTS=/fm.mp3 /fm-duck.mp3" \
+  "DUCK_STATE_FILE=/run/fm-duck/state" \
+  "DUCK_MOUNTS=/fm-duck.mp3" > /etc/icy-pusher.env
 
 cat > /etc/systemd/system/icy-pusher.service <<'EOF'
 [Unit]
