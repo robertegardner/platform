@@ -141,9 +141,18 @@ variable "pi_ssh_user" {
 
 # --- Weather-sat acquisition node (outdoor ADS-B Pi, p24) ---------------------
 variable "wxsat_host" {
-  description = "Hostname/IP of the Pi hosting the Meteor SmarTee dongle. MOVED to poolpi 2026-08-23 (pool-side = the proven Meteor sky view; goes.srvr keeps the GOES dish). Was goes.srvr 07-12→08-23. Use the IP (thebeast reaches it directly)."
+  description = "Hostname/IP of the Pi hosting the Meteor SmarTee dongle. UNUSED while Meteor is decommissioned (2026-11-17; see wxsat_retire_hosts). MOVED to poolpi 2026-08-23 (pool-side = the proven Meteor sky view; goes.srvr keeps the GOES dish). Was goes.srvr 07-12→08-23. Use the IP (thebeast reaches it directly)."
   type        = string
   default     = "192.168.6.63"
+}
+
+variable "wxsat_retire_hosts" {
+  description = "Pis (name => IP) that still carry wxsat-* units from when they hosted the Meteor chain. While Meteor is decommissioned (no present wxsat device) module.pi_wxsat stops + disables those units there; nothing is deleted. 2026-11-22 survey: poolpi and radio.srvr each still ran wxsat-http + wxsat-prune.timer; goes.srvr was already fully disabled."
+  type        = map(string)
+  default = {
+    poolpi = "192.168.6.63"
+    radio  = "192.168.6.18"
+  }
 }
 
 variable "wxsat_ssh_user" {

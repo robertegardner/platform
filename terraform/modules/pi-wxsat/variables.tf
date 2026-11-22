@@ -22,6 +22,12 @@ variable "devices" {
   type        = any
 }
 
+variable "retire_hosts" {
+  description = "Hosts (name => IP) whose leftover wxsat-* units are stopped + disabled while no wxsat device is present (Meteor decommissioned 2026-11-17). Reached with the same SSH user/key as the wxsat host."
+  type        = map(string)
+  default     = {}
+}
+
 variable "rtltcp_bind" {
   description = "Address rtl_tcp binds on p24 (0.0.0.0 = all LAN interfaces)"
   type        = string

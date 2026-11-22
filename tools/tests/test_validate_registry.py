@@ -46,9 +46,71 @@ class DevicesTest(unittest.TestCase):
             errs = vr.check_devices({"devices": {"a": dev(**{key: "x"})}})
             self.assertTrue(any("contradictory" in e for e in errs), key)
 
+    def test_retired_device_must_not_be_present_or_paused(self):
+        errs = vr.check_devices({"devices": {"a": dev(retired="gone")}})
+        self.assertTrue(any("'retired' are contradictory" in e for e in errs))
+        errs = vr.check_devices({"devices": {"a": dev(present=False, retired="x", paused="y")}})
+        self.assertTrue(any("'retired' and 'paused'" in e for e in errs))
+        self.assertEqual(vr.check_devices({"devices": {"a": dev(present=False, retired="x")}}), [])
+
     def test_unknown_wire_format(self):
         errs = vr.check_devices({"devices": {"a": dev(wire_format="CF32")}})
         self.assertTrue(any("wire_format" in e for e in errs))
+
+
+class DecommissionedStateTest(unittest.TestCase):
+    """Pins what the committed registries say about Meteor (decommissioned
+    2026-11-17) and AIS (paused, not running). Root main.tf builds every module's
+    device set from `present`, so these are what keep an apply from laying the
+    units back down."""
+
+    @classmethod
+    def setUpClass(cls):
+        import json
+        cls.devices = json.loads((vr.REGISTRY / "devices.json").read_text())["devices"]
+        cls.inv = json.loads((vr.REGISTRY / "rf_inventory.json").read_text())
+
+    def test_meteor_seat_is_retired(self):
+        d = self.devices["nooelec-wx"]
+        self.assertIs(d["present"], False)
+        self.assertIn("DECOMMISSIONED", d["retired"])
+        self.assertNotIn("paused", d)
+
+    def test_wxsat_domain_renders_nothing(self):
+        # Empty wxsat domain = pi-wxsat's `provision` is count 0 and its `retire`
+        # (stop + disable) applies; radio-compute skips its wxsat block.
+        live = [k for k, d in self.devices.items() if d["present"] and d["domain"] == "wxsat"]
+        self.assertEqual(live, [])
+
+    def test_no_present_device_on_a_meteor_or_ais_role(self):
+        live = [k for k, d in self.devices.items()
+                if d["present"] and d["role"] in ("meteor-lrpt", "ais")]
+        self.assertEqual(live, [])
+
+    def test_ais_attic_seat_is_paused_not_retired(self):
+        d = self.devices["rtl-v4-ais-attic"]
+        self.assertIs(d["present"], False)
+        self.assertTrue(d["paused"])
+        self.assertNotIn("retired", d)
+
+    def test_poolpi_still_serves_the_weather_radio(self):
+        d = self.devices["nooelec-nwr"]
+        self.assertIs(d["present"], True)
+        self.assertEqual((d["host"], d["port"]), ("poolpi.srvr", 55006))
+
+    def test_meteor_chain_is_not_drawn_live(self):
+        nodes = {n["id"]: n for n in self.inv["nodes"]}
+        for nid in ("n-ant-vdipole", "n-lna-noaa", "n-sdr-meteor"):
+            self.assertTrue(nodes[nid].get("staged"), nid)
+        # the unplugged dongle is wired to no host
+        usb = [e["id"] for e in self.inv["edges"]
+               if e["from_node"] == "n-sdr-meteor" and e.get("link") == "usb"]
+        self.assertEqual(usb, [])
+
+    def test_poolpi_note_no_longer_denies_the_watchdog(self):
+        host = next(h for h in self.inv["hosts"] if h["id"] == "host-poolpi")
+        self.assertNotIn("No dongle-wedge watchdog", host["notes"])
+        self.assertIn("sdr-source-watch", host["notes"])
 
 
 class AuthTest(unittest.TestCase):
@@ -102,6 +164,15 @@ class OtherRegistriesTest(unittest.TestCase):
         errs = vr.check_rf_inventory(reg, {"dx-r2": {}})
         self.assertTrue(any("unknown device" in e for e in errs))
         self.assertTrue(any("missing node" in e for e in errs))
+
+    def test_rf_inventory_retired_device_must_not_be_drawn_live(self):
+        devices = {"gone": {"present": False, "retired": "decommissioned"}}
+        live = {"nodes": [{"id": "n1", "kind": "sdr", "ref_id": "gone"}], "edges": []}
+        self.assertTrue(any("retired device" in e
+                            for e in vr.check_rf_inventory(live, devices)))
+        staged = {"nodes": [{"id": "n1", "kind": "sdr", "ref_id": "gone", "staged": True}],
+                  "edges": []}
+        self.assertEqual(vr.check_rf_inventory(staged, devices), [])
 
     def test_invalid_json_is_reported(self):
         with tempfile.TemporaryDirectory() as d:

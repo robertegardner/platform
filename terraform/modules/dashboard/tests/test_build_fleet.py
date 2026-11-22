@@ -15,7 +15,6 @@ def healthy_domains():
             {"name": "P25", "active": True}, {"name": "ATC", "active": False}]},
         "ais": {"state": "ok", "headline": "2 vessels in view",
                 "metrics": [{"label": "msg/min", "value": "62"}]},
-        "meteor": {"state": "ok", "headline": "METEOR-M2 4 in 30m"},
         "satellite": {"state": "ok", "detail": "12m ago · 40 GB free"},
         "adsb": {"state": "ok", "headline": "31 aircraft"},
     }
@@ -78,12 +77,11 @@ class BuildFleetTest(unittest.TestCase):
     def test_backend_down_rows(self):
         d = healthy_domains()
         d["scanner"] = {"state": "down", "detail": "unreachable"}
-        d["meteor"] = {"state": "down"}
         d["adsb"] = {"state": "down"}
         d["satellite"] = {"state": "down", "detail": "archive empty"}
         t = dashboard.build_fleet(d, now=1000)
         rows = self.rows_by_name(t)
-        for name in ("Airspy R2", "SmarTee 74111838", "RTL 1090+978", "GOES XTR"):
+        for name in ("Airspy R2", "RTL 1090+978", "GOES XTR"):
             self.assertEqual(rows[name]["state"], "down", name)
         self.assertEqual(t["state"], "down")
 
@@ -91,6 +89,15 @@ class BuildFleetTest(unittest.TestCase):
         t = dashboard.build_fleet(healthy_domains(), now=1000)
         rows = self.rows_by_name(t)
         self.assertEqual(rows["Airspy R2"]["detail"], "mode: P25")
+
+    def test_decommissioned_meteor_has_no_row_tile_or_poller(self):
+        # Meteor LRPT was decommissioned 2026-11-17 and its dongle unplugged: a
+        # receiver row that could only ever say "ok" (and a tile predicting
+        # passes nothing will capture) must not come back.
+        t = dashboard.build_fleet(healthy_domains(), now=1000)
+        self.assertFalse([r for r in t["rows"] if "Meteor" in r["role"] or "SmarTee" in r["name"]])
+        self.assertNotIn("meteor", dashboard.POLLERS)
+        self.assertNotIn("meteor", dashboard.PAGE.lower())
 
     def test_missing_domains_never_raise(self):
         t = dashboard.build_fleet({}, now=1000)
