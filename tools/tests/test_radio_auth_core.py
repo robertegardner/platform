@@ -30,7 +30,7 @@ GOES = {"npm_id": 60, "access": "listen",
 class RegistryTest(unittest.TestCase):
     def test_real_registry_loads(self):
         reg = core.load_registry(REGISTRY)
-        self.assertEqual(len(reg["hosts"]), 12)
+        self.assertEqual(len(reg["hosts"]), 13)
         self.assertEqual(reg["hosts"]["scanner.rg2.io"]["access"], "admin")
 
     def test_bad_access_rejected(self):
