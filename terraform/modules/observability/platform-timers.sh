@@ -8,8 +8,10 @@
 # NEXT = n/a). This writes one gauge per admin-installed timer:
 #
 #   platform_timer_scheduled{timer,service}  1 = has a next elapse, or its
-#                                                service is running right now
+#                                                service is running right now, or
+#                                                it is in the middle of firing
 #                                            0 = active but nothing scheduled
+#                                                (timer state "elapsed")
 #
 # Only timers whose unit file lives under /etc/systemd/system are reported (the
 # ones this platform installs); distro timers are left alone. A stopped/disabled
@@ -49,13 +51,27 @@ trap 'rm -f "$tmp"' EXIT
     [ "$state" = "active" ] || continue
     [[ "$fragment" =~ $UNIT_DIR_RE ]] || continue
 
-    # NEXT is "n/a" (older systemd) or "-" (newer) when nothing is scheduled.
+    # NEXT is "n/a" (older systemd) or "-" (newer) when nothing is scheduled. That is
+    # ALSO what every healthy timer shows for ~150 ms each time it fires (timer
+    # "running", service starting), and this script fires in the same systemd wake-up
+    # as the 1-minute watchdog timers - so the list above catches them mid-fire every
+    # single run. By the time we look at the service, a short oneshot has already
+    # finished, which read as "nothing scheduled, nothing running" = 0 for the whole
+    # minute (2026-11-21: wx-watch read 0 for 99% of 12 h and the alert flapped all
+    # day). So the list is only a hint: a timer is called unscheduled only when its
+    # CURRENT state is "elapsed" - active, nothing left to fire - which is the real
+    # failure, and which a firing timer never passes through.
     scheduled=1
     case "${f[0]}" in
       n/a | -)
         case "$("$SYSTEMCTL" is-active "$service" 2>/dev/null)" in
           active | activating) scheduled=1 ;;   # OnUnitInactiveSec re-arms when it exits
-          *) scheduled=0 ;;
+          *)
+            case "$("$SYSTEMCTL" show "$timer" -p SubState --value 2>/dev/null)" in
+              waiting | running) scheduled=1 ;; # it was mid-fire when listed
+              *) scheduled=0 ;;                 # elapsed (or unreadable): nothing will fire
+            esac
+            ;;
         esac
         ;;
     esac
