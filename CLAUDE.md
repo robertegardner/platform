@@ -447,7 +447,7 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   dx-R2's single client on ONE 8 Msps slice; `fm_multi.py` publishes one mount per station
   (primary stays `/fm.mp3`, others `/fm-<freq>.mp3`), runs `redsea | rds_watcher.py` per
   station (same `now_playing*.json` files the tuner app reads) and serves the station grid
-  on **`http://192.168.6.84:8092`** (no NPM host yet). **`fm-mode multi|single|status`**
+  on **`http://192.168.6.84:8092`** (public: `fm.rg2.io`, NPM host 89). **`fm-mode multi|single|status`**
   switches; the unit `Conflicts=` `sdr-fm@active`, so an old-UI tune or a band scan drops
   back to single mode. Station list/primary: UI or `/var/lib/radio-compute/fm-multi.json`.
   The slice is 8 Msps = ~7.5 MHz (default since 2026-11-21; `FM_MULTI_SAMPRATE=6000000` = ~5.6 MHz,
@@ -473,14 +473,16 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   stereo they played at double speed - that, not the squelch, was the "half rate" audio).
   **Titles:** `fm_multi.py` pushes each SIDE mount's now-playing as its StreamTitle
   (Icecast `/admin/metadata` with the source login, on change only; `FM_MULTI_TITLE_SEC=0`
-  = off). `/fm.mp3` + `/fm-duck.mp3` stay with icy-pusher on .82. **The mode that is off
+  = off). `/fm.mp3` + `/fm-duck.mp3` stay with icy-pusher on .82, which re-sends the title
+  when a mount's source reconnects (its `stream_start` in `status-json.xsl` moved - Icecast
+  drops the title with the source). **The mode that is off
   reads `inactive`, not `failed`:** ffmpeg exits 255 when signalled, so every stop of
   `sdr-fm@active` used to end `failed` (hidden by the instant restart of a tune, permanent
   in multi mode) - the unit now has `SuccessExitStatus=255` and `fm-mode multi|single`
   `reset-failed` the other unit (`fallback` does not: fm-multi giving up stays visible).
-  **Proxy-ready, not proxied:** `:8092` serves `/api/whoami` and guards its POSTs like
+  **Proxied as `fm.rg2.io`** (see the NPM proxy map): `:8092` serves `/api/whoami` and guards its POSTs like
   rf-inventory (off-LAN needs `homelab-admin`); over HTTPS the page plays
-  `<own origin>/<mount>`, so its NPM host must forward `/fm` to Icecast (auth.json `proxy_paths`; steps in the `feat/fm-multi-polish` PR).
+  `<own origin>/<mount>`, so its NPM host forwards `/fm` to Icecast (auth.json `proxy_paths`).
 - **NWR001 (NOAA `/wx.mp3`) lives on poolpi (192.168.6.63) since 2026-11-21**, not
   sdr-indoor: it kept dropping off beelink's USB port 1-3 and would not re-enumerate.
   `module.pi_source_poolpi` (`modules/pi-source`, bare metal) runs
