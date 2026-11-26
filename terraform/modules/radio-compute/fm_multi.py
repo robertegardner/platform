@@ -33,6 +33,14 @@ FM_MULTI_DEAF_TRIES deaf starts inside FM_MULTI_DEAF_WINDOW it exits with
 EXIT_DEAF, which the unit turns into `fm-mode fallback` (single-station chain +
 ntfy). The same check runs while on air.
 
+Dead-source guard (2026-11-25): the Pi's SoapySDRServer hung while still
+"active", every radiod start failed to connect, and the unit retried every 8 s
+for 32 hours with FM off the air - a failed connect was never a "deaf" start,
+and fm-watch stands down in multi mode. A start that gets no samples (or a
+radiod that dies on air) now counts too: FM_MULTI_DEAD_TRIES of them inside
+FM_MULTI_DEAF_WINDOW also exit EXIT_DEAF, and the fallback's Pi source bounce
+is the cure for that wedge.
+
 Stdlib + numpy. Config: /etc/radio-compute/fm-multi.env (keep-if-absent) and the
 station list /var/lib/radio-compute/fm-multi.json (edited by the UI).
 """
@@ -96,6 +104,13 @@ DEAF_TRIES = int(ENV("FM_MULTI_DEAF_TRIES", "3"))
 DEAF_WINDOW = int(ENV("FM_MULTI_DEAF_WINDOW", "900"))
 DEAF_FILE = ENV("FM_MULTI_DEAF_FILE", "/var/lib/radio-compute/fm-multi.deaf")
 EXIT_DEAF = 75                           # fm-multi.service: no restart, ExecStopPost= fallback
+# Dead-source guard: starts with no samples at all (source unreachable, radiod
+# crashed). More tries than the deaf guard - a routine restart of the Pi source
+# costs a few 8 s retries and must not end multi mode. 0 = guard off.
+DEAD_TRIES = int(ENV("FM_MULTI_DEAD_TRIES", "10"))
+DEAD_FILE = ENV("FM_MULTI_DEAD_FILE", "/var/lib/radio-compute/fm-multi.dead")
+# One line for `fm-mode fallback` to put in its ntfy push: why multi mode gave up.
+GIVEUP_FILE = ENV("FM_MULTI_GIVEUP_FILE", "/var/lib/radio-compute/fm-multi.giveup")
 # radiod's stereo decoder could latch a channel into all-zero audio at start-up
 # (a NaN in its de-emphasis state; patched in our build, 2026-11-21). Real audio,
 # even hiss, is never exactly zero: this long of it on the primary = bad start.
@@ -958,8 +973,7 @@ def main():
         while not SUP.restart.wait(2):
             why = SUP.healthy()
             if why:
-                log(f"{why} - exiting for a clean unit restart")
-                code = 1
+                code = dead_exit(why)
                 break
             if SUP.gone_deaf(time.time()):
                 code = deaf_exit(f"on air but no station above {DEAF_SNR_DB:g} dB for {DEAF_SEC:g}s")
@@ -972,8 +986,7 @@ def main():
     elif verdict == "deaf":
         code = deaf_exit("radiod started deaf, nothing published")
     elif verdict == "dead":
-        log("radiod exited or sent no samples - exiting for a clean unit restart")
-        code = 1
+        code = dead_exit("radiod exited or sent no samples")
     SUP.shutdown()
     sys.exit(code)
 
@@ -986,9 +999,35 @@ def deaf_exit(why):
     log(f"BAD START: {why} ({SUP.signal_report()}; need {DEAF_SNR_DB:g}). "
         f"Bad start {n} of {DEAF_TRIES} in {DEAF_WINDOW // 60} min")
     if n >= DEAF_TRIES:
-        log("giving up on multi mode - handing FM back to the single-station chain")
-        return EXIT_DEAF
+        return give_up("ka9q radiod kept starting deaf (no station above the signal "
+                       "threshold), so nothing was published.")
     return 1
+
+
+def dead_exit(why):
+    """Log a start (or an on-air run) that ended with no samples, count it, and
+    pick the exit code like deaf_exit: enough of them in the window means the
+    source itself is gone, and only the fallback's Pi source bounce cures that."""
+    if DEAD_TRIES <= 0:
+        log(f"{why} - exiting for a clean unit restart")
+        return 1
+    n = deaf_strike(time.time(), DEAD_FILE)
+    log(f"{why} - exiting for a clean unit restart (dead start {n} of {DEAD_TRIES} "
+        f"in {DEAF_WINDOW // 60} min)")
+    if n >= DEAD_TRIES:
+        return give_up(f"radiod got no samples from the dx-R2 source {n} times in "
+                       f"{DEAF_WINDOW // 60} min (source unreachable or wedged?).")
+    return 1
+
+
+def give_up(reason):
+    log("giving up on multi mode - handing FM back to the single-station chain")
+    try:
+        with open(GIVEUP_FILE, "w") as f:
+            f.write(reason + "\n")
+    except OSError as e:
+        log(f"cannot record the give-up reason ({e})")
+    return EXIT_DEAF
 
 
 if __name__ == "__main__":

@@ -480,6 +480,11 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   retries, and 3 deaf starts in 15 min exit 75 -> `fm-multi-fallback.service` ->
   `fm-mode fallback` (Pi source bounce, single-station chain, ntfy `sdr-critical`). Same
   check on air (60 s). radiod's own output is in `journalctl -u fm-multi`.
+  **A dead SOURCE takes the same exit** (2026-11-26): the Pi's SoapySDRServer :55001 wedged
+  (accept queue full) and fm-multi retried a failed connect every 8 s for 32 h, FM dark, no
+  alert - not a "deaf" start, and fm-watch stands down in multi mode. Now
+  `FM_MULTI_DEAD_TRIES` (10) no-sample starts in 15 min also exit 75 -> fallback, whose Pi
+  source bounce cures the wedge; the ntfy text comes from `fm-multi.giveup`.
   **A station's audio could start as digital silence** (2 of 4 starts, random channels,
   raw channel + RDS fine): radiod's stereo decoder divides by |pilot|^2, and a zero sample
   puts a NaN in its de-emphasis state for good. Our build patches `wfm.c` (patch p2 -
