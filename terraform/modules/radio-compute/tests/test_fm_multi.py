@@ -338,6 +338,46 @@ def test_deaf_exit_code_escalates(monkeypatch, tmp_path):
     assert codes == [1] * (fm.DEAF_TRIES - 1) + [fm.EXIT_DEAF]
 
 
+# ---- dead-source guard (2026-11-25: Pi source wedged, 13,843 restarts, FM dark 32 h) ----
+def dead_env(monkeypatch, tmp_path):
+    monkeypatch.setattr(fm, "DEAF_FILE", str(tmp_path / "deaf"))
+    monkeypatch.setattr(fm, "DEAD_FILE", str(tmp_path / "dead"))
+    monkeypatch.setattr(fm, "GIVEUP_FILE", str(tmp_path / "giveup"))
+
+
+def test_dead_starts_escalate_to_the_fallback(monkeypatch, tmp_path):
+    dead_env(monkeypatch, tmp_path)
+    codes = [fm.dead_exit("radiod exited or sent no samples") for _ in range(fm.DEAD_TRIES)]
+    assert codes == [1] * (fm.DEAD_TRIES - 1) + [fm.EXIT_DEAF]
+    assert "source" in open(fm.GIVEUP_FILE).read()       # fm-mode's ntfy says why
+
+
+def test_a_source_restart_does_not_end_multi_mode():
+    # a routine Pi source restart costs a few 8 s retries
+    assert fm.DEAD_TRIES > fm.DEAF_TRIES and fm.DEAD_TRIES >= 5
+
+
+def test_dead_and_deaf_starts_are_counted_apart(monkeypatch, tmp_path):
+    dead_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(fm, "SUP", make_sup(monkeypatch, {100.7: 1.5}))
+    for _ in range(fm.DEAD_TRIES - 1):
+        assert fm.dead_exit("x") == 1
+    assert fm.deaf_exit("test") == 1                     # first deaf start, not the tenth
+    assert not os.path.exists(fm.GIVEUP_FILE)
+
+
+def test_dead_guard_can_be_switched_off(monkeypatch, tmp_path):
+    dead_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(fm, "DEAD_TRIES", 0)
+    assert [fm.dead_exit("x") for _ in range(30)] == [1] * 30
+
+
+def test_main_counts_every_no_sample_exit():
+    import inspect
+    src = inspect.getsource(fm.main)
+    assert src.count("dead_exit(") == 2 and "code = 1" not in src
+
+
 def test_tuner_agc_knob_drops_the_fixed_gain(monkeypatch):
     assert fm.TUNER_AGC                                  # the default: fixed gain starts deaf
     monkeypatch.setattr(fm, "TUNER_AGC", False)

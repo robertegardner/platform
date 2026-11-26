@@ -656,6 +656,8 @@ else
 # Deaf guard: nothing is published until one station shows a carrier.
 # FM_MULTI_DEAF_SNR_DB=8        # best station must reach this; -99 = guard off
 # FM_MULTI_DEAF_TRIES=3         # bad starts (in 15 min) before falling back to single
+# FM_MULTI_DEAD_TRIES=10        # starts with NO samples (source unreachable/wedged, in
+#                               # 15 min) before the same fallback + Pi source bounce; 0 = off
 # FM_MULTI_SILENT_SEC=20        # primary all-zero audio this long = bad start
 # Now-playing StreamTitle on the side mounts (/fm.mp3 stays with icy-pusher).
 # FM_MULTI_TITLE_SEC=5          # how often to look for a changed title; 0 = off
@@ -704,7 +706,7 @@ WantedBy=multi-user.target
 EOF
 cat > /etc/systemd/system/fm-multi-fallback.service <<'EOF'
 [Unit]
-Description=fm-multi gave up (deaf radiod): back to the single-station FM chain + ntfy
+Description=fm-multi gave up (deaf radiod or dead source): back to the single-station FM chain + ntfy
 
 [Service]
 Type=oneshot
@@ -741,10 +743,12 @@ case "$${1:-status}" in
       || echo "fm-mode: WARN Pi source bounce failed"
     single
     topic="$${FM_MULTI_NTFY_TOPIC-sdr-critical}"
+    why="$(head -c 300 /var/lib/radio-compute/fm-multi.giveup 2>/dev/null)"
+    : "$${why:=ka9q radiod kept starting deaf (no station above the signal threshold), so nothing was published.}"
     if [ -n "$topic" ]; then
       curl -fsS -m 8 -H "Title: FM multi-station mode gave up" -H "Tags: radio,warning" \
         -H "Priority: high" \
-        -d "ka9q radiod kept starting deaf (no station above the signal threshold), so nothing was published. FM is back on the single-station chain. Evidence: journalctl -u fm-multi on radio-compute. Retry with: fm-mode multi" \
+        -d "$why The Pi source was bounced and FM is back on the single-station chain. Evidence: journalctl -u fm-multi on radio-compute. Retry with: fm-mode multi" \
         "$${FM_MULTI_NTFY_URL:-https://ntfy.bobgardner.org}/$topic" >/dev/null 2>&1 || true
     fi ;;
   multi)
