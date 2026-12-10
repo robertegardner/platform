@@ -17,13 +17,14 @@ import pi_source_watch as w  # noqa: E402
 CFG = dict(w.CFG, min_bytes=1_000_000, stalls_to_recover=2, listen_bad_to_recover=2,
            unit_bad_to_recover=3, absent_to_alert=2, absent_remind_runs=360,
            no_client_alert_runs=15, cooldown_sec=600, backoff_sec=3600,
-           give_up_after=3, usb_reset=True)
+           give_up_after=3, usb_reset=True, cpu_max_pct=50, cpu_bad_to_recover=5)
 MB = 1_000_000
 
 
 def obs(**kw):
     o = {"enabled": True, "active": "active", "serial": "NWR001", "usb": "001/004",
-         "listening": True, "accept_q": (0, 100), "client": True, "bytes": 0}
+         "listening": True, "accept_q": (0, 100), "client": True, "bytes": 0,
+         "cpu_usec": None}
     o.update(kw)
     return o
 
@@ -32,9 +33,12 @@ class Runner:
     """Feeds observations one minute apart and collects the actions."""
 
     def __init__(self):
-        self.st, self.now, self.bytes = {}, 1_000_000.0, 0
+        self.st, self.now, self.bytes, self.cpu = {}, 1_000_000.0, 0, 0
 
-    def step(self, flow=None, **kw):
+    def step(self, flow=None, cpu=None, **kw):
+        if cpu is not None:             # percent of one core used this minute
+            self.cpu += int(cpu / 100 * 60e6)
+            kw.setdefault("cpu_usec", self.cpu)
         if flow is not None:            # bytes moved this minute
             self.bytes += flow
             kw.setdefault("bytes", self.bytes)
@@ -50,6 +54,76 @@ def kinds(actions):
 
 def alerts(actions):
     return [a for a in actions if a[0] == "alert"]
+
+
+class CpuTest(unittest.TestCase):
+    """2026-11-27: leaked SoapySDRServer stream threads spun on recv()==0 and
+    pinned poolpi for 3 days while the audio stayed healthy."""
+
+    def test_normal_cpu_never_acts(self):
+        r = Runner()
+        for _ in range(30):
+            self.assertEqual(kinds(r.step(flow=110 * MB, cpu=3)), [])
+
+    def test_spinning_source_is_restarted_although_samples_flow(self):
+        r = Runner()
+        r.step(flow=110 * MB, cpu=3)                      # baseline
+        for _ in range(4):
+            self.assertEqual(kinds(r.step(flow=110 * MB, cpu=100)), [])
+        a = r.step(flow=110 * MB, cpu=100)
+        self.assertEqual(kinds(a), ["restart", "alert"])
+        self.assertIn("of a core", a[-1][2])
+
+    def test_a_short_burst_is_forgiven(self):
+        r = Runner()
+        r.step(flow=110 * MB, cpu=3)
+        for _ in range(10):
+            for pct in (100, 100, 100, 100, 3):
+                self.assertEqual(kinds(r.step(flow=110 * MB, cpu=pct)), [])
+
+    def test_spin_is_caught_with_no_client_connected(self):
+        r = Runner()
+        r.step(client=False, bytes=None, cpu=3)
+        acts = [kinds(r.step(client=False, bytes=None, cpu=400)) for _ in range(5)]
+        self.assertEqual(acts[-1], ["restart", "alert"])
+
+    def test_counter_reset_by_a_restart_is_neutral(self):
+        r = Runner()
+        r.step(flow=110 * MB, cpu=3)
+        for _ in range(5):
+            r.step(flow=110 * MB, cpu=100)                # restarted here
+        r.cpu = 0                                          # fresh cgroup counter
+        for _ in range(20):
+            self.assertNotIn("restart", kinds(r.step(flow=110 * MB, cpu=3)))
+
+    def test_still_spinning_after_restart_waits_for_the_cooldown(self):
+        r = Runner()
+        r.step(flow=110 * MB, cpu=3)
+        restarts = sum("restart" in kinds(r.step(flow=110 * MB, cpu=100))
+                       for _ in range(14))
+        self.assertEqual(restarts, 1)
+
+    def test_unreadable_cpu_or_disabled_check_never_acts(self):
+        r = Runner()
+        for _ in range(10):
+            self.assertEqual(kinds(r.step(flow=110 * MB)), [])
+        r = Runner()
+        with mock.patch.dict(CFG, cpu_max_pct=0):
+            for _ in range(10):
+                self.assertEqual(kinds(r.step(flow=110 * MB, cpu=400)), [])
+
+    def test_unit_cpu_usec_reads_the_cgroup(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        os.makedirs(d + "/system.slice/x.service")
+        with open(d + "/system.slice/x.service/cpu.stat", "w") as fh:
+            fh.write("usage_usec 911132\nuser_usec 389302\nsystem_usec 521830\n")
+        with mock.patch.object(w, "CGROUP_ROOT", d), mock.patch.object(
+                w, "_run", return_value="ControlGroup=/system.slice/x.service\n"):
+            self.assertEqual(w.unit_cpu_usec("x.service"), 911132)
+        with mock.patch.object(w, "CGROUP_ROOT", d), mock.patch.object(
+                w, "_run", return_value="ControlGroup=\n"):
+            self.assertIsNone(w.unit_cpu_usec("x.service"))
 
 
 class FlowTest(unittest.TestCase):
