@@ -112,6 +112,7 @@ else
 # WATCH_COOLDOWN_SEC=600                 # between recoveries
 # WATCH_BACKOFF_SEC=3600                 # ... after 3 that did not cure it
 # WATCH_NO_CLIENT_ALERT_RUNS=15          # minutes with no client before a push; 0 = off
+# WATCH_CPU_MAX_PCT=50                   # of ONE core, on 5 checks -> restart; 0 = off
 # WATCH_USB_RESET=yes                    # no = restart the source only, never usbreset
 EOF
 fi

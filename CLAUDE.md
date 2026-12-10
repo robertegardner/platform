@@ -515,7 +515,9 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   `/etc/radio-compute/wx-test.env` on .84. When `/wx.mp3` is down, look at poolpi first.
   `sdr-source-watch.timer` there (`pi_source_watch.py`, 1 min) restarts a hung/crash-looping
   source, runs stop + `usbreset` x2 + start on a connected-but-silent dongle (10 min cooldown)
-  and pushes `sdr-critical`; a dongle off the bus is alert-only. poolpi is in
+  and pushes `sdr-critical`; it also restarts a source that holds over half a core for 5 checks
+  (`WATCH_CPU_MAX_PCT`) - SoapySDRServer leaks a stream thread per client reconnect that spins on
+  `recv()==0`, and five of them had poolpi thermal-throttling on 2026-11-27 with `/wx.mp3` fine; a dongle off the bus is alert-only. poolpi is in
   `module.observability`. Older notes that say "NWR001 on sdr-indoor" are history.
 - **A healthy mount can still be pure static.** 2026-11-20: the NWR whip lost the
   transmitter (carrier ~6 dB over the floor) and `/wx.mp3` was FM hiss for hours with

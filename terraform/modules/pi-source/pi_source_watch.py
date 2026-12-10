@@ -20,6 +20,12 @@ opening the dongle or connecting to the source (one client per device: sysfs,
   not accepting        unit active but its port is not listening, or the accept
                        queue is full (the hung-SoapySDRServer signature: Recv-Q
                        >= backlog) on 2 checks -> restart.
+  spinning             the unit's CPU time (cgroup cpu.stat) grew by more than
+                       half a core per minute on 5 checks. SoapySDRServer
+                       leaves a stream thread behind when a client drops; the
+                       thread busy-loops on recv()==0, one more per reconnect
+                       (2026-11-27: five of them pinned the Pi into thermal
+                       throttling while the audio stayed fine) -> restart.
   connected, no flow   a client holds ESTABLISHED sockets to the server but TCP
                        bytes_acked grew < 1 MB in a minute (healthy = MB/s), on
                        2 checks -> the wedge ladder: stop, usbreset x2, start.
@@ -70,6 +76,8 @@ CFG = {
     "stalls_to_recover": _int("WATCH_STALLS_TO_RECOVER", 2),
     "listen_bad_to_recover": _int("WATCH_LISTEN_BAD_TO_RECOVER", 2),
     "unit_bad_to_recover": _int("WATCH_UNIT_BAD_TO_RECOVER", 3),
+    "cpu_max_pct": _int("WATCH_CPU_MAX_PCT", 50),          # of ONE core; 0 = off
+    "cpu_bad_to_recover": _int("WATCH_CPU_BAD_TO_RECOVER", 5),
     "absent_to_alert": _int("WATCH_ABSENT_TO_ALERT", 2),
     "absent_remind_runs": _int("WATCH_ABSENT_REMIND_RUNS", 360),
     "no_client_alert_runs": _int("WATCH_NO_CLIENT_ALERT_RUNS", 15),  # 0 = off
@@ -91,7 +99,8 @@ HOST = socket.gethostname()
 #
 # obs keys: enabled (bool), active (systemctl is-active string), serial (str,
 # may be ""), usb ("BBB/DDD" or None), listening (bool), accept_q
-# ((recv_q, backlog) or None), client (bool), bytes (int or None).
+# ((recv_q, backlog) or None), client (bool), bytes (int or None), cpu_usec
+# (the unit's cumulative CPU time, or None when it cannot be read).
 # Actions: ("alert", title, body, priority) | ("restart", why) | ("usb_recover", why)
 
 def decide(prev, obs, now, cfg=None, dev_id="source", host="host"):
@@ -115,7 +124,7 @@ def decide(prev, obs, now, cfg=None, dev_id="source", host="host"):
         actions.append((kind, why))
         st["last_recover"] = now
         st["recoveries"] = n + 1
-        for k in ("stalls", "listen_bad", "unit_bad"):
+        for k in ("stalls", "listen_bad", "unit_bad", "cpu_bad"):
             st[k] = 0
         # "bytes" is kept: the restarted server's sockets count from zero, which
         # reads as "lower than before" = neutral, never as a burst of flow.
@@ -170,6 +179,8 @@ def decide(prev, obs, now, cfg=None, dev_id="source", host="host"):
 
     # 2. Is the unit actually running? `activating` = a crash loop.
     if obs["active"] != "active":
+        st.pop("cpu_usec", None)
+        st["cpu_bad"] = 0
         st["unit_bad"] = st.get("unit_bad", 0) + 1
         actions.append(("log", f"unit is {obs['active']} "
                                f"({st['unit_bad']}/{cfg['unit_bad_to_recover']})"))
@@ -195,7 +206,30 @@ def decide(prev, obs, now, cfg=None, dev_id="source", host="host"):
         return st, actions
     st["listen_bad"] = 0
 
-    # 4. Is a connected client actually being fed?
+    # 4. Is it burning CPU? Serving one RTL costs a few percent of a core; a
+    # leaked stream thread spinning on a closed socket costs a whole one, and
+    # the samples keep flowing, so nothing below would ever notice.
+    cpu, last_cpu, last_ts = obs.get("cpu_usec"), st.get("cpu_usec"), st.get("cpu_ts")
+    if cpu is None:
+        st.pop("cpu_usec", None)
+    else:
+        st["cpu_usec"], st["cpu_ts"] = cpu, now
+    if cfg["cpu_max_pct"] > 0 and None not in (cpu, last_cpu, last_ts) \
+            and now > last_ts and cpu >= last_cpu:     # lower = the unit restarted
+        pct = (cpu - last_cpu) / ((now - last_ts) * 1e6) * 100
+        if pct >= cfg["cpu_max_pct"]:
+            st["cpu_bad"] = st.get("cpu_bad", 0) + 1
+            actions.append(("log", f"source is using {pct:.0f}% of a core "
+                                   f"({st['cpu_bad']}/{cfg['cpu_bad_to_recover']})"))
+            if st["cpu_bad"] >= cfg["cpu_bad_to_recover"] and try_recover(
+                    "restart", f"the source has used {pct:.0f}% of a core for "
+                               f"{st['cpu_bad']} checks (normal is a few percent)"
+                               " - leaked stream threads spinning"):
+                return st, actions
+        else:
+            st["cpu_bad"] = 0
+
+    # 5. Is a connected client actually being fed?
     cur = obs.get("bytes")
     if not obs["client"] or cur is None:
         st["stalls"] = 0
@@ -308,6 +342,16 @@ def unit_pids(unit):
     return pids
 
 
+def unit_cpu_usec(unit):
+    """Cumulative CPU time of the unit's cgroup in microseconds, or None."""
+    out = _run(["systemctl", "show", unit, "-p", "ControlGroup"])
+    cg = out.strip().partition("=")[2]
+    if not cg:
+        return None
+    m = re.search(r"^usage_usec (\d+)$", _read(f"{CGROUP_ROOT}{cg}/cpu.stat"), re.M)
+    return int(m.group(1)) if m else None
+
+
 def parse_established(text):
     """`ss -tinp state established` -> [(set(pids), bytes_acked)] per socket.
 
@@ -360,6 +404,7 @@ def observe(unit, serial, port, socks, listeners):
         "accept_q": listeners.get(port),
         "client": client,
         "bytes": nbytes,
+        "cpu_usec": unit_cpu_usec(unit),
     }
 
 
