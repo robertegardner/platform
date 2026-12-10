@@ -4,6 +4,32 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-11-27 / 12-09 — poolpi pinned + thermal throttling: SoapySDRServer leaked spinning threads
+
+**Symptom (user):** poolpi CPU pinned and thermal throttling (83 °C, `throttled=0xe0008`,
+load 18, no undervoltage flag).
+
+**Cause:** `sdr-source@nooelec-nwr` (SoapySDRServer :55006) held 3.7 cores, 70% in the
+kernel. Five threads looped `pselect6(timeout=0)=1` / `recvfrom()=0`: when the .84 client
+(`wx-test-stream`) drops and reconnects, the server never tears down the old session's
+stream thread, and it spins on the closed socket. Per-thread start times and Prometheus
+agree on the steps: ~Nov 25 05-07 CST (27% busy, 60 °C), Nov 26 ~11:30 (52%, 70 °C),
+Nov 27 08:42-08:45 three reconnects in 3 min (100%, 83 °C). `/wx.mp3` was healthy
+throughout, so `sdr-source-watch` (hung / crash-loop / silent only) saw nothing.
+
+**Fix (PR #89, merged + applied to `module.pi_source_poolpi` 2026-12-09):**
+`pi_source_watch.py` reads the unit's cgroup `cpu.stat` each minute and restarts the source
+after 5 checks above half a core (`WATCH_CPU_MAX_PCT`, 0 = off; normal ~3%), with the usual
+cooldown and `sdr-critical` push. 8 new tests. The apply left the running source alone.
+
+**State at close:** poolpi 55 °C, not throttled, load 0.14, `/wx.mp3` up. The Pi had been
+rebooted minutes before the source restart, so the reboot cleared the spin.
+
+**Open:** why .84 reconnects (no `wx-test-stream` journal entries at those times); the
+SoapyRemote leak itself; the check has not fired on a real spin yet; the radio.srvr
+sources have no equivalent CPU check. CI's `terraform` job can fail on a registry timeout
+fetching `bpg/proxmox` - re-run it.
+
 ## 2026-10-20 — home.rg2.io audio: tiles killed playback every poll; NPM buffered low-bitrate mounts
 
 **Symptom (user):** the Radio and Weather tile players on `home.rg2.io` played ~6 s and
