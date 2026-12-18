@@ -221,8 +221,12 @@ echo "    goes-aim: $(systemctl is-active goes-aim 2>/dev/null) on :8091"
 # ${watch_alert_min} min with the unit active/activating/failed (a crash loop is
 # "activating" — that blind spot cost ~14.5 h dark 2026-09-28/29) -> push ntfy
 # sdr-critical (self-hosted ntfy.bobgardner.org), reminders every 6 h (urgent
-# after 24 h), recovery push. Overrides: /etc/goes-watch.env (keep-if-absent,
+# after 24 h), recovery push. A crash loop on "Could not find a handler for
+# source type : rtlsdr" with the pinned dongle still on the bus gets one
+# `usbreset` of that device per 30 min first (2026-12-17: it ended a 36 h
+# outage). Overrides: /etc/goes-watch.env (keep-if-absent,
 # bash-sourced — QUOTE values).
+command -v usbreset >/dev/null 2>&1 || apt-get install -y -qq usbutils >/dev/null
 cat > /usr/local/sbin/goes-watch.sh <<'GOESWATCHEOF'
 ${goes_watch_sh}
 GOESWATCHEOF
@@ -236,6 +240,8 @@ if [ ! -f /etc/goes-watch.env ]; then
 # GOES_WATCH_URGENT_MIN="1440"       # dark this long -> reminders go urgent
 # GOES_WATCH_NTFY_URL="https://ntfy.bobgardner.org"   # self-hosted — NEVER ntfy.sh
 # GOES_WATCH_CRIT_TOPIC="sdr-critical"                # empty = journal-only
+# GOES_WATCH_USB_RESET="1"           # 0 = never usbreset an unopenable dongle
+# GOES_WATCH_RESET_COOLDOWN_MIN="30" # between USB resets
 EOF
 fi
 
