@@ -4,6 +4,29 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-12-16 / 12-17 — GOES dark ~36 h: SMArTee unopenable (blank USB strings); a USB reset cured it
+
+**Symptom:** `goes.rg2.io` headline stuck at 12-16 08:00 CST; goes-watch alerting on
+`sdr-critical` since 12-16 09:09.
+
+**What happened:** products stopped ~08:08 CST 12-16 while SatDump still logged ~5 dB SNR (a
+silent stall, cause not established). From ~08:34 `goes.service` crash-looped every 10 s on
+`Could not find a handler for source type : rtlsdr!` (12,298 restarts). The dongle still
+enumerated (sysfs serial 47360874, no kernel USB errors, `throttled=0x0`) but answered an open
+with BLANK name/serial strings (`rtl_test`: `0:  , , SN:`), so the serial pin matched nothing.
+
+**Cure (accidental):** `rtl_test -d 0 -t` at 20:11 CST 12-17 hit `rtlsdr_write_reg failed`, did
+its own USB device reset, and the next SatDump start locked (Viterbi + deframer SYNCED). No
+reboot, no reseat. Unlike the -71 wedges, this state is soft-resettable.
+
+**Fix:** `goes_watch.sh` now runs `usbreset <bus>/<dev>` on the pinned dongle when the unit is
+crash-looping on that error (or `Could not open RTL-SDR device`) and the serial is on the bus:
+once per 30 min, before the alert; a heal pushes a default-priority "GOES self-healed" note.
+`GOES_WATCH_USB_RESET="0"` turns it off. Proven by one manual recovery + unit tests only.
+
+**Also learned:** the crash loop's debug spam rotates the goes.srvr journal in ~40 min; older
+history is in Loki (`{host="goes",job="goes"}`).
+
 ## 2026-11-27 / 12-09 — poolpi pinned + thermal throttling: SoapySDRServer leaked spinning threads
 
 **Symptom (user):** poolpi CPU pinned and thermal throttling (83 °C, `throttled=0xe0008`,

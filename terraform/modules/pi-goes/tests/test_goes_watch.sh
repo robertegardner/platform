@@ -11,7 +11,11 @@ PASS=0; FAIL=0
 
 setup() {
   T="$(mktemp -d)"
-  mkdir -p "$T/bin" "$T/state" "$T/calls" "$T/out/IMAGES"
+  mkdir -p "$T/bin" "$T/state" "$T/calls" "$T/out/IMAGES" "$T/sysfs"
+  # No dongle on the fake bus and no pin file unless a case calls dongle_on_bus.
+  export GOES_WATCH_SYSFS="$T/sysfs" GOES_WATCH_PIN_ENV="$T/pin.env"
+  export GOES_WATCH_RESET_COOLDOWN_MIN=30
+  unset GOES_WATCH_USB_RESET FAKE_JOURNAL FAKE_NO_USBRESET
   export GOES_WATCH_STATE_DIR="$T/state"
   export GOES_WATCH_ENV="$T/absent.env"
   export GOES_WATCH_OUT="$T/out"
@@ -41,9 +45,14 @@ exit 0
 SHIM
   cat > "$T/bin/journalctl" <<'SHIM'
 #!/usr/bin/env bash
-echo "Sep 29 07:08:19 goes goes-satdump.sh[1]: [12:08:19 - 29/09/2026] (E) Could not find a handler for source type : rtlsdr!"
+echo "${FAKE_JOURNAL:-Sep 29 07:08:19 goes goes-satdump.sh[1]: [12:08:19 - 29/09/2026] (E) Could not find a handler for source type : rtlsdr!}"
 SHIM
-  chmod +x "$T/bin/systemctl" "$T/bin/curl" "$T/bin/journalctl"
+  cat > "$T/bin/usbreset" <<'SHIM'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE_DIR/calls/usbreset.log"
+exit 0
+SHIM
+  chmod +x "$T/bin/systemctl" "$T/bin/curl" "$T/bin/journalctl" "$T/bin/usbreset"
 }
 
 run_watch() { PATH="$T/bin:$PATH" bash "$SCRIPT" >> "$T/calls/out.log" 2>&1; }
@@ -57,6 +66,16 @@ check() { # check <desc> <expr...>
   if eval "$@"; then PASS=$((PASS+1)); echo "ok   - $desc"
   else FAIL=$((FAIL+1)); echo "FAIL - $desc  [$*]"; fi
 }
+
+resets()   { if [ -f "$T/calls/usbreset.log" ]; then wc -l < "$T/calls/usbreset.log" | tr -d ' '; else echo 0; fi; }
+# Put the pinned GOES dongle on the fake bus as bus 3 device 2 (plus a stranger).
+dongle_on_bus() {
+  echo 'GOES_SERIAL=47360874' > "$T/pin.env"
+  mkdir -p "$T/sysfs/3-2" "$T/sysfs/1-1"
+  echo 47360874 > "$T/sysfs/3-2/serial"; echo 3 > "$T/sysfs/3-2/busnum"; echo 2 > "$T/sysfs/3-2/devnum"
+  echo 22012952 > "$T/sysfs/1-1/serial"; echo 1 > "$T/sysfs/1-1/busnum"; echo 7 > "$T/sysfs/1-1/devnum"
+}
+reset_ago() { date -d "$1" +%s > "$T/state/reset-at"; }
 
 product_at() { touch -d "$1" "$T/out/IMAGES/product.png"; }   # newest product mtime
 # Pretend the last alert/reminder went out <ago> (reminder cadence is wall-clock).
@@ -131,6 +150,67 @@ echo "# empty CRIT_TOPIC disables pushes but still logs"
 setup; product_at '-3 hours'; GOES_WATCH_CRIT_TOPIC= FAKE_STATE=activating run_watch
 check "no push" '[ "$(pushes)" = 0 ]'
 check "logged" 'grep -F "GOES-WATCH" "$T/calls/out.log" >/dev/null'
+
+echo "# crash loop on the unopenable-dongle error, dongle on the bus: USB reset"
+setup; dongle_on_bus; product_at '-15 min'; FAKE_STATE=activating run_watch
+check "one usbreset" '[ "$(resets)" = 1 ]'
+check "of the pinned dongle only (bus/dev)" 'grep -x "003/002" "$T/calls/usbreset.log" >/dev/null'
+check "logged" 'grep -F "USB reset" "$T/calls/out.log" >/dev/null'
+check "no alert under ALERT_MIN" '[ "$(pushes)" = 0 ]'
+check "activating unit left to its own restart loop" '[ "$(restarts)" = 0 ]'
+
+echo "# 'Could not open RTL-SDR device' is the same fault"
+setup; dongle_on_bus; product_at '-15 min'
+FAKE_JOURNAL="x (E) Fatal error running pipeline/device : Could not open RTL-SDR device! => rtlsdr_sdr.cpp:214" FAKE_STATE=activating run_watch
+check "usbreset" '[ "$(resets)" = 1 ]'
+
+echo "# start-limited (failed) unit: reset, then start it again"
+setup; dongle_on_bus; product_at '-15 min'; FAKE_STATE=failed run_watch
+check "usbreset" '[ "$(resets)" = 1 ]'
+check "restarted" '[ "$(restarts)" = 1 ]'
+
+echo "# cooldown: no second reset 10 min after the first"
+setup; dongle_on_bus; product_at '-15 min'; reset_ago '-10 min'; FAKE_STATE=activating run_watch
+check "no usbreset" '[ "$(resets)" = 0 ]'
+
+echo "# an earlier reset that did not help is named in the alert"
+setup; dongle_on_bus; product_at '-45 min'; reset_ago '-20 min'; FAKE_STATE=activating run_watch
+check "no second reset yet" '[ "$(resets)" = 0 ]'
+check "alert: reset did not cure it" 'last_push | grep -F "did not cure it" >/dev/null'
+
+echo "# cooldown over: reset again"
+setup; dongle_on_bus; product_at '-50 min'; reset_ago '-40 min'; FAKE_STATE=activating run_watch
+check "usbreset" '[ "$(resets)" = 1 ]'
+check "alert says a reset was tried" 'last_push | grep -F "automatic USB reset" >/dev/null'
+
+echo "# a different SatDump error is not a dongle fault: no reset"
+setup; dongle_on_bus; product_at '-15 min'; FAKE_JOURNAL="x (E) LRIT CRC is invalid... Skipping." FAKE_STATE=activating run_watch
+check "no usbreset" '[ "$(resets)" = 0 ]'
+
+echo "# silent stall of a RUNNING unit keeps the restart path, no reset"
+setup; dongle_on_bus; product_at '-15 min'; run_watch
+check "no usbreset" '[ "$(resets)" = 0 ]'
+check "restarted" '[ "$(restarts)" = 1 ]'
+
+echo "# dongle off the bus: nothing to reset"
+setup; echo 'GOES_SERIAL=47360874' > "$T/pin.env"; product_at '-15 min'; FAKE_STATE=activating run_watch
+check "no usbreset" '[ "$(resets)" = 0 ]'
+
+echo "# GOES_WATCH_USB_RESET=0 turns the step off"
+setup; dongle_on_bus; product_at '-15 min'; GOES_WATCH_USB_RESET=0 FAKE_STATE=activating run_watch
+check "no usbreset" '[ "$(resets)" = 0 ]'
+
+echo "# healed by the reset before any alert: one default-priority note"
+setup; dongle_on_bus; product_at '-15 min'; FAKE_STATE=activating run_watch; product_at '-1 min'; run_watch
+check "one push" '[ "$(pushes)" = 1 ]'
+check "says self-healed" 'last_push | grep -F "self-healed" >/dev/null'
+check "default priority" 'last_push | grep -F "Priority: default" >/dev/null'
+check "reset state cleared" '[ ! -f "$T/state/reset-at" ]'
+
+echo "# healed after an alert: the recovery push names the reset"
+setup; dongle_on_bus; product_at '-3 hours'; FAKE_STATE=activating run_watch; product_at '-1 min'; run_watch
+check "alert + recovery" '[ "$(pushes)" = 2 ]'
+check "recovery names the reset" 'last_push | grep -F "automatic USB reset" >/dev/null'
 
 echo
 echo "passed $PASS, failed $FAIL"
