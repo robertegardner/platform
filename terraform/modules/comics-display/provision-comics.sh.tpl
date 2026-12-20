@@ -19,9 +19,11 @@ if [ -n "$${NEED}" ]; then
 fi
 
 # --- 2) App (provisioner-managed — hashed trigger re-pushes it) -------------
+id -u comics >/dev/null 2>&1 || useradd --system --home /var/lib/comics-display --shell /usr/sbin/nologin comics
 install -d -m 0755 /opt/comics-display /etc/comics-display
 # Data dir holds sources.json (UI-owned) + rendered frames — NEVER clobbered here.
-install -d -m 0755 /var/lib/comics-display /var/lib/comics-display/pool
+install -d -m 0755 -o comics -g comics /var/lib/comics-display /var/lib/comics-display/pool
+chown -R comics:comics /var/lib/comics-display
 cp /tmp/comics.py /opt/comics-display/comics.py
 chmod 0755 /opt/comics-display/comics.py
 
@@ -35,11 +37,13 @@ COMICS_DATA_DIR=/var/lib/comics-display
 COMICS_REFRESH_SEC=${refresh_sec}
 COMICS_AUTO_ADVANCE_SEC=${auto_advance_sec}
 COMICS_TZ=${timezone}
+TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32
 EOF
   echo "    wrote /etc/comics-display/comics.env"
 else
   echo "    /etc/comics-display/comics.env present — keeping on-box tuning"
 fi
+grep -q '^TRUSTED_PROXIES=' /etc/comics-display/comics.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32' >> /etc/comics-display/comics.env
 
 # --- 4) systemd unit --------------------------------------------------------
 cat > /etc/systemd/system/comics-display.service <<'EOF'
@@ -49,6 +53,12 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Type=simple
+User=comics
+Group=comics
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/comics-display
 EnvironmentFile=/etc/comics-display/comics.env
 ExecStart=/usr/bin/python3 /opt/comics-display/comics.py
 Restart=always

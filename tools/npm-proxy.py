@@ -61,15 +61,30 @@ def get_token():
 
 
 # Fields the PUT/POST endpoints accept back (strip ids/timestamps/computed).
-# NB: NPMplus 400s if `access_list_id` is sent on POST *or* PUT — omit it (a
-# repoint/clone never needs to change the ACL anyway).
+# NB: NPMplus 400s if legacy `access_list_id` is sent on POST *or* PUT — omit
+# it. Preserve NPMplus's own auth/ACL fields so repoint/clone do not fail open.
 EDITABLE = [
     "domain_names", "forward_scheme", "forward_host", "forward_port",
     "certificate_id", "ssl_forced", "hsts_enabled", "hsts_subdomains",
     "http2_support", "block_exploits", "caching_enabled",
     "allow_websocket_upgrade", "advanced_config",
+    "npmplus_auth_request", "npmplus_access_list_ids", "npmplus_access_list_type",
     "enabled", "meta", "locations",
 ]
+
+
+def is_host_open(host):
+    """Return True if a proxy host lacks an Authentik + ACL gate (fail-open)."""
+    return (host.get("npmplus_auth_request") != "authentik"
+            or not host.get("npmplus_access_list_ids"))
+
+
+def build_clone_payload(src_host, new_domain, fhost, fport):
+    """Build a POST /api/nginx/proxy-hosts payload cloning settings + auth/ACL."""
+    payload = {k: src_host[k] for k in EDITABLE if k in src_host}
+    payload["domain_names"] = [new_domain]
+    payload["forward_host"], payload["forward_port"] = fhost, fport
+    return payload
 
 
 def main():
@@ -86,12 +101,19 @@ def main():
             sys.exit(f"{len(matches)} proxy hosts match {src_domain!r} — refusing")
         if any(new_domain in h["domain_names"] for h in hosts):
             sys.exit(f"{new_domain} already exists — use repoint")
-        payload = {k: matches[0][k] for k in EDITABLE if k in matches[0]}
-        payload["domain_names"] = [new_domain]
-        payload["forward_host"], payload["forward_port"] = fhost, fport
+        payload = build_clone_payload(matches[0], new_domain, fhost, fport)
         created = api("/api/nginx/proxy-hosts", "POST", payload, cookie=token)
         print(f"created #{created.get('id')}: {new_domain} -> {fhost}:{fport} "
               f"(settings cloned from {src_domain})")
+        if is_host_open(payload):
+            print(f"WARNING: {new_domain} has no Authentik/ACL gate (fail-open); "
+                  f"add it to terraform/registry/auth.json and run tools/radio-auth.py apply",
+                  file=sys.stderr)
+        else:
+            print(f"NOTE: register {new_domain} (npm_id={created.get('id')}) in "
+                  f"terraform/registry/auth.json and run tools/radio-auth.py apply "
+                  f"so its per-host forward_single Authentik provider is created.",
+                  file=sys.stderr)
         return
 
     if args[0] == "list":
