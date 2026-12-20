@@ -117,22 +117,6 @@ locals {
     wx_alert_py             = file("${path.module}/wx_alert.py")
     fm_multi_py             = file("${path.module}/fm_multi.py")
     fm_multi_html           = file("${path.module}/fm_multi.html")
-
-    # Weather-sat (Meteor LRPT) — rack decode of p24's rtl_tcp. Empty wxsat
-    # domain => wxsat_enabled false => the provisioner block is skipped.
-    wxsat_enabled      = local.wxsat_dev != null
-    wxsat_rtltcp_host  = try(local.wxsat_dev.host, "p24.srvr")
-    wxsat_rtltcp_port  = try(local.wxsat_dev.port, 1234)
-    wxsat_freq_hz      = try(local.wxsat_dev.freq_hz, 137900000)
-    wxsat_samplerate   = try(local.wxsat_dev.sample_rate_default, 1024000)
-    wxsat_record_py    = file("${path.module}/wxsat_record_rtltcp.py")
-    wxsat_predict_py   = file("${path.module}/wxsat_predict.py")
-    wxsat_scheduler_py = file("${path.module}/wxsat_scheduler.py")
-    wxsat_capture_sh   = file("${path.module}/wxsat_capture_rack.sh")
-    wxsat_live_py      = file("${path.module}/wxsat_live.py")
-    wxsat_notify_py    = file("${path.module}/wxsat_notify.py")
-    wxsat_sync_py       = file("${path.module}/wxsat_sync.py")
-    wxsat_live_relay_py = file("${path.module}/wxsat_live_relay.py")
   })
 }
 
