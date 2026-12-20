@@ -11,9 +11,11 @@
 #   3. the UniFi fixed-IP reservation, once the container has a MAC
 #
 # Hard rules that live here so no module can get them wrong: vlan_id comes from
-# the caller (always 0 = Server, native untagged), firewall off, nesting on,
-# start on boot, and the create-only attributes are ignored so `taint + apply`
-# and a state re-import never force a destroy/recreate.
+# the caller (always 0 = Server, native untagged), firewall opt-in via
+# var.firewall (default false until PVE rules are declared), nesting controlled
+# via var.nesting (default true for systemd sandboxing and Docker), start on
+# boot, and the create-only attributes are ignored so `taint + apply` and a
+# state re-import never force a destroy/recreate.
 
 terraform {
   required_providers {
@@ -59,7 +61,7 @@ resource "proxmox_virtual_environment_container" "this" {
     name     = "eth0"
     bridge   = var.bridge
     vlan_id  = var.vlan_id
-    firewall = false
+    firewall = var.firewall
   }
 
   disk {
@@ -83,7 +85,7 @@ resource "proxmox_virtual_environment_container" "this" {
   }
 
   features {
-    nesting = true
+    nesting = var.nesting
   }
 
   unprivileged  = var.unprivileged

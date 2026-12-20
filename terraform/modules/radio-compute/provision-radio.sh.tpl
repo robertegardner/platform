@@ -38,7 +38,7 @@ echo "==> base packages"
 apt-get update -qq
 apt-get install -y -qq \
   soapysdr-tools soapysdr-module-remote python3-soapysdr libsoapysdr-dev \
-  ffmpeg sox python3-venv python3-numpy python3-scipy python3-flask python3-requests \
+  ffmpeg sox python3-venv python3-numpy python3-scipy python3-flask python3-gunicorn python3-requests \
   git cmake build-essential pkg-config curl \
   autoconf automake libtool meson ninja-build \
   libusb-1.0-0-dev libudev-dev librtlsdr-dev \
@@ -472,7 +472,8 @@ Type=simple
 User=radio
 WorkingDirectory=/opt/sdr-tuner
 EnvironmentFile=/etc/sdr-streams/tuner.env
-ExecStart=/usr/bin/python3 /opt/sdr-tuner/app.py
+ExecStart=/usr/bin/python3 -m gunicorn --workers 1 --threads 4 --bind 0.0.0.0:8080 --timeout 60 --access-logfile - app:app
+PrivateTmp=true
 Restart=always
 RestartSec=5
 

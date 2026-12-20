@@ -169,6 +169,12 @@ else
   echo "    /etc/goes-archive/goes.env present — keeping on-box tuning"
 fi
 
+id -u goes >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin goes
+install -d -m 0755 -o goes -g goes "$ARCHIVE/derived"
+chown -R goes:goes "$ARCHIVE/derived"
+chown root:goes /etc/goes-archive/goes.env
+chmod 0640 /etc/goes-archive/goes.env
+
 cat > /etc/systemd/system/goes-gallery.service <<'EOF'
 [Unit]
 Description=GOES archive gallery + weather2 headline API
@@ -176,10 +182,20 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Type=simple
+User=goes
+Group=goes
 EnvironmentFile=/etc/goes-archive/goes.env
 ExecStart=/usr/bin/python3 /opt/goes-archive/goes_gallery.py
 Restart=always
 RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/goes-archive/derived
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
 [Install]
 WantedBy=multi-user.target
 EOF

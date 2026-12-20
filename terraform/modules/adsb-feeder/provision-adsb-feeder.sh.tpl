@@ -135,5 +135,54 @@ cd /opt/adsb-feeder
 docker compose pull >/dev/null 2>&1 || echo "    WARN: docker compose pull failed (offline?)"
 docker compose up -d || echo "    WARN: docker compose up failed"
 
+# --- 6) Ingest port firewall (DOCKER-USER chain; keep nftables.service OFF) --
+echo "==> adsb-ingest-guard (DOCKER-USER chain)"
+cat > /usr/local/sbin/adsb-ingest-guard.sh <<'EOF'
+#!/usr/bin/env bash
+# platform-managed (adsb-feeder): restrict raw ingest ports and diagnostic web
+# UI to Server VLAN + Tailnet via Docker's DOCKER-USER chain. Never flushes
+# nftables or Docker NAT chains.
+set -euo pipefail
+iptables -N DOCKER-USER 2>/dev/null || true
+iptables -F DOCKER-USER
+iptables -A DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+iptables -A DOCKER-USER -i docker0 -j RETURN
+iptables -A DOCKER-USER -i br-+ -j RETURN
+
+for spec in tcp:30004 tcp:30978 udp:5550 udp:5555 udp:10110; do
+  proto="$${spec%%:*}"
+  port="$${spec##*:}"
+  iptables -A DOCKER-USER -p "$proto" --dport "$port" -s 192.168.6.0/24 -j RETURN
+  iptables -A DOCKER-USER -p "$proto" --dport "$port" -s 100.64.0.0/10 -j RETURN
+  iptables -A DOCKER-USER -p "$proto" --dport "$port" -j DROP
+done
+
+# shipfeeder diagnostic UI (8101:80 is DNAT'd to container :80 before DOCKER-USER)
+iptables -A DOCKER-USER -p tcp -m conntrack --ctorigdstport 8101 -s 192.168.6.0/24 -j RETURN
+iptables -A DOCKER-USER -p tcp -m conntrack --ctorigdstport 8101 -s 100.64.0.0/10 -j RETURN
+iptables -A DOCKER-USER -p tcp -m conntrack --ctorigdstport 8101 -j DROP
+
+iptables -A DOCKER-USER -j RETURN
+EOF
+chmod 0755 /usr/local/sbin/adsb-ingest-guard.sh
+
+cat > /etc/systemd/system/adsb-ingest-guard.service <<'EOF'
+[Unit]
+Description=Restrict ADS-B/ACARS/AIS ingest ports via DOCKER-USER chain
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/adsb-ingest-guard.sh
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable adsb-ingest-guard.service >/dev/null 2>&1 || true
+systemctl restart adsb-ingest-guard.service || echo "    WARN: adsb-ingest-guard failed"
+
 echo "    ultrafeeder: $(docker inspect -f '{{.State.Status}}' ultrafeeder 2>/dev/null || echo absent)"
 echo "==> adsb-feeder done. Map: http://$(hostname -I | awk '{print $1}'):${tar1090_port}/ (after secrets are filled + recreated)"
