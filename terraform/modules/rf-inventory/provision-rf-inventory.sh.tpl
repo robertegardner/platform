@@ -72,11 +72,13 @@ RF_EDITOR_HTML=/opt/rf-inventory/editor.html
 RF_GIT_BRANCH=${git_branch}
 RF_DEPLOY_KEY=$${KEY}
 RF_GIT_AUTHOR=rf-inventory <rf-inventory@rg2.io>
+TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32
 EOF
   echo "    wrote /etc/rf-inventory/rf-inventory.env"
 else
   echo "    /etc/rf-inventory/rf-inventory.env present — keeping on-box tuning"
 fi
+grep -q '^TRUSTED_PROXIES=' /etc/rf-inventory/rf-inventory.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32' >> /etc/rf-inventory/rf-inventory.env
 
 # --- 5) systemd unit --------------------------------------------------------
 cat > /etc/systemd/system/rf-inventory.service <<'EOF'
