@@ -52,7 +52,11 @@ else
   echo "    /etc/dashboard/dashboard.env present — keeping on-box tuning"
 fi
 
-# --- 4) systemd unit --------------------------------------------------------
+# --- 4) Dedicated user + systemd unit ---------------------------------------
+id -u dashboard >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin dashboard
+chown root:dashboard /etc/dashboard/dashboard.env
+chmod 0640 /etc/dashboard/dashboard.env
+
 cat > /etc/systemd/system/dashboard.service <<'EOF'
 [Unit]
 Description=Unified platform dashboard (home.rg2.io)
@@ -60,10 +64,19 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Type=simple
+User=dashboard
+Group=dashboard
 EnvironmentFile=/etc/dashboard/dashboard.env
 ExecStart=/usr/bin/python3 /opt/dashboard/dashboard.py
 Restart=always
 RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
 [Install]
 WantedBy=multi-user.target
 EOF

@@ -11,6 +11,16 @@ DIFF_EXTRA = ["RR Alpha Tag", "RR Description", "Notes", "Hits", "First Heard", 
               "RIDs Observed"]
 RID_HEADER = ["RID", "Label", "Agency", "Notes", "First Heard", "Last Heard"]
 _CMP = ("alpha_tag", "description", "category", "tag", "mode")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(val):
+    """Neutralize spreadsheet formula injection in string CSV cells."""
+    if not isinstance(val, str) or not val:
+        return val
+    if val[0] in _FORMULA_PREFIXES or val.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
+        return "'" + val
+    return val
 
 
 def _ts(t):
@@ -58,7 +68,7 @@ def export_talkgroups(rows, set_):
             out += [r.get("rr_alpha_tag") or "", r.get("rr_description") or "",
                     r.get("notes") or "", r.get("hits", 0), _ts(r.get("first_heard")),
                     _ts(r.get("last_heard")), rids]
-        w.writerow(out)
+        w.writerow([_csv_safe(v) for v in out])
     return buf.getvalue()
 
 
@@ -67,6 +77,8 @@ def export_rids(radios):
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(RID_HEADER)
     for r in sorted(radios, key=lambda x: x["rid"]):
-        w.writerow([r["rid"], r.get("label") or "", r.get("inferred_agency") or "",
-                    r.get("notes") or "", _ts(r.get("first_heard")), _ts(r.get("last_heard"))])
+        w.writerow([_csv_safe(v) for v in (
+            r["rid"], r.get("label") or "", r.get("inferred_agency") or "",
+            r.get("notes") or "", _ts(r.get("first_heard")), _ts(r.get("last_heard")),
+        )])
     return buf.getvalue()

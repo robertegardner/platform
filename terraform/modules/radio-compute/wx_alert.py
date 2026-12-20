@@ -695,7 +695,8 @@ audio{height:38px}
 </div>
 <script>
 var $=function(i){return document.getElementById(i)};
-function esc(s){return String(s).replace(/[&<>]/g,function(m){return{'&':'&amp;','<':'&lt;','>':'&gt;'}[m]})}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(m){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]})}
+function safeUrl(u){return /^https?:\\/\\//i.test(String(u||''))?String(u):'#'}
 function fmtTs(t){if(!t)return'';var d=new Date(t*1000);return d.toLocaleString()}
 function render(d){
  $('dot').classList.toggle('on',!!d.decoder);
@@ -709,7 +710,7 @@ function render(d){
   var tb='<span class="tier">'+esc(tier)+(a.category&&a.category!=='other'?' &middot; '+esc(a.category):'')+'</span>';
   var h='<div class="ev">'+tb+esc(a.event)+'</div><div class="meta">'+(a.areas&&a.areas.length?'FIPS '+esc(a.areas.join(', '))+' &middot; ':'')+'issued '+fmtTs(a.ts)+(a.station?' &middot; '+esc(a.station):'')+'</div>';
   if(a.raw)h+='<div class="raw">'+esc(a.raw)+'</div>';
-  if(a.nws_url)h+='<div class="nwslink"><a href="'+esc(a.nws_url)+'" target="_blank" rel="noopener">View on weather.gov &#8599;</a></div>';
+  if(a.nws_url)h+='<div class="nwslink"><a href="'+esc(safeUrl(a.nws_url))+'" target="_blank" rel="noopener">View on weather.gov &#8599;</a></div>';
   if(a.nws){var n=a.nws;h+='<div class="nws">'
    +(n.headline?'<div class="nh">'+esc(n.headline)+'</div>':'')
    +(n.areaDesc?'<div class="na">'+esc(n.areaDesc)+'</div>':'')
@@ -728,7 +729,7 @@ function renderCounties(d){
  el.innerHTML=cs.map(function(c){
   var sw=c.locked?'<span class="pill">always on</span>'
    :'<label class="sw"><input type="checkbox" data-fips="'+esc(c.fips)+'"'+(c.enabled?' checked':'')+'><span class="track"></span></label>';
-  return '<div class="cty"><div class="cn"><a href="'+esc(c.url)+'" target="_blank" rel="noopener">'+esc(c.name)+'</a><span class="st">'+esc(c.st)+'</span></div>'+sw+'</div>';
+  return '<div class="cty"><div class="cn"><a href="'+esc(safeUrl(c.url))+'" target="_blank" rel="noopener">'+esc(c.name)+'</a><span class="st">'+esc(c.st)+'</span></div>'+sw+'</div>';
  }).join('');
  Array.prototype.forEach.call(el.querySelectorAll('input[data-fips]'),function(inp){
   inp.addEventListener('change',function(){
@@ -774,19 +775,18 @@ def _ip_trusted(ip):
     return any(addr in net for net in TRUSTED_NETS)
 
 
-# Optional: the reverse proxies allowed to assert X-Real-IP / X-authentik-*.
-# Empty (default) = honour those headers from any peer, as before. Set it to
-# NPM's source address(es) and a caller that reaches this port directly can no
-# longer forge an identity — it is judged by its own socket address.
+# Reverse proxies allowed to assert X-Real-IP / X-authentik-*. Fail closed:
+# an empty list trusts NO proxy headers.
+DEFAULT_TRUSTED_PROXIES = "127.0.0.1/32,192.168.40.49/32"
 TRUSTED_PROXIES = tuple(
     ipaddress.ip_network(c.strip())
-    for c in os.environ.get("TRUSTED_PROXIES", "").split(",") if c.strip())
+    for c in os.environ.get("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES).split(",") if c.strip())
 MAX_BODY = 1 << 20  # 1 MB — every legitimate write here is a small JSON doc
 
 
 def _from_proxy(peer):
     if not TRUSTED_PROXIES:
-        return True
+        return False
     try:
         addr = ipaddress.ip_address(peer or "")
     except ValueError:

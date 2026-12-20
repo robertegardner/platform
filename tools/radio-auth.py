@@ -6,7 +6,8 @@ Spec: docs/superpowers/specs/2026-10-01-radio-authentik-access-design.md
 Usage:
   radio-auth.py plan  [--only HOST]
   radio-auth.py apply [--only HOST] [--authentik-only | --npm-only]
-  radio-auth.py harden [--only HOST]   strip client-forged X-authentik-* (no gating)
+  radio-auth.py harden [--only HOST]   strip client-forged X-authentik-* / X-Real-IP (no gating)
+  radio-auth.py verify-realip [HOST]   probe /api/whoami with spoofed XFF/X-Real-IP
   radio-auth.py disable HOST           per-host rollback (NPM back to open)
   radio-auth.py test-exclude IP        deny IP in radio-lan (exercise off-LAN path from LAN)
   radio-auth.py test-exclude-clear
@@ -34,9 +35,9 @@ _spec.loader.exec_module(npm)
 
 REGISTRY = os.path.join(HERE, "..", "terraform", "registry", "auth.json")
 AK_URL = os.environ.get("AUTHENTIK_URL", "https://authentik-vm.srvr:9443").rstrip("/")
-CTX = ssl.create_default_context()
-CTX.check_hostname = False
-CTX.verify_mode = ssl.CERT_NONE
+AUTHENTIK_CA_BUNDLE = os.environ.get("AUTHENTIK_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE")
+AUTHENTIK_TLS_INSECURE = os.environ.get("AUTHENTIK_TLS_INSECURE", "").strip().lower() in ("1", "true", "yes")
+CTX = npm.build_ssl_context(AUTHENTIK_CA_BUNDLE, AUTHENTIK_TLS_INSECURE)
 
 
 def ak(path, method="GET", body=None, params=None):
@@ -50,9 +51,17 @@ def ak(path, method="GET", body=None, params=None):
         url, method=method,
         data=json.dumps(body).encode() if body is not None else None,
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=15, context=CTX) as resp:
-        raw = resp.read().decode()
-        return json.loads(raw) if raw else None
+    try:
+        with urllib.request.urlopen(req, timeout=15, context=CTX) as resp:
+            raw = resp.read().decode()
+            return json.loads(raw) if raw else None
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, ssl.SSLCertVerificationError):
+            sys.exit(
+                f"TLS verification failed for {url}; set AUTHENTIK_CA_BUNDLE=/path/to/ca.crt "
+                "(preferred) or AUTHENTIK_TLS_INSECURE=1"
+            )
+        raise
 
 
 def ak_one(path, field, value, **params):
@@ -243,12 +252,45 @@ class Npm:
                 sys.exit(f"!! {host}: nginx_online=false: {after['meta'].get('nginx_err')}")
 
 
+def verify_realip(host="radio.rg2.io"):
+    """Probe https://<host>/api/whoami with spoofed XFF/X-Real-IP headers."""
+    spoof = "192.168.6.10"
+    url = f"https://{host}/api/whoami"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "X-Forwarded-For": spoof,
+            "X-Real-IP": spoof,
+            "User-Agent": "radio-auth-verify-realip/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode() or "{}")
+    except urllib.error.HTTPError as e:
+        sys.exit(f"verify-realip: {url} returned HTTP {e.code} (run from an allowed host or authenticated session)")
+    except (urllib.error.URLError, ValueError) as e:
+        sys.exit(f"verify-realip: failed against {url}: {e}")
+    seen = str(data.get("real_ip") or "")
+    print(f"verify-realip: {url} saw real_ip={seen!r} trusted={data.get('trusted')}")
+    if seen == spoof:
+        print("FAIL: NPMplus honored spoofed X-Forwarded-For / X-Real-IP (192.168.6.10).",
+              file=sys.stderr)
+        print("      See docs/npm-realip-hardening.md to remove RFC1918 set_real_ip_from.",
+              file=sys.stderr)
+        sys.exit(1)
+    print("OK: spoofed IP was ignored.")
+
+
 def main():
     args = sys.argv[1:]
-    if not args or args[0] not in ("plan", "apply", "harden", "disable", "test-exclude",
-                                   "test-exclude-clear"):
+    if not args or args[0] not in ("plan", "apply", "harden", "verify-realip",
+                                   "disable", "test-exclude", "test-exclude-clear"):
         sys.exit(__doc__)
     cmd = args.pop(0)
+    if cmd == "verify-realip":
+        verify_realip(args[0] if args else "radio.rg2.io")
+        return
     reg = core.load_registry(REGISTRY)
     if reg["app_group"] != "Radio Platform":
         sys.exit("registry app_group must be 'Radio Platform' (core.app_payload)")

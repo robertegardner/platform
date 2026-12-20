@@ -56,6 +56,9 @@ module "ct" {
   memory_mb = 1024
   swap_mb   = 512
   # The ONE sanctioned privileged container (USB passthrough).
+  # Future unprivileged migration path: configure host-side udev rules for RTL
+  # USB nodes plus lxc.idmap entries on beelink-proxmox, then test USB replug
+  # and usbreset recovery before flipping unprivileged = true.
   unprivileged = false
 
   vmid           = var.vmid

@@ -252,7 +252,7 @@ cd /opt/op25/op25/gr-op25_repeater/apps
 # audio.py needs — a restart-order lottery (bit us 2026-06-10).
 exec ./rx.py --nocrypt --args "rtl_tcp=127.0.0.1:1234" \
   -S "$SAMPLE_RATE" -q 0 -T /opt/scanner-compute/moswin-trunk.tsv \
-  -2 -V -w -v 1 -l 'http:0.0.0.0:8080' \
+  -2 -V -w -v 1 -l 'http:127.0.0.1:8080' \
   2>>/var/lib/scanner-compute/op25-stderr.log
 EOF
 chmod +x /opt/scanner-compute/run-op25.sh
@@ -516,7 +516,7 @@ if [ ! -f /root/.ssh/id_ais_bounce ]; then
   install -d -m 0700 /root/.ssh
   ssh-keygen -t ed25519 -N "" -C "ais-bounce@scanner-compute" -f /root/.ssh/id_ais_bounce >/dev/null
   echo "    ONE-TIME: on rgardner@radio.srvr add to ~/.ssh/authorized_keys (forced command):"
-  echo "      command=\"sudo /usr/bin/systemctl restart rtltcp@rtl-v4-ais-attic\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $(cat /root/.ssh/id_ais_bounce.pub)"
+  echo "      command=\"sudo /usr/bin/systemctl restart rtltcp@rtl-v4-ais-attic\",restrict,from=\"$(hostname -I | awk '{print $1}')\" $(cat /root/.ssh/id_ais_bounce.pub)"
 fi
 
 put_managed /opt/scanner-compute/ais-watch.sh <<'AISWATCHEOF'
@@ -735,7 +735,7 @@ output.icecast(%mp3(bitrate=32, samplerate=22050, stereo=true, internal_quality=
   description="Cape County MOSWIN (op25)", genre="Public Safety", url="",
   fallible=false, host="${icecast_host}", port=${icecast_port}, mount="/ems.mp3",
   name="MOSWIN All",
-  password=environment.get(default="hackme", "ICECAST_SOURCE_PASSWORD"),
+  password=environment.get(default="", "ICECAST_SOURCE_PASSWORD"),
   input_safe)
 EOF
 chown scanner:scanner /opt/scanner-compute/ems.liq
@@ -778,7 +778,7 @@ output.icecast(%mp3(bitrate=32, samplerate=22050, stereo=true, internal_quality=
   description="Cape County MOSWIN (op25) - live talkgroup filter", genre="Public Safety", url="",
   fallible=false, host="${icecast_host}", port=${icecast_port}, mount="/ems-filtered.mp3",
   name="MOSWIN Filtered",
-  password=environment.get(default="hackme", "ICECAST_SOURCE_PASSWORD"),
+  password=environment.get(default="", "ICECAST_SOURCE_PASSWORD"),
   input_safe)
 EOF
 chown scanner:scanner /opt/scanner-compute/ems-filtered.liq
@@ -797,6 +797,8 @@ EVENTS_PATH=/var/lib/scanner-compute/call-events.jsonl
 # scanner-transcribe's transcribe.env).
 TRANSCRIPTS_DIR=/var/lib/scanner-compute/transcripts
 TRANSCRIBE_STATE_PATH=/run/scanner/transcribe.json
+# Reverse proxies allowed to assert X-Real-IP / X-authentik-* headers (NPMplus + radio-compute gateway).
+TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32,192.168.6.84/32
 EOF
 
 echo "==> systemd units (laid down + reloaded; enable/start happens at cutover)"

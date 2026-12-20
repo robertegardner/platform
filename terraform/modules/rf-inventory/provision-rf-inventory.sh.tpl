@@ -72,13 +72,26 @@ RF_EDITOR_HTML=/opt/rf-inventory/editor.html
 RF_GIT_BRANCH=${git_branch}
 RF_DEPLOY_KEY=$${KEY}
 RF_GIT_AUTHOR=rf-inventory <rf-inventory@rg2.io>
+TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32
 EOF
   echo "    wrote /etc/rf-inventory/rf-inventory.env"
 else
   echo "    /etc/rf-inventory/rf-inventory.env present — keeping on-box tuning"
 fi
+grep -q '^TRUSTED_PROXIES=' /etc/rf-inventory/rf-inventory.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32' >> /etc/rf-inventory/rf-inventory.env
 
-# --- 5) systemd unit --------------------------------------------------------
+# --- 5) Dedicated user + systemd unit ---------------------------------------
+id -u rfinv >/dev/null 2>&1 || useradd --system --home-dir /var/lib/rf-inventory --create-home --shell /usr/sbin/nologin rfinv
+install -d -m 0750 -o rfinv -g rfinv /var/lib/rf-inventory /var/lib/rf-inventory/.ssh
+chown -R rfinv:rfinv "$${REPO_DIR}"
+su -s /bin/sh rfinv -c "git config --global --add safe.directory '$${REPO_DIR}'" 2>/dev/null || true
+if [ -f "$${KEY}" ]; then
+  chown rfinv:rfinv "$${KEY}"
+  chmod 0600 "$${KEY}"
+fi
+chown root:rfinv /etc/rf-inventory/rf-inventory.env
+chmod 0640 /etc/rf-inventory/rf-inventory.env
+
 cat > /etc/systemd/system/rf-inventory.service <<'EOF'
 [Unit]
 Description=RF-chain inventory (rf.rg2.io)
@@ -86,10 +99,20 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Type=simple
+User=rfinv
+Group=rfinv
 EnvironmentFile=/etc/rf-inventory/rf-inventory.env
 ExecStart=/usr/bin/python3 /opt/rf-inventory/rf_inventory.py
 Restart=always
 RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/rf-inventory/repo /var/lib/rf-inventory
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
 [Install]
 WantedBy=multi-user.target
 EOF

@@ -24,26 +24,46 @@ import json
 import os
 import ssl
 import sys
+import urllib.error
 import urllib.request
 
+
+def build_ssl_context(ca_bundle=None, insecure=False):
+    """Build a TLS context; verifies certificates by default."""
+    ctx = ssl.create_default_context(cafile=ca_bundle or None)
+    if insecure:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
 NPM_URL = os.environ.get("NPM_URL", "https://192.168.40.49:81").rstrip("/")
-CTX = ssl.create_default_context()
-CTX.check_hostname = False
-CTX.verify_mode = ssl.CERT_NONE
+NPM_CA_BUNDLE = os.environ.get("NPM_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE")
+NPM_TLS_INSECURE = os.environ.get("NPM_TLS_INSECURE", "").strip().lower() in ("1", "true", "yes")
+CTX = build_ssl_context(NPM_CA_BUNDLE, NPM_TLS_INSECURE)
 
 
 def api(path, method="GET", body=None, cookie=None, want_cookie=False):
+    url = NPM_URL + path
     req = urllib.request.Request(
-        NPM_URL + path,
+        url,
         data=json.dumps(body).encode() if body is not None else None,
         method=method,
         headers={"Content-Type": "application/json",
                  **({"Cookie": cookie} if cookie else {})},
     )
-    with urllib.request.urlopen(req, timeout=10, context=CTX) as resp:
-        if want_cookie:
-            return resp.getheader("Set-Cookie")
-        return json.loads(resp.read().decode() or "null")
+    try:
+        with urllib.request.urlopen(req, timeout=10, context=CTX) as resp:
+            if want_cookie:
+                return resp.getheader("Set-Cookie")
+            return json.loads(resp.read().decode() or "null")
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, ssl.SSLCertVerificationError):
+            sys.exit(
+                f"TLS verification failed for {url}; set NPM_CA_BUNDLE=/path/to/ca.crt "
+                "(preferred) or NPM_TLS_INSECURE=1"
+            )
+        raise
 
 
 def get_token():
@@ -61,15 +81,30 @@ def get_token():
 
 
 # Fields the PUT/POST endpoints accept back (strip ids/timestamps/computed).
-# NB: NPMplus 400s if `access_list_id` is sent on POST *or* PUT — omit it (a
-# repoint/clone never needs to change the ACL anyway).
+# NB: NPMplus 400s if legacy `access_list_id` is sent on POST *or* PUT — omit
+# it. Preserve NPMplus's own auth/ACL fields so repoint/clone do not fail open.
 EDITABLE = [
     "domain_names", "forward_scheme", "forward_host", "forward_port",
     "certificate_id", "ssl_forced", "hsts_enabled", "hsts_subdomains",
     "http2_support", "block_exploits", "caching_enabled",
     "allow_websocket_upgrade", "advanced_config",
+    "npmplus_auth_request", "npmplus_access_list_ids", "npmplus_access_list_type",
     "enabled", "meta", "locations",
 ]
+
+
+def is_host_open(host):
+    """Return True if a proxy host lacks an Authentik + ACL gate (fail-open)."""
+    return (host.get("npmplus_auth_request") != "authentik"
+            or not host.get("npmplus_access_list_ids"))
+
+
+def build_clone_payload(src_host, new_domain, fhost, fport):
+    """Build a POST /api/nginx/proxy-hosts payload cloning settings + auth/ACL."""
+    payload = {k: src_host[k] for k in EDITABLE if k in src_host}
+    payload["domain_names"] = [new_domain]
+    payload["forward_host"], payload["forward_port"] = fhost, fport
+    return payload
 
 
 def main():
@@ -86,12 +121,19 @@ def main():
             sys.exit(f"{len(matches)} proxy hosts match {src_domain!r} — refusing")
         if any(new_domain in h["domain_names"] for h in hosts):
             sys.exit(f"{new_domain} already exists — use repoint")
-        payload = {k: matches[0][k] for k in EDITABLE if k in matches[0]}
-        payload["domain_names"] = [new_domain]
-        payload["forward_host"], payload["forward_port"] = fhost, fport
+        payload = build_clone_payload(matches[0], new_domain, fhost, fport)
         created = api("/api/nginx/proxy-hosts", "POST", payload, cookie=token)
         print(f"created #{created.get('id')}: {new_domain} -> {fhost}:{fport} "
               f"(settings cloned from {src_domain})")
+        if is_host_open(payload):
+            print(f"WARNING: {new_domain} has no Authentik/ACL gate (fail-open); "
+                  f"add it to terraform/registry/auth.json and run tools/radio-auth.py apply",
+                  file=sys.stderr)
+        else:
+            print(f"NOTE: register {new_domain} (npm_id={created.get('id')}) in "
+                  f"terraform/registry/auth.json and run tools/radio-auth.py apply "
+                  f"so its per-host forward_single Authentik provider is created.",
+                  file=sys.stderr)
         return
 
     if args[0] == "list":

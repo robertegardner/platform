@@ -146,6 +146,44 @@ systemctl enable sdr-source-watch.timer >/dev/null 2>&1
 systemctl restart sdr-source-watch.timer
 echo "    sdr-source-watch.timer enabled+restarted"
 
+echo "==> SDR port firewall (nftables: sdr_guard)"
+command -v nft >/dev/null 2>&1 || { apt-get update -qq || true; apt-get install -y -qq nftables || echo "    WARN: nftables install failed"; }
+if command -v nft >/dev/null 2>&1; then
+  cat > /etc/sdr-firewall.nft <<'EOF'
+table inet sdr_guard
+delete table inet sdr_guard
+table inet sdr_guard {
+  chain input {
+    type filter hook input priority 0; policy accept;
+    iif "lo" accept
+    ct state established,related accept
+    ip saddr { 192.168.6.0/24, 100.64.0.0/10 } tcp dport { 1234-1235, 55001-55010 } accept
+    ip saddr { 192.168.6.0/24, 100.64.0.0/10 } udp dport { 55001-55010 } accept
+    tcp dport { 1234-1235, 55001-55010 } drop
+    udp dport { 55001-55010 } drop
+  }
+}
+EOF
+  cat > /etc/systemd/system/sdr-firewall.service <<'EOF'
+[Unit]
+Description=Port-scoped nftables guard for raw SDR sources (SoapyRemote / rtl_tcp)
+After=network-pre.target
+Before=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'exec "$(command -v nft)" -f /etc/sdr-firewall.nft'
+ExecStop=/bin/sh -c 'exec "$(command -v nft)" delete table inet sdr_guard'
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable sdr-firewall.service >/dev/null 2>&1 || true
+  systemctl restart sdr-firewall.service || echo "    WARN: sdr-firewall failed to apply"
+fi
+
 echo "==> dongles visible to SoapySDR"
 SoapySDRUtil --find="driver=rtlsdr" 2>/dev/null | grep -E "serial" || echo "    (none - is the dongle plugged in?)"
 echo "==> provisioning complete"

@@ -38,7 +38,7 @@ echo "==> base packages"
 apt-get update -qq
 apt-get install -y -qq \
   soapysdr-tools soapysdr-module-remote python3-soapysdr libsoapysdr-dev \
-  ffmpeg sox python3-venv python3-numpy python3-scipy python3-flask python3-requests \
+  ffmpeg sox python3-venv python3-numpy python3-scipy python3-flask python3-gunicorn python3-requests \
   git cmake build-essential pkg-config curl \
   autoconf automake libtool meson ninja-build \
   libusb-1.0-0-dev libudev-dev librtlsdr-dev \
@@ -167,7 +167,7 @@ chown -R radio:radio /var/lib/sdr-streams /opt/sdr-tuner
 # ui.json (bitrate, site title) there via a temp-file replace (ui_settings.py).
 # Root-owned 0755 here blocks every UI settings save with EACCES on ui.tmp.
 chown root:radio /etc/sdr-streams
-chmod 0775 /etc/sdr-streams
+chmod 0770 /etc/sdr-streams
 
 cat > /etc/tmpfiles.d/sdr-streams.conf <<'EOF'
 d /run/sdr-streams 0755 radio radio -
@@ -198,12 +198,14 @@ else
   cat > /etc/sdr-streams/tuner.env <<'EOF'
 # Used by the sdr-tuner UI to rewrite active.env when you tune a station.
 ICECAST_PASS=${icecast_source_password}
+TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32
 # wxsat now runs ON the rack (the Meteor scheduler/captures below), so the tuner
 # serves /api/wxsat/* from its own /var/lib/sdr-streams/wxsat — no Pi proxy.
 EOF
-  chown radio:radio /etc/sdr-streams/tuner.env
-  chmod 0600 /etc/sdr-streams/tuner.env
+  chown root:radio /etc/sdr-streams/tuner.env
+  chmod 0640 /etc/sdr-streams/tuner.env
 fi
+grep -q '^TRUSTED_PROXIES=' /etc/sdr-streams/tuner.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32' >> /etc/sdr-streams/tuner.env
 
 # wxsat moved to the rack (2026-06-18 cutover). The tuner must NOT proxy
 # /api/wxsat/* to the Pi anymore — comment out any active WXSAT_UPSTREAM left
@@ -219,8 +221,31 @@ put_managed /opt/sdr-tuner/stream.sh <<'EOF'
 # Same active.env contract; FM/wbfm only. Samples come from the remote dx-R2
 # (registry-rendered SOAPY_ARGS); audio publishes to the rack Icecast.
 set -euo pipefail
-source /etc/sdr-streams/active.env
-source /etc/radio-compute/source-dx-r2.env
+
+# Parse env files safely without executing them as shell code.
+load_kv_file() {
+  local file="$1" line key val
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="$${line%$'\r'}"
+    [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
+    key="$${line%%=*}"
+    val="$${line#*=}"
+    if [[ $${#val} -ge 2 ]]; then
+      if [[ "$val" == \"*\" || "$val" == \'*\' ]]; then
+        val="$${val:1:$${#val}-2}"
+      fi
+    fi
+    case "$key" in
+      MODE|FREQ|SAMP|GAIN|BITRATE|STEREO|MOUNT|SOURCE|ICECAST_PASS|ICECAST_HOST|SUBCHANNEL|ANTENNA|SOAPY_ARGS|SAMPLE_RATE|WIRE_FORMAT)
+        printf -v "$key" '%s' "$val"
+        ;;
+    esac
+  done < "$file"
+}
+
+load_kv_file /etc/sdr-streams/active.env
+load_kv_file /etc/radio-compute/source-dx-r2.env
+export MODE FREQ SAMP GAIN BITRATE STEREO MOUNT SOURCE ICECAST_PASS ICECAST_HOST SUBCHANNEL ANTENNA SOAPY_ARGS SAMPLE_RATE WIRE_FORMAT
 
 # Force the remote dx-R2 IQ stream onto lossless TCP (wbfm_stream.py reads this;
 # SoapyRemote's default UDP firehose drops datagrams). The FM client is
@@ -250,22 +275,22 @@ if [[ "$MODE" == "wbfm" || "$MODE" == "fm" ]]; then
   # gain — the old stereo alimiter=level=false applied none ("quiet stereo" bug),
   # and bare mono had no normalizer at all.
   if [[ "$${STEREO:-1}" == "0" ]]; then
-    exec bash -c "python3 /opt/sdr-tuner/wbfm_stream.py | \
-      tee >(redsea -r 250000 --output json 2>/dev/null | FREQ='$FREQ' /opt/sdr-tuner/rds_watcher.py) | \
+    python3 /opt/sdr-tuner/wbfm_stream.py | \
+      tee >(redsea -r 250000 --output json 2>/dev/null | FREQ="$FREQ" /opt/sdr-tuner/rds_watcher.py) | \
       ffmpeg -hide_banner -loglevel warning -f s16le -ar 250000 -ac 1 -i - \
              -af 'aemphasis=mode=reproduction:type=75fm,lowpass=15000,loudnorm=I=-16:TP=-1.5:LRA=11' \
              -ar 48000 -ac 1 \
-             -c:a libmp3lame -b:a $BITRATE -content_type audio/mpeg \
-             -f mp3 '$ICECAST_URL'"
+             -c:a libmp3lame -b:a "$BITRATE" -content_type audio/mpeg \
+             -f mp3 "$ICECAST_URL"
   else
-    exec bash -c "python3 /opt/sdr-tuner/wbfm_stream.py | \
-      tee >(redsea -r 250000 --output json 2>/dev/null | FREQ='$FREQ' /opt/sdr-tuner/rds_watcher.py) | \
+    python3 /opt/sdr-tuner/wbfm_stream.py | \
+      tee >(redsea -r 250000 --output json 2>/dev/null | FREQ="$FREQ" /opt/sdr-tuner/rds_watcher.py) | \
       python3 /opt/sdr-tuner/stereo_decode.py --in-format s16le --out-format f32le --scale 2.0 --pilot-floor 0.0015 | \
       ffmpeg -hide_banner -loglevel warning -f f32le -ar 250000 -ac 2 -i - \
              -af 'aemphasis=mode=reproduction:type=75fm,lowpass=15000,loudnorm=I=-16:TP=-1.5:LRA=11' \
              -ar 48000 -ac 2 \
-             -c:a libmp3lame -b:a $BITRATE -content_type audio/mpeg \
-             -f mp3 '$ICECAST_URL'"
+             -c:a libmp3lame -b:a "$BITRATE" -content_type audio/mpeg \
+             -f mp3 "$ICECAST_URL"
   fi
 elif [[ "$MODE" == "am" || "$MODE" == "nfm" ]]; then
   # AM via am_stream.py: reads IQ via SoapySDR (driver=remote, forced onto TCP),
@@ -276,12 +301,12 @@ elif [[ "$MODE" == "am" || "$MODE" == "nfm" ]]; then
   # RDS on AM. ffmpeg trims subsonics, telephone-bands the audio, encodes to mp3.
   AR=50000
   [ "$${SOURCE:-dx-r2}" = "hf-plus" ] && AR=48000
-  exec bash -c "python3 /opt/sdr-tuner/am_stream.py | \
-    ffmpeg -hide_banner -loglevel warning -f s16le -ar $AR -ac 1 -i - \
+  python3 /opt/sdr-tuner/am_stream.py | \
+    ffmpeg -hide_banner -loglevel warning -f s16le -ar "$AR" -ac 1 -i - \
            -af 'highpass=f=50,lowpass=f=4800' \
            -ar 48000 -ac 1 \
-           -c:a libmp3lame -b:a $BITRATE -content_type audio/mpeg \
-           -f mp3 '$ICECAST_URL'"
+           -c:a libmp3lame -b:a "$BITRATE" -content_type audio/mpeg \
+           -f mp3 "$ICECAST_URL"
 else
   echo "MODE=$MODE not supported on radio-compute yet (HD is radio-repo v2 work)" >&2
   exit 78
@@ -304,16 +329,38 @@ put_managed /opt/sdr-tuner/am-compare.sh <<'EOF'
 # (SOURCE/FREQ/GAIN/ANTENNA) read via AM_ACTIVE_ENV; ICECAST_PASS from active.env.
 set -euo pipefail
 SIDE="$1"
+[[ "$SIDE" == "a" || "$SIDE" == "b" ]] || exit 2
 ENVF="/etc/sdr-streams/am-compare-$SIDE.env"
-source <(grep '^ICECAST_PASS=' /etc/sdr-streams/active.env)
-SRC=$(grep '^SOURCE=' "$ENVF" | cut -d= -f2 | tr -d '"')
+ICECAST_PASS=""
+while IFS= read -r line || [[ -n "$line" ]]; do
+  line="$${line%$'\r'}"
+  if [[ "$line" == ICECAST_PASS=* ]]; then
+    ICECAST_PASS="$${line#ICECAST_PASS=}"
+    ICECAST_PASS="$${ICECAST_PASS#\"}"
+    ICECAST_PASS="$${ICECAST_PASS%\"}"
+    ICECAST_PASS="$${ICECAST_PASS#\'}"
+    ICECAST_PASS="$${ICECAST_PASS%\'}"
+  fi
+done < /etc/sdr-streams/active.env
+SRC=""
+while IFS= read -r line || [[ -n "$line" ]]; do
+  line="$${line%$'\r'}"
+  if [[ "$line" == SOURCE=* ]]; then
+    SRC="$${line#SOURCE=}"
+    SRC="$${SRC#\"}"
+    SRC="$${SRC%\"}"
+    SRC="$${SRC#\'}"
+    SRC="$${SRC%\'}"
+  fi
+done < "$ENVF"
+[[ "$SRC" == "hf-plus" || "$SRC" == "dx-r2" ]] || exit 2
 AR=50000; [ "$SRC" = "hf-plus" ] && AR=48000
 export AM_ACTIVE_ENV="$ENVF"
-exec bash -c "python3 /opt/sdr-tuner/am_stream.py 2>/tmp/am-compare-$SIDE.log | \
-  ffmpeg -hide_banner -loglevel error -f s16le -ar $AR -ac 1 -i - \
+python3 /opt/sdr-tuner/am_stream.py 2>"/tmp/am-compare-$SIDE.log" | \
+  ffmpeg -hide_banner -loglevel error -f s16le -ar "$AR" -ac 1 -i - \
     -af 'highpass=f=300:p=2,lowpass=f=3800,dynaudnorm=framelen=500:gausssize=11:maxgain=6' \
     -ar 48000 -ac 1 -c:a libmp3lame -b:a 64k -content_type audio/mpeg \
-    -f mp3 'icecast://source:$${ICECAST_PASS}@${icecast_host}:${icecast_port}/am-$SIDE.mp3'"
+    -f mp3 "icecast://source:$${ICECAST_PASS}@${icecast_host}:${icecast_port}/am-$SIDE.mp3"
 EOF
 chmod +x /opt/sdr-tuner/am-compare.sh
 cat > /etc/systemd/system/am-compare-a.service <<'EOF'
@@ -451,7 +498,8 @@ Type=simple
 User=radio
 WorkingDirectory=/opt/sdr-tuner
 EnvironmentFile=/etc/sdr-streams/tuner.env
-ExecStart=/usr/bin/python3 /opt/sdr-tuner/app.py
+ExecStart=/usr/bin/python3 -m gunicorn --workers 1 --threads 4 --bind 0.0.0.0:8080 --timeout 60 --access-logfile - app:app
+PrivateTmp=true
 Restart=always
 RestartSec=5
 
@@ -498,7 +546,7 @@ if [ ! -f /root/.ssh/id_fm_bounce ]; then
   install -d -m 0700 /root/.ssh
   ssh-keygen -t ed25519 -N "" -C "fm-bounce@radio-compute" -f /root/.ssh/id_fm_bounce >/dev/null
   echo "    ONE-TIME: on rgardner@radio.srvr add to ~/.ssh/authorized_keys (forced command):"
-  echo "      command=\"/usr/local/sbin/fm-source-bounce\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $(cat /root/.ssh/id_fm_bounce.pub)"
+  echo "      command=\"/usr/local/sbin/fm-source-bounce\",restrict,from=\"$(hostname -I | awk '{print $1}')\" $(cat /root/.ssh/id_fm_bounce.pub)"
 fi
 
 cat > /etc/systemd/system/fm-watch.service <<'EOF'
@@ -643,10 +691,10 @@ else
 # Behind an NPM host (HTTPS): the page plays <its own origin>/<mount>, which the
 # NPM host must forward to Icecast; set a base here to play from somewhere else.
 # FM_MULTI_PROXIED_BASE=
-# TRUSTED_PROXIES=              # NPM's address: only it may assert X-Real-IP /
-#                              # X-authentik-* (empty = any peer may)
+TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32
 EOF
 fi
+grep -q '^TRUSTED_PROXIES=' /etc/radio-compute/fm-multi.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32' >> /etc/radio-compute/fm-multi.env
 cat > /etc/systemd/system/fm-multi.service <<'EOF'
 [Unit]
 Description=FM multi-station (ka9q radiod on the dx-R2 slice -> one Icecast mount per station + UI :8092)
@@ -1015,10 +1063,12 @@ WX_DECODE_URL=http://192.168.6.82:8000/wx.mp3
 WX_PUBLIC_URL=https://icecast.rg2.io/wx.mp3
 HA_WEBHOOK_URL=
 WX_FIPS_FILTER=029031
+TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32
 EOF
   chmod 0640 /etc/radio-compute/wx-alert.env
   chown root:radio /etc/radio-compute/wx-alert.env 2>/dev/null || true
 fi
+grep -q '^TRUSTED_PROXIES=' /etc/radio-compute/wx-alert.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32' >> /etc/radio-compute/wx-alert.env
 cat > /etc/systemd/system/wx-alert.service <<'EOF'
 [Unit]
 Description=NOAA Weather Radio page + SAME alert decoder (wx.rg2.io)
