@@ -31,6 +31,7 @@ module "ct" {
   cores     = 2
   memory_mb = 2048
   swap_mb   = 512
+  nesting   = true # Docker inside unprivileged LXC
 
   vmid           = var.vmid
   node           = var.node

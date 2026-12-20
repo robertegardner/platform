@@ -252,7 +252,7 @@ cd /opt/op25/op25/gr-op25_repeater/apps
 # audio.py needs — a restart-order lottery (bit us 2026-06-10).
 exec ./rx.py --nocrypt --args "rtl_tcp=127.0.0.1:1234" \
   -S "$SAMPLE_RATE" -q 0 -T /opt/scanner-compute/moswin-trunk.tsv \
-  -2 -V -w -v 1 -l 'http:0.0.0.0:8080' \
+  -2 -V -w -v 1 -l 'http:127.0.0.1:8080' \
   2>>/var/lib/scanner-compute/op25-stderr.log
 EOF
 chmod +x /opt/scanner-compute/run-op25.sh

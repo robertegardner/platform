@@ -85,6 +85,18 @@ variable "unprivileged" {
   default     = true
 }
 
+variable "nesting" {
+  description = "Ubuntu 24.04 systemd sandboxing (PrivateTmp, ProtectSystem) and Docker require nesting=true in unprivileged LXCs"
+  type        = bool
+  default     = true
+}
+
+variable "firewall" {
+  description = "Proxmox NIC firewall flag (opt-in per LXC once PVE firewall rules are declared)"
+  type        = bool
+  default     = false
+}
+
 variable "skip_ip_check" {
   type    = bool
   default = false
