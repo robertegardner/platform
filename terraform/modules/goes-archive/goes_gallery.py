@@ -1314,7 +1314,8 @@ dialog .dh select,dialog .dh button{background:#1a2433;color:var(--text);border:
 <script>
 var $=function(i){return document.getElementById(i)};var IMG="/api/goes/image/";
 var GROUPS=[];var cur=null;var CAPS=[];
-function esc(s){return String(s).replace(/[&<>"]/g,function(m){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]})}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(m){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]})}
+function safeRel(p){return String(p||'').split('/').map(encodeURIComponent).join('/')}
 function fmt(t){return t?new Date(t*1000).toLocaleString():''}
 function ago(s){if(s<90)return s+'s ago';if(s<5400)return Math.round(s/60)+'m ago';return Math.round(s/3600)+'h ago'}
 function loadHero(){fetch('/api/goes/latest',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
@@ -1340,7 +1341,7 @@ function loadGeo(){fetch('/api/goes/internet/geocolor',{cache:'no-store'}).then(
 function tabs(){$('tabs').innerHTML=GROUPS.map(function(g){return '<button class="tab'+(g.group===cur?' on':'')+'" data-s="'+esc(g.group)+'">'+esc(g.group)+' <small style="opacity:.6">'+g.count+'</small></button>'}).join('');
   Array.prototype.forEach.call($('tabs').children,function(b){b.onclick=function(){cur=b.getAttribute('data-s');tabs();loadCaps();}});}
 function render(){var cs=CAPS;
-  $('grid').innerHTML=cs.length?cs.map(function(c){var t=c.preferred?(IMG+'thumb/'+encodeURI(c.dir+'/'+c.preferred)):'';
+  $('grid').innerHTML=cs.length?cs.map(function(c){var t=c.preferred?esc(IMG+'thumb/'+safeRel(c.dir+'/'+c.preferred)):'';
     return '<div class="card" data-id="'+esc(c.id)+'"><img loading="lazy" src="'+t+'"><div class="m"><b>'+fmt(c.timestamp)+'</b>'+c.composites.length+' composite(s) · '+c.bands.length+' band(s)</div></div>'}).join(''):'<div class="empty">no captures in this group yet</div>';
   Array.prototype.forEach.call($('grid').children,function(el){el.addEventListener('click',function(){open(el.getAttribute('data-id'))})});}
 var looping=false;
@@ -1380,7 +1381,8 @@ function open(id){var c=CAPS.find(function(x){return x.id===id});if(!c)return;
   $('legend').innerHTML='';
   fetch('/api/goes/legend?group='+encodeURIComponent(c.group||''),{cache:'no-store'}).then(function(r){return r.json()}).then(function(g){
     if(!g||!g.colors)return;
-    $('legend').innerHTML='<div class="lt">'+esc(g.label)+'</div><div class="lb" style="background:linear-gradient(to right,'+g.colors.join(',')+')"></div><div class="lx"><span>'+g.lo+'</span><span>'+g.mid+'</span><span>'+g.hi+' '+esc(g.unit)+'</span></div><div class="ln">nominal GOES-R product range</div>';
+    var safeCols=(g.colors||[]).filter(function(col){return /^#[0-9a-fA-F]{3,8}$|^[a-zA-Z]+$/.test(String(col))});
+    $('legend').innerHTML='<div class="lt">'+esc(g.label)+'</div><div class="lb" style="background:linear-gradient(to right,'+safeCols.join(',')+')"></div><div class="lx"><span>'+esc(g.lo)+'</span><span>'+esc(g.mid)+'</span><span>'+esc(g.hi)+' '+esc(g.unit)+'</span></div><div class="ln">nominal GOES-R product range</div>';
   }).catch(function(){});
   $('dlg').showModal();}
 $('dlgx').onclick=function(){$('dlg').close()};
@@ -1429,7 +1431,8 @@ header h1{font-size:1rem;font-weight:650}a{color:var(--accent);text-decoration:n
 var $=function(i){return document.getElementById(i)};
 var DEFAULT_OFFICE='KPAH';  // NWS Paducah — our local CWA; the dropdown can switch
 var ITEMS=[],cat='',office=DEFAULT_OFFICE,built=false;
-function esc(s){return String(s).replace(/[&<>"]/g,function(m){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]})}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(m){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]})}
+function safeRel(p){return String(p||'').split('/').map(encodeURIComponent).join('/')}
 function clock(t){return new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
 function load(){
   var u='/api/goes/emwin?recent=400';
@@ -1453,7 +1456,7 @@ function renderList(){$('list').innerHTML=ITEMS.map(function(i){return '<div cla
 function view(file,el){if(!file)return;
   Array.prototype.forEach.call($('list').children,function(x){x.classList.remove('on')});if(el)el.classList.add('on');
   var url='/api/goes/emwin/file/'+encodeURIComponent(file);
-  if(/\\.(gif|jpe?g|png)$/i.test(file)){$('view').innerHTML='<img src="'+url+'" alt="">';}
+  if(/\\.(gif|jpe?g|png)$/i.test(file)){$('view').innerHTML='<img src="'+esc(url)+'" alt="">';}
   else{fetch(url,{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){$('view').innerHTML='<pre>'+esc(t)+'</pre>';}).catch(function(){$('view').innerHTML='<div class="ph">failed to load</div>';});}}
 $('q').addEventListener('input',function(){clearTimeout(window._t);window._t=setTimeout(load,300)});
 $('type').onchange=load;$('office').onchange=function(){office=$('office').value;load();};

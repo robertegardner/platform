@@ -65,6 +65,19 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(text.splitlines()[0], "RID,Label,Agency,Notes,First Heard,Last Heard")
         self.assertTrue(text.splitlines()[1].startswith("88124,Eng 1,Cape Girardeau,,2025-"))
 
+    def test_csv_formula_injection_neutralized(self):
+        payloads = ["=CMD|' /C calc'!A0", "+1+1", "-2+3", "@SUM(1,1)", "\t=1", " =1"]
+        for p in payloads:
+            tg_text = te.export_talkgroups([row(4229, "user", p, dirty=1)], "dirty")
+            tg_rows = list(csv.DictReader(io.StringIO(tg_text)))
+            self.assertEqual(tg_rows[0]["Alpha Tag"], "'" + p, p)
+            rid_text = te.export_rids([{"rid": 88124, "label": p, "inferred_agency": p,
+                                        "notes": p, "first_heard": NOW, "last_heard": NOW}])
+            rid_rows = list(csv.DictReader(io.StringIO(rid_text)))
+            self.assertEqual(rid_rows[0]["Label"], "'" + p, p)
+            self.assertEqual(rid_rows[0]["Agency"], "'" + p, p)
+            self.assertEqual(rid_rows[0]["Notes"], "'" + p, p)
+
 
 @unittest.skipUnless(subprocess.run(["git", "--version"], capture_output=True).returncode == 0,
                      "git missing")
