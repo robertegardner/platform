@@ -1,0 +1,183 @@
+"""Security tests for comics-display (S-04: SSRF, XSS, authz, CSRF, CORS)."""
+import http.client
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.request
+from email.message import Message
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import comics  # noqa: E402
+
+NPM = "192.168.40.49"
+
+
+def _hdrs(**kw):
+    m = Message()
+    for k, v in kw.items():
+        m[k.replace("_", "-")] = v
+    return m
+
+
+def _addrinfo(ip):
+    fam = socket.AF_INET6 if ":" in ip else socket.AF_INET
+    return [(fam, socket.SOCK_STREAM, 0, "", (ip, 80, 0, 0) if fam == socket.AF_INET6 else (ip, 80))]
+
+
+class UrlValidationTest(unittest.TestCase):
+    def test_blocks_non_http_schemes_and_credentials(self):
+        for bad in (
+            "file:///etc/passwd",
+            "ftp://example.com/a.png",
+            "javascript:alert(1)",
+            "data:image/png;base64,AAAA",
+            "http://user:pass@93.184.216.34/a.png",
+            "http://93.184.216.34/a\r\n.png",
+        ):
+            with self.assertRaises(ValueError, msg=bad):
+                comics._validate_public_url(bad)
+
+    def test_blocks_non_global_ips(self):
+        for ip in ("127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.6.84",
+                   "169.254.169.254", "100.64.0.1", "::1", "fc00::1", "fe80::1"):
+            with mock.patch.object(comics.socket, "getaddrinfo", return_value=_addrinfo(ip)):
+                with self.assertRaises(ValueError, msg=ip):
+                    comics._validate_public_url("http://example.invalid/a.png")
+
+    def test_allows_global_public_ip(self):
+        with mock.patch.object(comics.socket, "getaddrinfo", return_value=_addrinfo("93.184.216.34")):
+            self.assertEqual(
+                comics._validate_public_url("https://example.com/strip.png"),
+                "https://example.com/strip.png",
+            )
+
+    def test_redirect_handler_blocks_internal_target(self):
+        handler = comics._SafeRedirectHandler()
+        req = urllib.request.Request("https://example.com/start")
+        with mock.patch.object(comics.socket, "getaddrinfo", return_value=_addrinfo("127.0.0.1")):
+            with self.assertRaises(ValueError):
+                handler.redirect_request(req, None, 302, "Found", {}, "http://127.0.0.1/secret")
+
+
+class AuthzTest(unittest.TestCase):
+    def test_missing_peer_and_header_fails_closed(self):
+        self.assertTrue(comics.is_forbidden_write("POST", _hdrs()))
+        self.assertFalse(comics.auth_context(_hdrs())["trusted"])
+
+    def test_direct_lan_peer_allowed_and_untrusted_vlan_denied(self):
+        self.assertFalse(comics.is_forbidden_write("POST", _hdrs(), "192.168.6.50"))
+        self.assertTrue(comics.is_forbidden_write("POST", _hdrs(), "192.168.5.20"))
+        self.assertTrue(comics.is_forbidden_write("POST", _hdrs(), "203.0.113.9"))
+
+    def test_forged_headers_from_non_proxy_rejected(self):
+        forged = _hdrs(X_Real_IP="192.168.6.50", X_authentik_groups="homelab-admin")
+        self.assertTrue(comics.is_forbidden_write("POST", forged, "192.168.5.20"))
+        self.assertTrue(comics.is_forbidden_write("POST", forged, None))
+        self.assertFalse(comics.is_forbidden_write("POST", forged, NPM))
+
+    def test_npm_peer_enforces_group_offlan(self):
+        fam = _hdrs(X_Real_IP="203.0.113.9", X_authentik_groups="family")
+        adm = _hdrs(X_Real_IP="203.0.113.9", X_authentik_groups="family|homelab-admin")
+        self.assertTrue(comics.is_forbidden_write("POST", fam, NPM))
+        self.assertTrue(comics.is_forbidden_write("DELETE", fam, NPM))
+        self.assertFalse(comics.is_forbidden_write("POST", adm, NPM))
+
+    def test_empty_trusted_proxies_fails_closed(self):
+        old = comics.TRUSTED_PROXIES
+        comics.TRUSTED_PROXIES = ()
+        try:
+            forged = _hdrs(X_Real_IP="192.168.6.50", X_authentik_groups="homelab-admin")
+            self.assertTrue(comics.is_forbidden_write("POST", forged, NPM))
+        finally:
+            comics.TRUSTED_PROXIES = old
+
+
+class HttpHandlerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self._saved = (comics.DATA_DIR, comics.POOL_DIR, comics.SOURCES_PATH,
+                       comics.STATE_PATH, list(comics._SOURCES), dict(comics._META),
+                       dict(comics._STATE))
+        comics.DATA_DIR = self.tmp.name
+        comics.POOL_DIR = os.path.join(self.tmp.name, "pool")
+        comics.SOURCES_PATH = os.path.join(self.tmp.name, "sources.json")
+        comics.STATE_PATH = os.path.join(self.tmp.name, "state.json")
+        os.makedirs(comics.POOL_DIR, exist_ok=True)
+        comics._SOURCES.clear()
+        comics._META.clear()
+        self.srv = comics.ThreadingHTTPServer(("127.0.0.1", 0), comics.Handler)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.port = self.srv.server_address[1]
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        (comics.DATA_DIR, comics.POOL_DIR, comics.SOURCES_PATH,
+         comics.STATE_PATH, old_srcs, old_meta, old_state) = self._saved
+        comics._SOURCES[:] = old_srcs
+        comics._META.clear()
+        comics._META.update(old_meta)
+        comics._STATE.clear()
+        comics._STATE.update(old_state)
+        self.tmp.cleanup()
+
+    def _req(self, method, path, body=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            c.request(method, path, body=body, headers=headers or {})
+            r = c.getresponse()
+            return r.status, dict(r.getheaders()), r.read()
+        finally:
+            c.close()
+
+    def test_no_wildcard_cors_header(self):
+        code, hdrs, _ = self._req("GET", "/api/state")
+        self.assertEqual(code, 200)
+        self.assertNotIn("Access-Control-Allow-Origin", hdrs)
+
+    def test_non_json_post_rejected_with_415(self):
+        code, _, _ = self._req("POST", "/api/next",
+                               headers={"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(code, 415)
+
+    def test_add_source_rejects_ssrf_and_bad_slug(self):
+        hdrs = {"Content-Type": "application/json"}
+        code, _, data = self._req("POST", "/api/sources",
+                                  json.dumps({"name": "evil", "type": "image",
+                                              "url": "file:///etc/passwd"}), hdrs)
+        self.assertEqual(code, 400, data)
+        code, _, data = self._req("POST", "/api/sources",
+                                  json.dumps({"name": "bad", "type": "gocomics",
+                                              "slug": "../etc/passwd"}), hdrs)
+        self.assertEqual(code, 400, data)
+        real_gai = socket.getaddrinfo
+
+        def _fake_gai(host, port, *args, **kwargs):
+            if host == "internal.local":
+                return _addrinfo("192.168.6.1")
+            return real_gai(host, port, *args, **kwargs)
+
+        with mock.patch.object(comics.socket, "getaddrinfo", side_effect=_fake_gai):
+            code, _, data = self._req("POST", "/api/sources",
+                                      json.dumps({"name": "lan", "type": "ogimage",
+                                                  "url": "http://internal.local/"}), hdrs)
+            self.assertEqual(code, 400, data)
+
+    def test_page_html_escapes_and_sends_json_headers(self):
+        self.assertIn("function esc(", comics.PAGE_HTML)
+        self.assertIn("${esc(s.name)}", comics.PAGE_HTML)
+        self.assertIn("${esc(arg)}", comics.PAGE_HTML)
+        self.assertIn("esc(m.error", comics.PAGE_HTML)
+        for fn in ('fetch("/api/next",{method:"POST",headers:{"Content-Type":"application/json"}',
+                   '/toggle",{method:"POST",headers:{"Content-Type":"application/json"}',
+                   '/refresh",{method:"POST",headers:{"Content-Type":"application/json"}'):
+            self.assertIn(fn, comics.PAGE_HTML)
+
+
+if __name__ == "__main__":
+    unittest.main()

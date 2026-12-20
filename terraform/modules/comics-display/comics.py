@@ -26,10 +26,12 @@ a real JSON API; the scraped strips (Calvin and Hobbes, The Far Side, …) have 
 official feed, so those handlers are best-effort against the public pages.
 """
 import io
+import ipaddress
 import json
 import os
 import random
 import re
+import socket
 import threading
 import time
 import urllib.request
@@ -116,8 +118,56 @@ def _local_now():
     return datetime.now(timezone.utc)
 
 
+MAX_FETCH_BYTES = 20 << 20  # 20 MB cap on fetched pages/images
+MAX_REDIRECTS = 5
+_SLUG_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_ALLOWED_PALETTES = frozenset({"auto", "color", "mono"})
+_ALLOWED_MODES = frozenset({"random", "latest"})
+
+
+def _validate_public_url(url):
+    """Allow only http(s) URLs whose resolved IPs are all globally routable.
+    Blocks file://, embedded credentials, control chars, loopback, RFC1918,
+    link-local, CGNAT, and IPv6 private/local ranges."""
+    if not isinstance(url, str):
+        raise ValueError("url must be a string")
+    s = url.strip()
+    if not s or any(ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        raise ValueError("invalid url")
+    parts = urlsplit(s)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("url must use http:// or https://")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("url credentials are not allowed")
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+    except OSError as e:
+        raise ValueError(f"cannot resolve host {parts.hostname!r}: {e}") from e
+    if not infos:
+        raise ValueError(f"host {parts.hostname!r} resolved to no addresses")
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            addr = ipaddress.ip_address(ip_str)
+        except ValueError as e:
+            raise ValueError(f"invalid resolved address {ip_str!r}") from e
+        if not addr.is_global:
+            raise ValueError(f"disallowed non-public address {ip_str}")
+    return s
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirections = MAX_REDIRECTS
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_public_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _http_get(url, as_json=False):
-    """GET url. Returns bytes (or parsed JSON). Raises on failure."""
+    """GET url (public http(s) only, size-bounded). Returns bytes (or parsed JSON)."""
+    url = _validate_public_url(url)
     # Full browser-like headers: gocomics (Cloudflare-fronted) 403s a bare
     # UA+*/* request; sending the Accept/Accept-Language/Sec-Fetch set a real
     # Chrome sends gets a 200. Accept-Encoding=identity so we never have to
@@ -134,8 +184,11 @@ def _http_get(url, as_json=False):
         "Sec-Fetch-Site": "none",
         "Upgrade-Insecure-Requests": "1",
     })
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-        data = r.read()
+    opener = urllib.request.build_opener(_SafeRedirectHandler)
+    with opener.open(req, timeout=TIMEOUT) as r:
+        data = r.read(MAX_FETCH_BYTES + 1)
+    if len(data) > MAX_FETCH_BYTES:
+        raise ValueError("response exceeds size limit")
     if as_json:
         return json.loads(data.decode("utf-8", "replace"))
     return data
@@ -488,6 +541,67 @@ def scraper_loop():
         time.sleep(30)
 
 
+# ---- access control (platform spec 2026-10-01-radio-authentik-access) -------
+WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+ADMIN_GROUP = os.environ.get("ADMIN_GROUP", "homelab-admin")
+# Keep in step with registry/auth.json lan_cidrs (tools/validate_registry.py checks).
+DEFAULT_TRUSTED_CIDRS = (
+    "192.168.6.0/24,192.168.85.0/24,192.168.4.0/24,192.168.15.0/24,"
+    "192.168.152.0/24,192.168.20.0/24,192.168.2.0/24,192.168.3.0/24,"
+    "192.168.10.0/24,100.64.0.0/10,127.0.0.0/8")
+TRUSTED_NETS = tuple(
+    ipaddress.ip_network(c.strip())
+    for c in os.environ.get("TRUSTED_CIDRS", DEFAULT_TRUSTED_CIDRS).split(",")
+    if c.strip())
+# Reverse proxies allowed to assert X-Real-IP / X-authentik-*. Fail closed:
+# an empty list trusts NO proxy headers.
+DEFAULT_TRUSTED_PROXIES = "127.0.0.1/32,192.168.40.49/32"
+TRUSTED_PROXIES = tuple(
+    ipaddress.ip_network(c.strip())
+    for c in os.environ.get("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES).split(",")
+    if c.strip())
+MAX_BODY = 1 << 20  # 1 MB
+
+
+def _ip_in(ip, nets):
+    try:
+        addr = ipaddress.ip_address(ip or "")
+    except ValueError:
+        return False
+    return any(addr in net for net in nets)
+
+
+def _ip_trusted(ip):
+    return _ip_in(ip, TRUSTED_NETS)
+
+
+def _from_proxy(peer):
+    if not TRUSTED_PROXIES:
+        return False
+    return _ip_in(peer, TRUSTED_PROXIES)
+
+
+def auth_context(headers, peer=None):
+    """peer = socket remote address. Fails closed when neither header nor peer is trusted."""
+    via_proxy = _from_proxy(peer)
+    real_ip = (headers.get("X-Real-IP") or "").strip() if via_proxy else ""
+    user = (headers.get("X-authentik-username") or "") if via_proxy else ""
+    groups = ([g for g in (headers.get("X-authentik-groups") or "").split("|") if g]
+              if via_proxy else [])
+    real_ip = real_ip or (peer or "")
+    trusted = _ip_trusted(real_ip)
+    return {"real_ip": real_ip, "user": user, "groups": groups,
+            "trusted": trusted, "admin": trusted or ADMIN_GROUP in groups}
+
+
+def is_forbidden_write(method, headers, peer=None):
+    return method.upper() in WRITE_METHODS and not auth_context(headers, peer)["admin"]
+
+
+def is_json_request(headers):
+    return (headers.get("Content-Type") or "").strip().lower().startswith("application/json")
+
+
 # ---- HTTP -----------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
     server_version = "comics-display/1.0"
@@ -502,7 +616,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -526,11 +639,17 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, data, ctype, extra={"X-Comic-Source": sid})
 
     def _body_json(self):
-        n = int(self.headers.get("Content-Length", 0) or 0)
+        try:
+            n = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            raise ValueError("invalid Content-Length")
+        if n < 0 or n > MAX_BODY:
+            raise ValueError("body too large")
         if not n:
             return {}
         try:
-            return json.loads(self.rfile.read(n).decode("utf-8", "replace"))
+            obj = json.loads(self.rfile.read(n).decode("utf-8", "replace"))
+            return obj if isinstance(obj, dict) else {}
         except Exception:  # noqa: BLE001
             return {}
 
@@ -540,6 +659,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == "/api/whoami":
+            return self._json(200, auth_context(self.headers, self.client_address[0]))
         if path == "/":
             return self._send(200, PAGE_HTML, "text/html; charset=utf-8")
         if path in ("/current.png", "/current.bmp"):
@@ -554,9 +675,17 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, "not found", "text/plain")
 
     def do_POST(self):
+        if is_forbidden_write("POST", self.headers, self.client_address[0]):
+            return self._json(403, {"ok": False, "error": "admin required"})
+        if not is_json_request(self.headers):
+            return self._json(415, {"ok": False, "error": "Content-Type must be application/json"})
+        try:
+            body = self._body_json()
+        except ValueError as e:
+            return self._json(413, {"ok": False, "error": str(e)})
         path = urlsplit(self.path).path
         if path == "/api/sources":
-            return self._add_source(self._body_json())
+            return self._add_source(body)
         if path == "/api/next":
             advance()
             return self._json(200, self._state_obj())
@@ -570,6 +699,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, "not found", "text/plain")
 
     def do_DELETE(self):
+        if is_forbidden_write("DELETE", self.headers, self.client_address[0]):
+            return self._json(403, {"ok": False, "error": "admin required"})
         parts = urlsplit(self.path).path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "sources":
             return self._delete(parts[2])
@@ -595,11 +726,31 @@ class Handler(BaseHTTPRequestHandler):
     def _add_source(self, body):
         t = (body.get("type") or "").strip()
         name = (body.get("name") or "").strip()
+        palette = (body.get("palette") or "auto").strip()
         if t not in FETCHERS:
             return self._json(400, {"error": "type must be one of %s"
                                     % ", ".join(FETCHERS)})
         if not name:
             return self._json(400, {"error": "name required"})
+        if palette not in _ALLOWED_PALETTES:
+            return self._json(400, {"error": "palette must be auto, color, or mono"})
+        mode = (body.get("mode") or "").strip()
+        if mode and mode not in _ALLOWED_MODES:
+            return self._json(400, {"error": "mode must be random or latest"})
+        extra_fields = {}
+        if mode:
+            extra_fields["mode"] = mode
+        if t == "gocomics":
+            slug = (body.get("slug") or "").strip()
+            if not _SLUG_RE.match(slug):
+                return self._json(400, {"error": "invalid gocomics slug"})
+            extra_fields["slug"] = slug
+        elif t in ("ogimage", "image"):
+            raw_url = (body.get("url") or "").strip()
+            try:
+                extra_fields["url"] = _validate_public_url(raw_url)
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
         # Derive a stable id from the name; ensure uniqueness.
         base = "".join(c.lower() if c.isalnum() else "-" for c in name).strip("-") or "src"
         with _LOCK:
@@ -609,11 +760,9 @@ class Handler(BaseHTTPRequestHandler):
                 i += 1
                 sid = "%s-%d" % (base, i)
             src = {"id": sid, "name": name, "type": t,
-                   "palette": (body.get("palette") or "auto"),
-                   "enabled": bool(body.get("enabled", True))}
-            for k in ("url", "slug", "mode"):
-                if body.get(k):
-                    src[k] = body[k].strip()
+                   "palette": palette,
+                   "enabled": bool(body.get("enabled", True)),
+                   **extra_fields}
             _SOURCES.append(src)
             _save_sources()
         # Kick an immediate fetch so the UI shows a result fast.
@@ -726,6 +875,7 @@ code{background:#2c2c2e;padding:1px 5px;border-radius:4px;font-size:12px}
 </main>
 <script>
 const $=s=>document.querySelector(s);
+function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function fmtAge(t){if(!t)return"never";const s=Math.floor(Date.now()/1000)-t;
  if(s<90)return s+"s ago";if(s<5400)return Math.floor(s/60)+"m ago";
  if(s<172800)return Math.floor(s/3600)+"h ago";return Math.floor(s/86400)+"d ago";}
@@ -737,22 +887,23 @@ function render(st){
  const rows=st.sources.map(s=>{
   const m=s.status||{};
   const cls=!s.enabled?"off":(m.ok?"ok":"bad");
-  const stat=!s.enabled?"disabled":(m.ok?("ok &middot; "+fmtAge(m.fetched_at)+(m.palette_used?(" &middot; "+m.palette_used):"")):
-    ("<span title=\\""+(m.error||"").replace(/"/g,"&quot;")+"\\">error</span>"+(m.has_frame?" (using last good)":"")));
+  const stat=!s.enabled?"disabled":(m.ok?("ok &middot; "+fmtAge(m.fetched_at)+(m.palette_used?(" &middot; "+esc(m.palette_used)):"")):
+    ('<span title="'+esc(m.error||"")+'">error</span>'+(m.has_frame?" (using last good)":"")));
   const arg=s.slug||s.url||s.mode||"";
-  return `<tr><td><span class="dot ${cls}"></span>${s.name}${arg?` <span class=muted>${arg}</span>`:""}</td>
-   <td>${s.type}</td><td>${s.palette||"auto"}</td><td class=muted>${stat}</td>
+  const id=esc(s.id);
+  return `<tr><td><span class="dot ${cls}"></span>${esc(s.name)}${arg?` <span class=muted>${esc(arg)}</span>`:""}</td>
+   <td>${esc(s.type)}</td><td>${esc(s.palette||"auto")}</td><td class=muted>${stat}</td>
    <td style=white-space:nowrap>
-    <button class=sec onclick="ref('${s.id}')">Refresh</button>
-    <button class=sec onclick="tog('${s.id}')">${s.enabled?"Disable":"Enable"}</button>
-    <button class=warn onclick="del('${s.id}')">Drop</button></td></tr>`;
+    <button class=sec onclick="ref('${id}')">Refresh</button>
+    <button class=sec onclick="tog('${id}')">${s.enabled?"Disable":"Enable"}</button>
+    <button class=warn onclick="del('${id}')">Drop</button></td></tr>`;
  }).join("");
  $("#rows").innerHTML=rows||"<tr><td colspan=5 class=muted>no sources yet</td></tr>";
 }
-function next(){fetch("/api/next",{method:"POST"}).then(load);}
-function tog(id){fetch("/api/sources/"+id+"/toggle",{method:"POST"}).then(load);}
-function ref(id){fetch("/api/sources/"+id+"/refresh",{method:"POST"}).then(load);}
-function del(id){if(confirm("Drop this source?"))fetch("/api/sources/"+id,{method:"DELETE"}).then(load);}
+function next(){fetch("/api/next",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(load);}
+function tog(id){fetch("/api/sources/"+encodeURIComponent(id)+"/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(load);}
+function ref(id){fetch("/api/sources/"+encodeURIComponent(id)+"/refresh",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(load);}
+function del(id){if(confirm("Drop this source?"))fetch("/api/sources/"+encodeURIComponent(id),{method:"DELETE"}).then(load);}
 function hint(){const t=$("#t").value;const w=$("#argwrap"),h=$("#hint");
  if(t=="gocomics"){w.style.display="";$("#arg").placeholder="slug (e.g. calvinandhobbes, garfield, peanuts)";
    h.innerHTML="GoComics URL slug — the bit after gocomics.com/. Pulls today's strip.";}

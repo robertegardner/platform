@@ -137,16 +137,31 @@ server {
         proxy_set_header Host \$host;
     }
 
-    # --- local GOES overlay layers (goes-archive .85) — same-origin proxy ---
-    # Warp WebPs carry the upstream's long Cache-Control (immutable capture
-    # dirs); the 30 s valid covers the index JSON, which has none.
-    location /goes/ {
-        rewrite ^/goes/(.*)\$ /\$1 break;
-        proxy_pass http://${goes_upstream};
+    # --- local GOES overlay layers + latest card (goes-archive .85) ---
+    # Narrow allowlist only (blocks /emwin, /api/goes/anim Pillow DoS, /api/goes/space, etc.).
+    location = /goes/api/goes/latest {
+        proxy_pass http://${goes_upstream}/api/goes/latest;
         proxy_set_header Host \$host;
         proxy_cache wx_cache;
         proxy_cache_valid 200 30s;
         proxy_cache_use_stale error timeout updating;
+    }
+    location /goes/api/goes/image/ {
+        proxy_pass http://${goes_upstream}/api/goes/image/;
+        proxy_set_header Host \$host;
+        proxy_cache wx_cache;
+        proxy_cache_valid 200 30s;
+        proxy_cache_use_stale error timeout updating;
+    }
+    location /goes/api/goes/wxlayer/ {
+        proxy_pass http://${goes_upstream}/api/goes/wxlayer/;
+        proxy_set_header Host \$host;
+        proxy_cache wx_cache;
+        proxy_cache_valid 200 30s;
+        proxy_cache_use_stale error timeout updating;
+    }
+    location /goes/ {
+        return 404;
     }
 }
 EOF

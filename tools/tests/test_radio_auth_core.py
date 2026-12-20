@@ -146,12 +146,21 @@ class NpmPatchTest(unittest.TestCase):
 
 
 class ReviewFixesTest(unittest.TestCase):
-    # final-review #2: NPM must strip client-forged X-authentik-* on every host
+    # final-review #2: NPM must strip client-forged X-authentik-* and X-Real-IP on every host
     def test_with_strip_appends_once_and_keeps_existing(self):
         out = core.with_strip("client_max_body_size 0;")
         self.assertTrue(out.startswith("client_max_body_size 0;"))
         self.assertIn("more_clear_input_headers 'X-authentik-*';", out)
+        self.assertIn("more_clear_input_headers 'X-Real-IP';", out)
         self.assertEqual(core.with_strip(out), out)
+
+    def test_with_strip_upgrades_legacy_block_without_duplicating(self):
+        legacy = "# radio-auth: strip client-forged identity headers\nmore_clear_input_headers 'X-authentik-*';\n"
+        upgraded = core.with_strip(legacy)
+        self.assertEqual(upgraded.count(core.STRIP_MARK), 1)
+        self.assertIn("more_clear_input_headers 'X-authentik-*';", upgraded)
+        self.assertIn("more_clear_input_headers 'X-Real-IP';", upgraded)
+        self.assertEqual(core.with_strip(upgraded), upgraded)
 
     def test_with_strip_handles_empty_and_none(self):
         self.assertIn("more_clear_input_headers", core.with_strip(""))

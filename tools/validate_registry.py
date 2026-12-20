@@ -23,6 +23,7 @@ GUARD_SOURCES = (
     "terraform/modules/radio-compute/wx_alert.py",
     "terraform/modules/rf-inventory/rf_inventory.py",
     "terraform/modules/radio-compute/fm_multi.py",
+    "terraform/modules/comics-display/comics.py",
 )
 
 

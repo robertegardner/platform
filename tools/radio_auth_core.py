@@ -17,17 +17,29 @@ LOCATION_KEYS = ("path", "forward_scheme", "forward_host", "forward_port",
 
 
 # Server-level nginx (NPMplus renders advanced_config inside server{}). Strips
-# any client-supplied X-authentik-* before any location runs, so a forged
-# identity can't reach a backend on public carve-outs or ungated hosts; gated
-# locations then set fresh values from auth_request (final-review #2).
+# any client-supplied X-authentik-* and incoming X-Real-IP before any location
+# runs, so a forged identity can't reach a backend on public carve-outs or
+# ungated hosts; gated locations then set fresh values from auth_request.
 STRIP_MARK = "# radio-auth: strip client-forged identity headers"
-STRIP_BLOCK = STRIP_MARK + "\nmore_clear_input_headers 'X-authentik-*';"
+STRIP_AUTHENTIK_LINE = "more_clear_input_headers 'X-authentik-*';"
+STRIP_REALIP_LINE = "more_clear_input_headers 'X-Real-IP';"
+STRIP_BLOCK = f"{STRIP_MARK}\n{STRIP_AUTHENTIK_LINE}\n{STRIP_REALIP_LINE}"
 
 
 def with_strip(advanced_config):
     cfg = advanced_config or ""
     if STRIP_MARK in cfg:
-        return cfg
+        if STRIP_REALIP_LINE in cfg:
+            return cfg
+        lines = cfg.splitlines()
+        out = []
+        for line in lines:
+            out.append(line)
+            if line.strip() == STRIP_AUTHENTIK_LINE:
+                out.append(STRIP_REALIP_LINE)
+        if STRIP_REALIP_LINE not in out:
+            out.append(STRIP_REALIP_LINE)
+        return "\n".join(out) + ("\n" if cfg.endswith("\n") else "")
     return (cfg.rstrip("\n") + "\n\n" if cfg.strip() else "") + STRIP_BLOCK + "\n"
 
 
