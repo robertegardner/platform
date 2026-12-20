@@ -73,12 +73,12 @@ resource "null_resource" "provision" {
   }
 
   provisioner "remote-exec" {
-    inline = ["cloud-init status --wait || true", "echo 'SSH ready'"]
+    inline = ["cloud-init status --wait || true", "install -d -m 0700 /root/.provision", "echo 'SSH ready'"]
   }
 
   provisioner "file" {
     content     = local.provision_script
-    destination = "/tmp/provision-scanner.sh"
+    destination = "/root/.provision/provision-scanner.sh"
   }
 
   # op25 pulls the gnuradio dev stack and compiles — allow a long first run.
@@ -87,7 +87,7 @@ resource "null_resource" "provision" {
   # the resource would falsely report success (bit us 2026-06-10).
   provisioner "remote-exec" {
     inline = [
-      "chmod +x /tmp/provision-scanner.sh && /tmp/provision-scanner.sh && rm -f /tmp/provision-scanner.sh",
+      "chmod 0700 /root/.provision/provision-scanner.sh && (trap 'rm -f /root/.provision/provision-scanner.sh' EXIT; /root/.provision/provision-scanner.sh)",
     ]
   }
 }

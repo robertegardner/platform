@@ -133,7 +133,8 @@ else
     echo "    WARN: litestream $LS_VER download failed — keeping $${LS_HAVE:-none}; re-run the apply"
   fi
 fi
-# The Zero SFTP-pushes its replica here (authorise its id_litestream key for root).
+# The Zero SFTP-pushes its replica here (authorise its id_litestream key with:
+#   command="internal-sftp -d ${replica_path}",restrict,from="192.168.6.32" <pubkey>).
 install -d -m 0755 "$REPLICA"
 
 # --- 5) Report job: restore the replica + regenerate the site ----------------
@@ -228,18 +229,22 @@ echo "    weather-report.timer: $(systemctl is-active weather-report.timer 2>/de
 # VLAN (the rack can route to it). On the Zero these came from a getpix.sh cron;
 # here a timer fetches them into the web root. KEEP-IF-ABSENT (camera IPs are
 # hand-set) so on-box edits survive a re-apply.
+install -d -m 0755 -o www-data -g www-data /var/www/html/images
 if [ ! -f /usr/local/sbin/weather-webcam.sh ]; then
   cat > /usr/local/sbin/weather-webcam.sh <<'SH'
 #!/usr/bin/env bash
 # platform-managed (weather-compute): fetch local webcam snapshots for the site.
 # Edit the camera URLs / output names here if they change.
 set -uo pipefail
-D=/var/www/html/images; T=$(mktemp -d); install -d "$D"
-get(){ wget -q --no-check-certificate -T 12 -O "$T/s.jpeg" "$1"; }
-get https://192.168.90.218/snap.jpeg && convert "$T/s.jpeg" "$D/lastimage.png" || echo "cam 218 (lastimage) failed"
-get https://192.168.90.205/snap.jpeg && convert "$T/s.jpeg" "$D/backyard.png"  || echo "cam 205 (backyard) failed"
-get https://192.168.90.131/snap.jpeg && cp "$T/s.jpeg" "$D/driveway.jpeg"       || echo "cam 131 (driveway) failed"
-rm -rf "$T"
+D=/var/www/html/images
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+CURL_TLS=(-k)
+[ -n "$${WEBCAM_CA_BUNDLE:-}" ] && CURL_TLS=(--cacert "$WEBCAM_CA_BUNDLE")
+get(){ curl -fsSL "$${CURL_TLS[@]}" --max-time 12 --max-filesize 10485760 -o "$T/s.jpeg" "$1"; }
+get https://192.168.90.218/snap.jpeg && convert "jpeg:$T/s.jpeg" "$D/lastimage.png" || echo "cam 218 (lastimage) failed"
+get https://192.168.90.205/snap.jpeg && convert "jpeg:$T/s.jpeg" "$D/backyard.png"  || echo "cam 205 (backyard) failed"
+get https://192.168.90.131/snap.jpeg && cp "$T/s.jpeg" "$D/driveway.jpeg"             || echo "cam 131 (driveway) failed"
 SH
   chmod +x /usr/local/sbin/weather-webcam.sh
   echo "    wrote /usr/local/sbin/weather-webcam.sh"
@@ -249,6 +254,12 @@ cat > /etc/systemd/system/weather-webcam.service <<'EOF'
 Description=Fetch local webcam snapshots for the weather site
 [Service]
 Type=oneshot
+User=www-data
+Group=www-data
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/www/html/images
 ExecStart=/usr/local/sbin/weather-webcam.sh
 EOF
 cat > /etc/systemd/system/weather-webcam.timer <<'EOF'
@@ -370,5 +381,5 @@ echo "    weewx-freshness watchdog installed (10 min timer -> ntfy sdr-critical 
 
 echo "==> weather-compute prepped. CUTOVER (manual/coordinated): migrate /etc/weewx"
 echo "    (conf + skins + bin/user) from the Zero IF not already staged, authorise the"
-echo "    Zero's id_litestream key for root@$(hostname -I | awk '{print $1}'), then flip"
-echo "    weather_cutover=true so the Zero starts replicating here."
+echo "    Zero's id_litestream key (command=\"internal-sftp -d ${replica_path}\",restrict,from=\"192.168.6.32\")"
+echo "    for root@$(hostname -I | awk '{print $1}'), then flip weather_cutover=true"

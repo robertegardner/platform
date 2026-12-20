@@ -35,9 +35,9 @@ _spec.loader.exec_module(npm)
 
 REGISTRY = os.path.join(HERE, "..", "terraform", "registry", "auth.json")
 AK_URL = os.environ.get("AUTHENTIK_URL", "https://authentik-vm.srvr:9443").rstrip("/")
-CTX = ssl.create_default_context()
-CTX.check_hostname = False
-CTX.verify_mode = ssl.CERT_NONE
+AUTHENTIK_CA_BUNDLE = os.environ.get("AUTHENTIK_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE")
+AUTHENTIK_TLS_INSECURE = os.environ.get("AUTHENTIK_TLS_INSECURE", "").strip().lower() in ("1", "true", "yes")
+CTX = npm.build_ssl_context(AUTHENTIK_CA_BUNDLE, AUTHENTIK_TLS_INSECURE)
 
 
 def ak(path, method="GET", body=None, params=None):
@@ -51,9 +51,17 @@ def ak(path, method="GET", body=None, params=None):
         url, method=method,
         data=json.dumps(body).encode() if body is not None else None,
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=15, context=CTX) as resp:
-        raw = resp.read().decode()
-        return json.loads(raw) if raw else None
+    try:
+        with urllib.request.urlopen(req, timeout=15, context=CTX) as resp:
+            raw = resp.read().decode()
+            return json.loads(raw) if raw else None
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, ssl.SSLCertVerificationError):
+            sys.exit(
+                f"TLS verification failed for {url}; set AUTHENTIK_CA_BUNDLE=/path/to/ca.crt "
+                "(preferred) or AUTHENTIK_TLS_INSECURE=1"
+            )
+        raise
 
 
 def ak_one(path, field, value, **params):

@@ -75,12 +75,12 @@ resource "null_resource" "provision" {
   }
 
   provisioner "remote-exec" {
-    inline = ["cloud-init status --wait || true", "echo 'SSH ready'"]
+    inline = ["cloud-init status --wait || true", "install -d -m 0700 /root/.provision", "echo 'SSH ready'"]
   }
 
   provisioner "file" {
     content     = local.provision_script
-    destination = "/tmp/provision-radio.sh"
+    destination = "/root/.provision/provision-radio.sh"
   }
 
   # SatDump is a long source build on the first run. Single && chain: inline
@@ -89,7 +89,7 @@ resource "null_resource" "provision" {
   # falsely report success (bit us 2026-06-10).
   provisioner "remote-exec" {
     inline = [
-      "chmod +x /tmp/provision-radio.sh && /tmp/provision-radio.sh && rm -f /tmp/provision-radio.sh",
+      "chmod 0700 /root/.provision/provision-radio.sh && (trap 'rm -f /root/.provision/provision-radio.sh' EXIT; /root/.provision/provision-radio.sh)",
     ]
   }
 }
