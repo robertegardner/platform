@@ -22,7 +22,7 @@
 set -u
 
 SYSTEMCTL="${SYSTEMCTL:-systemctl}"
-OUT_DIR="${TEXTFILE_DIR:-/var/lib/prometheus/node-exporter}"
+OUT_DIR="${TEXTFILE_DIR:-/run/prometheus/node-exporter}"
 OUT="$OUT_DIR/platform-timers.prom"
 UNIT_DIR_RE="${PLATFORM_UNIT_DIR_RE:-^/etc/systemd/system/}"
 

@@ -91,6 +91,20 @@ echo "    wrote /usr/local/sbin/goes-satdump.sh (serial-pin, GOES_SERIAL=${goes_
 # SmArTee bias-tee powered (add a `bias=1`/external power) — same failure mode as
 # an unpowered LNA elsewhere in the platform.
 GS=/etc/systemd/system/goes.service
+%{ if output_tmpfs_mb > 0 ~}
+echo "==> tmpfs output mount at $${OUTPUT_DIR} (${output_tmpfs_mb} MiB, reduces SD wear)"
+install -d -m 0755 -o "$${RUN_USER}" -g "$${RUN_USER}" "$${OUTPUT_DIR}"
+FSTAB_LINE="tmpfs ${output_dir} tmpfs defaults,noatime,mode=0755,uid=${ssh_user},gid=${ssh_user},size=${output_tmpfs_mb}m 0 0 # platform-managed pi-goes tmpfs"
+if grep -F '# platform-managed pi-goes tmpfs' /etc/fstab >/dev/null 2>&1; then
+  sed -i "s|.*# platform-managed pi-goes tmpfs.*|$FSTAB_LINE|" /etc/fstab
+else
+  printf '%s\n' "$FSTAB_LINE" >> /etc/fstab
+fi
+if [ "$(stat -f -c %T "$${OUTPUT_DIR}" 2>/dev/null || true)" != "tmpfs" ]; then
+  systemctl stop goes.service 2>/dev/null || true
+  mount "$${OUTPUT_DIR}" || echo "    WARN: tmpfs mount failed"
+fi
+%{ endif ~}
 if [ -f "$GS" ]; then
   echo "    $GS present — keeping the hand-tuned unit"
   # Idempotent pin: route the existing hand-tuned ExecStart through the wrapper
@@ -373,5 +387,15 @@ logger -t goes-pull-gate -p auth.warning "refused: $${CMD:-<interactive>}" 2>/de
 exit 1
 EOF
 chmod 0755 /usr/local/sbin/goes-pull-gate.sh
+
+echo "==> volatile journald (reduce SD card wear)"
+install -d -m 0755 /etc/systemd/journald.conf.d
+cat > /etc/systemd/journald.conf.d/10-volatile.conf <<'EOF'
+# platform-managed: keep high-volume SDR/SatDump logs in RAM, off the microSD.
+[Journal]
+Storage=volatile
+RuntimeMaxUse=64M
+EOF
+systemctl restart systemd-journald || true
 
 echo "==> pi-goes done."

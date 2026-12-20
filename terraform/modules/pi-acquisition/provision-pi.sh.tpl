@@ -291,6 +291,69 @@ EOF
   systemctl restart sdr-firewall.service || echo "    WARN: sdr-firewall failed to apply"
 fi
 
+echo "==> source/dongle watchdog (sdr-source-watch, 1-min timer)"
+# Restart wedged/CPU-spinning sdr-source@ units passively via sysfs/ss/systemctl.
+# Default WATCH_USB_RESET=no on radio.srvr: 5 SDRs share powered PoE hubs.
+cat > /usr/local/sbin/sdr-source-watch.py <<'WATCHPYEOF'
+${pi_source_watch_py}
+WATCHPYEOF
+chmod 0755 /usr/local/sbin/sdr-source-watch.py
+
+mkdir -p /etc/sdr-source-watch
+if [ -f /etc/sdr-source-watch/watch.env ]; then
+  echo "    /etc/sdr-source-watch/watch.env exists - keeping it"
+else
+  cat > /etc/sdr-source-watch/watch.env <<'EOF'
+# keep-if-absent: sdr-source-watch overrides (systemd EnvironmentFile syntax)
+# NTFY_URL=https://ntfy.bobgardner.org   # self-hosted - never ntfy.sh
+# NTFY_CRIT_TOPIC=sdr-critical           # empty = journal-only
+# WATCH_COOLDOWN_SEC=600
+# WATCH_BACKOFF_SEC=3600
+# WATCH_NO_CLIENT_ALERT_RUNS=15
+# WATCH_CPU_MAX_PCT=50
+WATCH_USB_RESET=no
+EOF
+fi
+
+cat > /etc/systemd/system/sdr-source-watch.service <<'EOF'
+[Unit]
+Description=Source watchdog (silent, hung or crash-looping sdr-source@ -> restart, ntfy)
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sdr-source-watch/watch.env
+ExecStart=/usr/bin/python3 /usr/local/sbin/sdr-source-watch.py
+TimeoutStartSec=120
+EOF
+
+# No Persistent=: with OnBootSec it leaves the timer elapsed forever after a reboot.
+cat > /etc/systemd/system/sdr-source-watch.timer <<'EOF'
+[Unit]
+Description=Run the source watchdog every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+systemctl enable sdr-source-watch.timer >/dev/null 2>&1 || true
+systemctl restart sdr-source-watch.timer || true
+echo "    sdr-source-watch.timer enabled+restarted (WATCH_USB_RESET=no)"
+
+echo "==> volatile journald (reduce SD card wear)"
+install -d -m 0755 /etc/systemd/journald.conf.d
+cat > /etc/systemd/journald.conf.d/10-volatile.conf <<'EOF'
+# platform-managed: keep high-volume SDR/SatDump logs in RAM, off the microSD.
+[Journal]
+Storage=volatile
+RuntimeMaxUse=64M
+EOF
+systemctl restart systemd-journald || true
+
 echo "==> provisioning complete (units laid down, not started)"
 %{ for id, dev in devices ~}
 echo "    device '${id}' -> sdr-source@${id} on port ${dev.port} (${dev.soapy_args})"

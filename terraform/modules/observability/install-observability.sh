@@ -21,7 +21,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
-TEXTFILE_DIR=/var/lib/prometheus/node-exporter
+TEXTFILE_DIR=/run/prometheus/node-exporter
 DEFAULTS=/etc/default/prometheus-node-exporter
 
 # Server VLAN only — never 0.0.0.0. Override with BIND_IP=<ip>.
@@ -36,6 +36,7 @@ if ! dpkg -s prometheus-node-exporter >/dev/null 2>&1; then
   # drags in smartmontools/ipmitool + its own timers.
   apt-get install -y -qq --no-install-recommends prometheus-node-exporter
 fi
+echo "d $TEXTFILE_DIR 0755 root root -" > /etc/tmpfiles.d/prometheus-node-exporter.conf
 install -d -m 0755 "$TEXTFILE_DIR"
 
 # [.] not \. — the value passes through systemd's EnvironmentFile unquoting.
@@ -68,6 +69,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+ExecStartPre=/bin/mkdir -p $TEXTFILE_DIR
 Restart=always
 RestartSec=10"
 if [ "$(cat "$dropin" 2>/dev/null)" != "$want_dropin" ]; then
@@ -83,6 +85,7 @@ Description=Timer health gauges for node_exporter (platform)
 
 [Service]
 Type=oneshot
+ExecStartPre=/bin/mkdir -p /run/prometheus/node-exporter
 ExecStart=/usr/local/sbin/platform-timers
 EOF
 cat > /etc/systemd/system/platform-timers.timer << 'EOF'

@@ -267,9 +267,9 @@ if [[ "$MODE" == "wbfm" || "$MODE" == "fm" ]]; then
   # stereo_decode entirely (no noisy 38 kHz L-R subcarrier — best for weak/talk).
   # STEREO=1 -> stereo_decode matrix (hardened carrier recovery: EMA amp + crest
   # clamp + ramped honesty gate). --scale 2.0 / --pilot-floor 0.0015 match the MPX
-  # scale. BOTH branches end ffmpeg in the same loudnorm=I=-16:TP=-1.5:LRA=11
-  # after 75us de-emphasis + 15k LP, so the mono/stereo UI toggle is loudness-
-  # matched at -16 LUFS / -1.5 dBTP (loudnorm also evens out per-station level).
+  # scale. BOTH branches end ffmpeg in zero-lookahead dynaudnorm + alimiter
+  # after 75us de-emphasis + 15k LP (replacing loudnorm's 3 s lookahead buffer
+  # so live tuning and mono/stereo toggles stay responsive and level-matched).
   # Why it's needed: post-de-emphasis the audio sits well below 0 dBFS (stereo
   # matrix measured -30.5 LUFS, ~14 dB low) and nothing else supplies make-up
   # gain — the old stereo alimiter=level=false applied none ("quiet stereo" bug),
@@ -278,7 +278,7 @@ if [[ "$MODE" == "wbfm" || "$MODE" == "fm" ]]; then
     python3 /opt/sdr-tuner/wbfm_stream.py | \
       tee >(redsea -r 250000 --output json 2>/dev/null | FREQ="$FREQ" /opt/sdr-tuner/rds_watcher.py) | \
       ffmpeg -hide_banner -loglevel warning -f s16le -ar 250000 -ac 1 -i - \
-             -af 'aemphasis=mode=reproduction:type=75fm,lowpass=15000,loudnorm=I=-16:TP=-1.5:LRA=11' \
+             -af 'aemphasis=mode=reproduction:type=75fm,lowpass=15000,dynaudnorm=f=150:g=15:p=0.9:m=10:s=12,alimiter=limit=0.84:attack=5:release=50' \
              -ar 48000 -ac 1 \
              -c:a libmp3lame -b:a "$BITRATE" -content_type audio/mpeg \
              -f mp3 "$ICECAST_URL"
@@ -287,7 +287,7 @@ if [[ "$MODE" == "wbfm" || "$MODE" == "fm" ]]; then
       tee >(redsea -r 250000 --output json 2>/dev/null | FREQ="$FREQ" /opt/sdr-tuner/rds_watcher.py) | \
       python3 /opt/sdr-tuner/stereo_decode.py --in-format s16le --out-format f32le --scale 2.0 --pilot-floor 0.0015 | \
       ffmpeg -hide_banner -loglevel warning -f f32le -ar 250000 -ac 2 -i - \
-             -af 'aemphasis=mode=reproduction:type=75fm,lowpass=15000,loudnorm=I=-16:TP=-1.5:LRA=11' \
+             -af 'aemphasis=mode=reproduction:type=75fm,lowpass=15000,dynaudnorm=f=150:g=15:p=0.9:m=10:s=12,alimiter=limit=0.84:attack=5:release=50' \
              -ar 48000 -ac 2 \
              -c:a libmp3lame -b:a "$BITRATE" -content_type audio/mpeg \
              -f mp3 "$ICECAST_URL"

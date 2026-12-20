@@ -32,6 +32,14 @@ systemctl disable --now soapyremote-server.service >/dev/null 2>&1 || true
 SERVER_BIN=$(command -v SoapySDRServer || true)
 [ -n "$${SERVER_BIN}" ] || { echo "FATAL: SoapySDRServer not found after install"; exit 1; }
 
+echo "==> socket buffers for SoapyRemote streaming"
+cat > /etc/sysctl.d/10-sdr-source.conf <<'EOF'
+# SoapyRemote source servers: large socket buffers for high-rate IQ streaming.
+net.core.rmem_max=104857600
+net.core.wmem_max=104857600
+EOF
+/sbin/sysctl -p /etc/sysctl.d/10-sdr-source.conf
+
 changed=""
 mkdir -p /etc/sdr-source
 %{ for id, dev in devices ~}
@@ -183,6 +191,16 @@ EOF
   systemctl enable sdr-firewall.service >/dev/null 2>&1 || true
   systemctl restart sdr-firewall.service || echo "    WARN: sdr-firewall failed to apply"
 fi
+
+echo "==> volatile journald (reduce SD card wear)"
+install -d -m 0755 /etc/systemd/journald.conf.d
+cat > /etc/systemd/journald.conf.d/10-volatile.conf <<'EOF'
+# platform-managed: keep high-volume SDR/SatDump logs in RAM, off the microSD.
+[Journal]
+Storage=volatile
+RuntimeMaxUse=64M
+EOF
+systemctl restart systemd-journald || true
 
 echo "==> dongles visible to SoapySDR"
 SoapySDRUtil --find="driver=rtlsdr" 2>/dev/null | grep -E "serial" || echo "    (none - is the dongle plugged in?)"

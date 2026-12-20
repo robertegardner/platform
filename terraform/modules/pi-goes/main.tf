@@ -18,6 +18,7 @@ locals {
     gain         = try(local.dev.gain, 40)
     goes_serial  = try(local.dev.serial, "47360874")
     output_dir         = var.goes_output_dir
+    output_tmpfs_mb    = var.output_tmpfs_mb
     prune_hours        = var.prune_retention_hours
     prune_synced_hours = var.prune_synced_retention_hours
     ssh_user           = var.ssh_user

@@ -42,6 +42,12 @@ variable "goes_output_dir" {
   default     = "/home/rgardner/goes_output"
 }
 
+variable "output_tmpfs_mb" {
+  description = "Size in MiB for the tmpfs mount at goes_output_dir (eliminates ~13.3 GB/day microSD wear on Pi 5; 0 disables tmpfs)"
+  type        = number
+  default     = 2048
+}
+
 # --- AIS on the GOES Pi (temporary interim, 2026-07) ------------------------
 # The AIS RTL v4 (serial AIS001) is being relocated outdoors onto goes.srvr as a
 # stop-gap until the attic 5120-split seat (rtl-v4-ais-attic) is built. goes.srvr
