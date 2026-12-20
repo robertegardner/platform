@@ -24,26 +24,46 @@ import json
 import os
 import ssl
 import sys
+import urllib.error
 import urllib.request
 
+
+def build_ssl_context(ca_bundle=None, insecure=False):
+    """Build a TLS context; verifies certificates by default."""
+    ctx = ssl.create_default_context(cafile=ca_bundle or None)
+    if insecure:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
 NPM_URL = os.environ.get("NPM_URL", "https://192.168.40.49:81").rstrip("/")
-CTX = ssl.create_default_context()
-CTX.check_hostname = False
-CTX.verify_mode = ssl.CERT_NONE
+NPM_CA_BUNDLE = os.environ.get("NPM_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE")
+NPM_TLS_INSECURE = os.environ.get("NPM_TLS_INSECURE", "").strip().lower() in ("1", "true", "yes")
+CTX = build_ssl_context(NPM_CA_BUNDLE, NPM_TLS_INSECURE)
 
 
 def api(path, method="GET", body=None, cookie=None, want_cookie=False):
+    url = NPM_URL + path
     req = urllib.request.Request(
-        NPM_URL + path,
+        url,
         data=json.dumps(body).encode() if body is not None else None,
         method=method,
         headers={"Content-Type": "application/json",
                  **({"Cookie": cookie} if cookie else {})},
     )
-    with urllib.request.urlopen(req, timeout=10, context=CTX) as resp:
-        if want_cookie:
-            return resp.getheader("Set-Cookie")
-        return json.loads(resp.read().decode() or "null")
+    try:
+        with urllib.request.urlopen(req, timeout=10, context=CTX) as resp:
+            if want_cookie:
+                return resp.getheader("Set-Cookie")
+            return json.loads(resp.read().decode() or "null")
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, ssl.SSLCertVerificationError):
+            sys.exit(
+                f"TLS verification failed for {url}; set NPM_CA_BUNDLE=/path/to/ca.crt "
+                "(preferred) or NPM_TLS_INSECURE=1"
+            )
+        raise
 
 
 def get_token():

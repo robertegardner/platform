@@ -86,7 +86,7 @@ if [ ! -f /root/.ssh/id_litestream ]; then
 fi
 echo "    ===================================================================="
 echo "    ONE-TIME: authorise this key for root@$${RACK_HOST} (Litestream push):"
-echo "      $(cat /root/.ssh/id_litestream.pub)"
+echo "      command=\"internal-sftp -d ${replica_path}\",restrict,from=\"$(hostname -I | awk '{print $1}')\" $(cat /root/.ssh/id_litestream.pub)"
 echo "    ===================================================================="
 
 # --- 4) litestream.yml (replicate the archive DB to the rack over SFTP) -------

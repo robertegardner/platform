@@ -126,6 +126,8 @@ if [ "$ICE_SOURCE_PW" != '${source_password}' ] || [ "$ICE_ADMIN_PW" != '${admin
   echo "    NOTE: the running icecast.xml's passwords differ from tfvars - using the running ones."
   echo "    (Source clients on other hosts keep whatever their own env files hold.)"
 fi
+case "$ICE_SOURCE_PW" in hackme|changeme) echo "    WARNING: icecast.xml source-password is a known default — rotate it!" >&2 ;; esac
+case "$ICE_ADMIN_PW" in hackme|changeme) echo "    WARNING: icecast.xml admin-password is a known default — rotate it!" >&2 ;; esac
 
 echo "==> fm-duck: server-side talk-ducked relay mount (/fm-duck.mp3)"
 # Decode->classify->gain->re-encode of the local /fm.mp3 so GUI-less network

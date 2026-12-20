@@ -74,12 +74,12 @@ resource "null_resource" "provision" {
   }
 
   provisioner "remote-exec" {
-    inline = ["cloud-init status --wait || true", "echo 'SSH ready'"]
+    inline = ["cloud-init status --wait || true", "install -d -m 0700 /root/.provision", "echo 'SSH ready'"]
   }
 
   provisioner "file" {
     content     = local.provision_script
-    destination = "/tmp/provision-icecast.sh"
+    destination = "/root/.provision/provision-icecast.sh"
   }
 
   # The fm-duck daemon (talk-ducked /fm-duck.mp3 relay). Pushed as a plain
@@ -100,7 +100,7 @@ resource "null_resource" "provision" {
   # (remote-exec inline runs without set -e — bit us on radio-compute 2026-06-10).
   provisioner "remote-exec" {
     inline = [
-      "chmod +x /tmp/provision-icecast.sh && /tmp/provision-icecast.sh && rm -f /tmp/provision-icecast.sh",
+      "chmod 0700 /root/.provision/provision-icecast.sh && (trap 'rm -f /root/.provision/provision-icecast.sh' EXIT; /root/.provision/provision-icecast.sh)",
     ]
   }
 }

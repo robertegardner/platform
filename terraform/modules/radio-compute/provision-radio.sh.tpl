@@ -188,7 +188,7 @@ chown -R radio:radio /var/lib/sdr-streams /opt/sdr-tuner
 # ui.json (bitrate, site title) there via a temp-file replace (ui_settings.py).
 # Root-owned 0755 here blocks every UI settings save with EACCES on ui.tmp.
 chown root:radio /etc/sdr-streams
-chmod 0775 /etc/sdr-streams
+chmod 0770 /etc/sdr-streams
 
 cat > /etc/tmpfiles.d/sdr-streams.conf <<'EOF'
 d /run/sdr-streams 0755 radio radio -
@@ -222,8 +222,8 @@ ICECAST_PASS=${icecast_source_password}
 # wxsat now runs ON the rack (the Meteor scheduler/captures below), so the tuner
 # serves /api/wxsat/* from its own /var/lib/sdr-streams/wxsat — no Pi proxy.
 EOF
-  chown radio:radio /etc/sdr-streams/tuner.env
-  chmod 0600 /etc/sdr-streams/tuner.env
+  chown root:radio /etc/sdr-streams/tuner.env
+  chmod 0640 /etc/sdr-streams/tuner.env
 fi
 
 # wxsat moved to the rack (2026-06-18 cutover). The tuner must NOT proxy
@@ -519,7 +519,7 @@ if [ ! -f /root/.ssh/id_fm_bounce ]; then
   install -d -m 0700 /root/.ssh
   ssh-keygen -t ed25519 -N "" -C "fm-bounce@radio-compute" -f /root/.ssh/id_fm_bounce >/dev/null
   echo "    ONE-TIME: on rgardner@radio.srvr add to ~/.ssh/authorized_keys (forced command):"
-  echo "      command=\"/usr/local/sbin/fm-source-bounce\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $(cat /root/.ssh/id_fm_bounce.pub)"
+  echo "      command=\"/usr/local/sbin/fm-source-bounce\",restrict,from=\"$(hostname -I | awk '{print $1}')\" $(cat /root/.ssh/id_fm_bounce.pub)"
 fi
 
 cat > /etc/systemd/system/fm-watch.service <<'EOF'
@@ -1179,7 +1179,8 @@ install -d -m 0700 -o radio -g radio /var/lib/sdr-streams/wxsat/.ssh
 if [ ! -f /var/lib/sdr-streams/wxsat/.ssh/id_wxsat ]; then
   sudo -u radio ssh-keygen -t ed25519 -N "" -C "wxsat-sync" \
     -f /var/lib/sdr-streams/wxsat/.ssh/id_wxsat >/dev/null
-  echo "    ONE-TIME: authorise on goes.srvr (rgardner): $(cat /var/lib/sdr-streams/wxsat/.ssh/id_wxsat.pub)"
+  echo "    ONE-TIME: authorise on goes.srvr (rgardner):"
+  echo "      restrict,from=\"$(hostname -I | awk '{print $1}')\" $(cat /var/lib/sdr-streams/wxsat/.ssh/id_wxsat.pub)"
 fi
 
 # The streaming scheduler is superseded by the Pi-local pipeline (2026-07-02):

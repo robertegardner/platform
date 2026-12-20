@@ -33,12 +33,10 @@ resource "null_resource" "provision" {
     destination = "/tmp/provision-pi.sh"
   }
 
-  # Run it as root (passwordless sudo), then clean up.
+  # Run it as root (passwordless sudo), chained so failure is never masked by rm -f.
   provisioner "remote-exec" {
     inline = [
-      "chmod +x /tmp/provision-pi.sh",
-      "sudo /tmp/provision-pi.sh",
-      "rm -f /tmp/provision-pi.sh",
+      "chmod 0700 /tmp/provision-pi.sh && (trap 'rm -f /tmp/provision-pi.sh' EXIT; sudo /tmp/provision-pi.sh)",
     ]
   }
 }

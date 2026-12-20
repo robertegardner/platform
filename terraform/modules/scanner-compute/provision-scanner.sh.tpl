@@ -516,7 +516,7 @@ if [ ! -f /root/.ssh/id_ais_bounce ]; then
   install -d -m 0700 /root/.ssh
   ssh-keygen -t ed25519 -N "" -C "ais-bounce@scanner-compute" -f /root/.ssh/id_ais_bounce >/dev/null
   echo "    ONE-TIME: on rgardner@radio.srvr add to ~/.ssh/authorized_keys (forced command):"
-  echo "      command=\"sudo /usr/bin/systemctl restart rtltcp@rtl-v4-ais-attic\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $(cat /root/.ssh/id_ais_bounce.pub)"
+  echo "      command=\"sudo /usr/bin/systemctl restart rtltcp@rtl-v4-ais-attic\",restrict,from=\"$(hostname -I | awk '{print $1}')\" $(cat /root/.ssh/id_ais_bounce.pub)"
 fi
 
 put_managed /opt/scanner-compute/ais-watch.sh <<'AISWATCHEOF'
@@ -735,7 +735,7 @@ output.icecast(%mp3(bitrate=32, samplerate=22050, stereo=true, internal_quality=
   description="Cape County MOSWIN (op25)", genre="Public Safety", url="",
   fallible=false, host="${icecast_host}", port=${icecast_port}, mount="/ems.mp3",
   name="MOSWIN All",
-  password=environment.get(default="hackme", "ICECAST_SOURCE_PASSWORD"),
+  password=environment.get(default="", "ICECAST_SOURCE_PASSWORD"),
   input_safe)
 EOF
 chown scanner:scanner /opt/scanner-compute/ems.liq
@@ -778,7 +778,7 @@ output.icecast(%mp3(bitrate=32, samplerate=22050, stereo=true, internal_quality=
   description="Cape County MOSWIN (op25) - live talkgroup filter", genre="Public Safety", url="",
   fallible=false, host="${icecast_host}", port=${icecast_port}, mount="/ems-filtered.mp3",
   name="MOSWIN Filtered",
-  password=environment.get(default="hackme", "ICECAST_SOURCE_PASSWORD"),
+  password=environment.get(default="", "ICECAST_SOURCE_PASSWORD"),
   input_safe)
 EOF
 chown scanner:scanner /opt/scanner-compute/ems-filtered.liq

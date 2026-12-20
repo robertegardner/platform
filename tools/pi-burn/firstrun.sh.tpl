@@ -51,6 +51,13 @@ cat > '/home/@USERNAME@/.ssh/authorized_keys' <<'KEYS_EOF'
 KEYS_EOF
 chmod 600 '/home/@USERNAME@/.ssh/authorized_keys'
 chown '@USERNAME@:@USERNAME@' '/home/@USERNAME@/.ssh/authorized_keys'
+install -d -m 755 /etc/ssh/sshd_config.d
+cat > /etc/ssh/sshd_config.d/90-platform-hardening.conf <<'SSHD_EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+SSHD_EOF
+chmod 644 /etc/ssh/sshd_config.d/90-platform-hardening.conf
 
 # --- timezone (America/Chicago — the platform standard) ----------------------
 ln -sf /usr/share/zoneinfo/America/Chicago /etc/localtime

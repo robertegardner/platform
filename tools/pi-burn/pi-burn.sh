@@ -191,6 +191,7 @@ EOF
 )
     CONN_NAME="wired-static"
   fi
+  shopt -u patsub_replacement 2>/dev/null || true  # Bash 5.2+: keep literal '&' in replacements
   out=$(cat "$SCRIPT_DIR/firstrun.sh.tpl")
   out=${out//@USERNAME@/$USERNAME}
   out=${out//@PASSHASH@/$USER_PASS_HASH}
@@ -233,7 +234,8 @@ trap cleanup EXIT
 if [ -n "$IMG_OUT" ]; then
   # ------------------------------------------------------- image output ------
   info "copying image -> $IMG_OUT"
-  cp --reflink=auto "$BASE_IMG" "$IMG_OUT"
+  (umask 077 && cp --reflink=auto "$BASE_IMG" "$IMG_OUT")
+  chmod 0600 "$IMG_OUT"
   LOOPDEV=$(sudo losetup -Pf --show "$IMG_OUT")
   sudo mount "${LOOPDEV}p1" "$MNT"
   inject_boot "$MNT"
