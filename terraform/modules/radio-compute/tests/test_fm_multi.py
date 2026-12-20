@@ -165,12 +165,14 @@ def test_whoami_reports_the_caller():
 
 
 def test_only_a_trusted_proxy_may_assert_identity(monkeypatch):
-    import ipaddress
-    monkeypatch.setattr(fm, "TRUSTED_PROXIES", (ipaddress.ip_network("192.168.40.49/32"),))
     forged = {"X-Real-IP": "192.168.6.1", "X-authentik-groups": "homelab-admin"}
-    assert fm.is_forbidden_write("POST", forged, "192.168.5.20")     # direct caller, forged headers
+    assert fm.is_forbidden_write("POST", forged, "192.168.5.20")     # default rejects non-proxy
+    assert fm.is_forbidden_write("POST", forged, None)
     assert not fm.is_forbidden_write("POST", forged, "192.168.40.49")
     assert not fm.is_forbidden_write("POST", {}, "192.168.6.50")     # direct LAN still fine
+    # Empty TRUSTED_PROXIES must fail closed (trust NO proxy headers).
+    monkeypatch.setattr(fm, "TRUSTED_PROXIES", ())
+    assert fm.is_forbidden_write("POST", forged, "192.168.40.49")
 
 
 def test_trusted_lan_matches_the_registry():
