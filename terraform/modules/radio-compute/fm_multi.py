@@ -920,12 +920,12 @@ DEFAULT_TRUSTED_CIDRS = (
 TRUSTED_NETS = tuple(
     ipaddress.ip_network(c.strip())
     for c in ENV("TRUSTED_CIDRS", DEFAULT_TRUSTED_CIDRS).split(",") if c.strip())
-# Optional: the reverse proxies allowed to assert X-Real-IP / X-authentik-*.
-# Empty = honour those headers from any peer. Set it to NPM's address and a
-# caller that reaches :8092 directly can no longer forge an identity.
+# Reverse proxies allowed to assert X-Real-IP / X-authentik-*. Fail closed:
+# an empty list trusts NO proxy headers.
+DEFAULT_TRUSTED_PROXIES = "127.0.0.1/32,192.168.40.49/32"
 TRUSTED_PROXIES = tuple(
     ipaddress.ip_network(c.strip())
-    for c in ENV("TRUSTED_PROXIES", "").split(",") if c.strip())
+    for c in ENV("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES).split(",") if c.strip())
 
 
 def _in_nets(ip, nets):
@@ -940,7 +940,7 @@ def auth_context(headers, peer=None):
     """Who is asking. peer = the socket's remote address. Fails closed: with no
     X-Real-IP the caller is judged by its peer address, and with neither it is
     untrusted."""
-    via_proxy = not TRUSTED_PROXIES or _in_nets(peer, TRUSTED_PROXIES)
+    via_proxy = bool(TRUSTED_PROXIES) and _in_nets(peer, TRUSTED_PROXIES)
     real_ip = (headers.get("X-Real-IP") or "").strip() if via_proxy else ""
     user = (headers.get("X-authentik-username") or "") if via_proxy else ""
     groups = ([g for g in (headers.get("X-authentik-groups") or "").split("|") if g]

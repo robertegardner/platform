@@ -265,6 +265,9 @@ def _hdrs(**kw):
     return m
 
 
+NPM = "192.168.40.49"
+
+
 class AuthzTest(unittest.TestCase):
     def test_direct_lan_call_is_judged_by_peer_address(self):
         self.assertFalse(rf.is_forbidden_write("POST", _hdrs(), "192.168.6.50"))
@@ -272,6 +275,22 @@ class AuthzTest(unittest.TestCase):
 
     def test_no_real_ip_and_no_peer_fails_closed(self):
         self.assertTrue(rf.is_forbidden_write("POST", _hdrs()))
+
+    def test_forged_headers_from_non_proxy_peer_ignored_by_default(self):
+        forged = _hdrs(X_Real_IP="192.168.6.50", X_authentik_groups="homelab-admin")
+        self.assertTrue(rf.is_forbidden_write("POST", forged, "192.168.5.20"))
+        self.assertTrue(rf.is_forbidden_write("POST", forged, "203.0.113.9"))
+        self.assertTrue(rf.is_forbidden_write("POST", forged, None))
+        self.assertFalse(rf.is_forbidden_write("POST", forged, NPM))
+
+    def test_empty_trusted_proxies_fails_closed(self):
+        old = rf.TRUSTED_PROXIES
+        rf.TRUSTED_PROXIES = ()
+        try:
+            forged = _hdrs(X_Real_IP="192.168.6.50", X_authentik_groups="homelab-admin")
+            self.assertTrue(rf.is_forbidden_write("POST", forged, NPM))
+        finally:
+            rf.TRUSTED_PROXIES = old
 
     def test_json_content_type_required(self):
         self.assertTrue(rf.is_json_request(_hdrs(Content_Type="application/json")))
@@ -281,46 +300,46 @@ class AuthzTest(unittest.TestCase):
     def test_get_never_forbidden(self):
         h = _hdrs(X_Real_IP="203.0.113.9", X_authentik_username="kid",
                   X_authentik_groups="family|users")
-        self.assertFalse(rf.is_forbidden_write("GET", h))
+        self.assertFalse(rf.is_forbidden_write("GET", h, NPM))
 
     def test_offlan_family_post_forbidden(self):
         h = _hdrs(X_Real_IP="203.0.113.9", X_authentik_username="kid",
                   X_authentik_groups="family|users")
-        self.assertTrue(rf.is_forbidden_write("POST", h))
+        self.assertTrue(rf.is_forbidden_write("POST", h, NPM))
 
     def test_offlan_admin_post_allowed(self):
         h = _hdrs(X_Real_IP="203.0.113.9", X_authentik_username="rgardner",
                   X_authentik_groups="family|homelab-admin")
-        self.assertFalse(rf.is_forbidden_write("POST", h))
+        self.assertFalse(rf.is_forbidden_write("POST", h, NPM))
 
     def test_offlan_no_identity_post_forbidden(self):
         # public carve-out path reached anonymously from the internet
-        self.assertTrue(rf.is_forbidden_write("POST", _hdrs(X_Real_IP="203.0.113.9")))
+        self.assertTrue(rf.is_forbidden_write("POST", _hdrs(X_Real_IP="203.0.113.9"), NPM))
 
     def test_lan_ip_with_family_session_is_admin(self):
         h = _hdrs(X_Real_IP="192.168.6.50", X_authentik_username="kid",
                   X_authentik_groups="family")
-        self.assertFalse(rf.is_forbidden_write("PUT", h))
-        self.assertTrue(rf.auth_context(h)["admin"])
+        self.assertFalse(rf.is_forbidden_write("PUT", h, NPM))
+        self.assertTrue(rf.auth_context(h, NPM)["admin"])
 
     def test_tailnet_ip_trusted(self):
-        self.assertTrue(rf.auth_context(_hdrs(X_Real_IP="100.64.0.7"))["trusted"])
+        self.assertTrue(rf.auth_context(_hdrs(X_Real_IP="100.64.0.7"), NPM)["trusted"])
 
     def test_garbage_real_ip_is_untrusted(self):
         for bad in ("unix:", "not-an-ip", "192.168.6"):
-            self.assertFalse(rf.auth_context(_hdrs(X_Real_IP=bad))["trusted"], bad)
-            self.assertTrue(rf.is_forbidden_write("POST", _hdrs(X_Real_IP=bad)), bad)
+            self.assertFalse(rf.auth_context(_hdrs(X_Real_IP=bad), NPM)["trusted"], bad)
+            self.assertTrue(rf.is_forbidden_write("POST", _hdrs(X_Real_IP=bad), NPM), bad)
 
     def test_ipv6_real_ip_parses(self):
-        self.assertFalse(rf.auth_context(_hdrs(X_Real_IP="2001:db8::1"))["trusted"])
+        self.assertFalse(rf.auth_context(_hdrs(X_Real_IP="2001:db8::1"), NPM)["trusted"])
 
     def test_admin_substring_group_does_not_count(self):
         h = _hdrs(X_Real_IP="203.0.113.9", X_authentik_groups="homelab-admins")
-        self.assertTrue(rf.is_forbidden_write("DELETE", h))
+        self.assertTrue(rf.is_forbidden_write("DELETE", h, NPM))
 
     def test_context_shape(self):
         ctx = rf.auth_context(_hdrs(X_Real_IP="203.0.113.9", X_authentik_username="u",
-                                    X_authentik_groups="a|b"))
+                                    X_authentik_groups="a|b"), NPM)
         self.assertEqual(ctx, {"real_ip": "203.0.113.9", "user": "u", "groups": ["a", "b"],
                                "trusted": False, "admin": False})
 

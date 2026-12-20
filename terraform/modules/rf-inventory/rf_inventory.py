@@ -647,19 +647,18 @@ def _ip_trusted(ip):
     return any(addr in net for net in TRUSTED_NETS)
 
 
-# Optional: the reverse proxies allowed to assert X-Real-IP / X-authentik-*.
-# Empty (default) = honour those headers from any peer, as before. Set it to
-# NPM's source address(es) and a caller that reaches this port directly can no
-# longer forge an identity — it is judged by its own socket address.
+# Reverse proxies allowed to assert X-Real-IP / X-authentik-*. Fail closed:
+# an empty list trusts NO proxy headers.
+DEFAULT_TRUSTED_PROXIES = "127.0.0.1/32,192.168.40.49/32"
 TRUSTED_PROXIES = tuple(
     ipaddress.ip_network(c.strip())
-    for c in os.environ.get("TRUSTED_PROXIES", "").split(",") if c.strip())
+    for c in os.environ.get("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES).split(",") if c.strip())
 MAX_BODY = 1 << 20  # 1 MB — every legitimate write here is a small JSON doc
 
 
 def _from_proxy(peer):
     if not TRUSTED_PROXIES:
-        return True
+        return False
     try:
         addr = ipaddress.ip_address(peer or "")
     except ValueError:

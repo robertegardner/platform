@@ -797,6 +797,8 @@ EVENTS_PATH=/var/lib/scanner-compute/call-events.jsonl
 # scanner-transcribe's transcribe.env).
 TRANSCRIPTS_DIR=/var/lib/scanner-compute/transcripts
 TRANSCRIBE_STATE_PATH=/run/scanner/transcribe.json
+# Reverse proxies allowed to assert X-Real-IP / X-authentik-* headers (NPMplus + radio-compute gateway).
+TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32,192.168.6.84/32
 EOF
 
 echo "==> systemd units (laid down + reloaded; enable/start happens at cutover)"
