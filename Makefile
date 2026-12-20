@@ -3,17 +3,19 @@
 PYTHON ?= python3
 SH_FILES := $(shell find terraform tools -name '*.sh' -not -path '*/.terraform/*')
 
-.PHONY: check test shtest lint registry templates shellcheck compile tf-validate help
+.PHONY: check test shtest lint registry templates shellcheck compile tf-validate deploy-radio deploy-scanner help
 
 help:
-	@echo "make check        lint + shtest + test (what CI runs)"
-	@echo "make test         pytest (unit tests, ~90 s)"
-	@echo "make shtest       the tests/test_*.sh suites (watchdogs, r2-mode)"
-	@echo "make registry     validate terraform/registry/*.json"
-	@echo "make templates    static-check the provision-*.sh.tpl templates"
-	@echo "make shellcheck   shellcheck the standalone *.sh files (errors only)"
-	@echo "make compile      byte-compile every python file"
-	@echo "make tf-validate  terraform validate (needs terraform; CI + thebeast)"
+	@echo "make check           lint + shtest + test (what CI runs)"
+	@echo "make test            pytest (unit tests, ~90 s)"
+	@echo "make shtest          the tests/test_*.sh suites (watchdogs, r2-mode)"
+	@echo "make registry        validate terraform/registry/*.json"
+	@echo "make templates       static-check the provision-*.sh.tpl templates"
+	@echo "make shellcheck      shellcheck the standalone *.sh files (errors only)"
+	@echo "make compile         byte-compile every python file"
+	@echo "make tf-validate     terraform validate (needs terraform; CI + thebeast)"
+	@echo "make deploy-radio    deploy radio-compute app payload (.84) & restart UI"
+	@echo "make deploy-scanner  deploy scanner-compute app payload (.83) & restart API"
 
 check: lint shtest test
 
@@ -45,3 +47,9 @@ shtest:
 # No backend, no tfvars, no state: syntax + references only.
 tf-validate:
 	cd terraform && terraform init -backend=false -input=false >/dev/null && terraform validate
+
+deploy-radio:
+	bash tools/deploy-radio.sh
+
+deploy-scanner:
+	bash tools/deploy-scanner.sh

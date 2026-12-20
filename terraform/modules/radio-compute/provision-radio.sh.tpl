@@ -317,7 +317,7 @@ chown radio:radio /opt/sdr-tuner/stream.sh
 
 echo "==> sudoers: the tuner UI may control sdr-fm@active"
 cat > /etc/sudoers.d/radio-tuner <<'EOF'
-radio ALL=(root) NOPASSWD: /usr/bin/systemctl start sdr-fm@active, /usr/bin/systemctl stop sdr-fm@active, /usr/bin/systemctl restart sdr-fm@active, /usr/bin/systemctl start sdr-scan.service, /usr/bin/systemctl stop sdr-scan.service, /usr/bin/systemctl start sdr-am-scan.service, /usr/bin/systemctl stop sdr-am-scan.service, /usr/bin/systemctl start am-compare-a.service, /usr/bin/systemctl stop am-compare-a.service, /usr/bin/systemctl start am-compare-b.service, /usr/bin/systemctl stop am-compare-b.service, /usr/bin/systemctl start fm-watch.timer, /usr/bin/systemctl stop fm-watch.timer
+radio ALL=(root) NOPASSWD: /usr/bin/systemctl start sdr-fm@active, /usr/bin/systemctl stop sdr-fm@active, /usr/bin/systemctl restart sdr-fm@active, /usr/bin/systemctl start sdr-scan.service, /usr/bin/systemctl stop sdr-scan.service, /usr/bin/systemctl start sdr-am-scan.service, /usr/bin/systemctl stop sdr-am-scan.service, /usr/bin/systemctl start am-compare-a.service, /usr/bin/systemctl stop am-compare-a.service, /usr/bin/systemctl start am-compare-b.service, /usr/bin/systemctl stop am-compare-b.service, /usr/bin/systemctl start fm-watch.timer, /usr/bin/systemctl stop fm-watch.timer, /usr/local/sbin/fm-mode multi, /usr/local/sbin/fm-mode single
 EOF
 chmod 0440 /etc/sudoers.d/radio-tuner
 
@@ -507,6 +507,9 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 
+# Grant radio read access to systemd journal for /api/stream-health.
+id -nG radio 2>/dev/null | grep -qw systemd-journal || usermod -aG systemd-journal radio || true
+
 cat > /etc/systemd/system/sdr-captions.service <<'EOF'
 [Unit]
 Description=SDR caption + lyrics orchestrator (rack)
@@ -576,6 +579,7 @@ systemctl enable fm-watch.timer >/dev/null 2>&1 || true
 systemctl start fm-watch.timer || true
 
 echo "==> fm-multi (several FM stations from one dx-R2 slice; opt-in, see fm-mode)"
+# radiod stays on radio-compute (.84) over fiber — attic Pi 5 throttled in summer heat.
 # ka9q-radio's radiod channelizes ONE 8 Msps slice with a single shared FFT;
 # fm_multi.py supervises it, publishes one Icecast mount per station (the
 # primary stays on /fm.mp3), runs redsea + rds_watcher per station and serves
