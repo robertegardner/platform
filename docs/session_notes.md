@@ -46,6 +46,12 @@ refused by the new fail-closed guard. Corrected in #100 before anything shipped.
   server delivery measured clean for two minutes (no stall > 0.6 s, drift ≤ 0.06 s, no
   overflows on .84). Back at 256 KB the user confirmed it plays. So there is a second,
   page-side cause (Web Audio viz/duck, stall watchdog?) that is NOT found. FM stays 256 KB.
+  **Found 12-22** (headless Chromium on the real page, against a local relay that keeps only
+  the newest 64 KB of the burst): from 64 KB the browser takes ~4.6 s to start playing; the
+  page's stall watchdog, armed by the `waiting` event every open fires, allowed 4 s, so it
+  re-opened the stream just as audio began — ~1 s of audio every 6 s, forever. At 256 KB
+  playback starts in 0.7 s. Fix (PR #110): a connection that has not played yet gets 15 s.
+  Patched page at 64 KB: one start, 180 s continuous. FM stays 256 KB until that is deployed.
 - **`pi_weather` apply stopped Litestream on weather2** (23:05 CST, ~1 min):
   `weather_cutover` defaults to false, so the provisioner ran its STAGED branch. Restarted by
   hand; `weather_cutover = true` is now in thebeast's tfvars and the provisioner was
