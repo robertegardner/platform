@@ -47,7 +47,7 @@ if [ ! -f /etc/wx-page/wx.env ]; then
 # MQTT_USER=
 # MQTT_PASSWORD=
 HA_URL=http://homeassistant.iot:8123
-ALERT_API=http://${alert_upstream}
+ALERT_API=http://192.168.6.84:8090
 GOES_API=http://192.168.6.85:8095
 MQTT_HOST=emqx.srvr
 EOF
@@ -100,12 +100,6 @@ server {
     gzip_types text/plain text/css application/javascript application/json image/svg+xml;
 
     location / { try_files \$uri \$uri/ =404; }
-
-    # --- wx-alert backwards-compat proxy (wx.rg2.io -> .96 cutover) -----------
-    location = /api/alert {
-        proxy_pass http://${alert_upstream}/api/alert;
-        proxy_set_header Host \$host;
-    }
 
     # --- wx.py aggregator (same-origin) ---------------------------------------
     # SSE gets its own location, above /api/: idle MQTT would otherwise sever

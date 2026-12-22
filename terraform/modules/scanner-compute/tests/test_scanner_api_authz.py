@@ -7,7 +7,7 @@ from email.message import Message
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
 import scanner_api as sa  # noqa: E402
 
-NPM = "192.168.40.49"
+NPM = "192.168.40.47"
 GATEWAY = "192.168.6.84"
 
 
@@ -83,6 +83,22 @@ class AuthzTest(unittest.TestCase):
         self.assertTrue(sa.is_json_request(_hdrs(Content_Type="application/json; charset=utf-8")))
         self.assertFalse(sa.is_json_request(_hdrs(Content_Type="application/x-www-form-urlencoded")))
         self.assertFalse(sa.is_json_request(_hdrs()))
+
+
+    def test_both_npm_nodes_are_trusted_proxies_by_default(self):
+        # Backends see NPM arrive from the node addresses, never the .49 VIP.
+        for node in ("192.168.40.47", "192.168.40.48"):
+            self.assertFalse(sa.is_forbidden_write(
+                "POST", _hdrs(X_Real_IP="192.168.6.1"), node), node)
+
+    def test_archive_proxy_accepts_csv_import(self):
+        csv = _hdrs(Content_Type="text/csv; charset=utf-8")
+        self.assertTrue(sa.is_allowed_post_type(csv, "/api/archive/talkgroups/import"))
+        self.assertFalse(sa.is_allowed_post_type(csv, "/api/r2/mode"))
+        form = _hdrs(Content_Type="application/x-www-form-urlencoded")
+        self.assertFalse(sa.is_allowed_post_type(form, "/api/archive/talkgroups/import"))
+        self.assertTrue(sa.is_allowed_post_type(
+            _hdrs(Content_Type="application/json"), "/api/r2/mode"))
 
 
 if __name__ == "__main__":

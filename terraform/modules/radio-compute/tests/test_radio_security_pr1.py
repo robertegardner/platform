@@ -11,7 +11,7 @@ import app as tuner_app  # noqa: E402
 import ui_settings  # noqa: E402
 
 LAN = {"REMOTE_ADDR": "192.168.6.50"}
-NPM = "192.168.40.49"
+NPM = "192.168.40.47"
 
 
 class _FakeUpstream:
@@ -107,6 +107,28 @@ class SecurityPr1Test(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
 
     # -- S-08: CSRF & stream_url validation --
+    def test_atomic_write_keeps_secret_file_private(self):
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            env = Path(d) / "active.env"
+            env.write_text("ICECAST_PASS=x\n")
+            os.chmod(env, 0o600)
+            old_umask = os.umask(0o022)
+            try:
+                tuner_app._atomic_write(env, "ICECAST_PASS=y\n")
+                fresh = Path(d) / "new.env"
+                tuner_app._atomic_write(fresh, "A=1\n")
+                shared = Path(d) / "am-compare-a.env"
+                shared.write_text("SOURCE=dx-r2\n")
+                os.chmod(shared, 0o644)
+                tuner_app._atomic_write(shared, "SOURCE=hf-plus\n")
+            finally:
+                os.umask(old_umask)
+            self.assertEqual(env.read_text(), "ICECAST_PASS=y\n")
+            self.assertEqual(env.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(fresh.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(shared.stat().st_mode & 0o777, 0o644)
+
     def test_api_post_requires_json_content_type(self):
         r = self.client.post("/api/tune", data="freq=99.3",
                              content_type="application/x-www-form-urlencoded",

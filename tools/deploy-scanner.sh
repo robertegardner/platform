@@ -4,13 +4,13 @@
 #
 # Env:
 #   SCANNER_HOST  target host/IP (default: 192.168.6.83)
-#   DEPLOY_JUMP   optional SSH jump host (e.g. deploy@192.168.6.163)
+#   DEPLOY_JUMP   SSH jump host (default: deploy@192.168.6.163); empty = direct
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/terraform/modules/scanner-compute/app"
 TARGET="${SCANNER_HOST:-192.168.6.83}"
-JUMP="${DEPLOY_JUMP:-}"
+JUMP="${DEPLOY_JUMP-deploy@192.168.6.163}"
 SSH_KEY="${DEPLOY_SSH_KEY:-~/.ssh/id_rsa_homelab}"
 
 [[ -f "$SRC/scanner_api.py" && -f "$SRC/transcribe.py" ]] || {

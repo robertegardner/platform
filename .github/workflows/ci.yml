@@ -26,7 +26,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             make shellcheck python3-pytest python3-numpy python3-pil \
-            python3-requests python3-yaml python3-soapysdr
+            python3-requests python3-yaml python3-soapysdr \
+            python3-flask python3-scipy
       - name: Lint (registry, templates, shellcheck, compile)
         run: make lint
       - name: Shell test suites

@@ -984,7 +984,10 @@ TRUSTED_NETS = tuple(
     if c.strip())
 # Reverse proxies allowed to assert X-Real-IP / X-authentik-* (loopback,
 # NPMplus, and the radio-compute /api/scanner gateway). Empty fails closed.
-DEFAULT_TRUSTED_PROXIES = "127.0.0.1/32,192.168.40.49/32,192.168.6.84/32"
+# NPMplus is an HA pair: backends see the nodes (.47/.48) as the peer, never the
+# .49 VIP. .84 is the radio app's /api/scanner gateway.
+DEFAULT_TRUSTED_PROXIES = ("127.0.0.1/32,192.168.40.47/32,192.168.40.48/32,"
+                           "192.168.40.49/32,192.168.6.84/32")
 TRUSTED_PROXIES = tuple(
     ipaddress.ip_network(c.strip())
     for c in os.environ.get("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES).split(",")
@@ -1028,6 +1031,16 @@ def is_forbidden_write(method, headers, peer=None):
 
 def is_json_request(headers):
     return (headers.get("Content-Type") or "").strip().lower().startswith("application/json")
+
+
+def is_allowed_post_type(headers, path):
+    """CSRF gate for POSTs: JSON everywhere. The archive proxy also takes
+    text/csv (talkgroup import) - like JSON it is not a CORS-simple type, so a
+    cross-site form cannot send it, and p25-archive checks the type per route."""
+    if is_json_request(headers):
+        return True
+    ctype = (headers.get("Content-Type") or "").strip().lower()
+    return _is_archive_path(path) and ctype.startswith("text/csv")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1136,7 +1149,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if is_forbidden_write("POST", self.headers, self.client_address[0]):
             return self._send(403, {"ok": False, "error": "admin required"})
-        if not is_json_request(self.headers):
+        if not is_allowed_post_type(self.headers, urlparse(self.path).path):
             return self._send(415, {"ok": False, "error": "Content-Type must be application/json"})
         try:
             length = int(self.headers.get("Content-Length") or 0)

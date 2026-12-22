@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 
 import authz  # noqa: E402
 
-NPM = "192.168.40.49"
+NPM = "192.168.40.47"
 
 
 def _hdrs(**kw):
@@ -82,6 +82,9 @@ class AuthzTest(unittest.TestCase):
 
     def test_default_trusted_proxies_contains_npm_and_loopback(self):
         nets = set(authz.TRUSTED_PROXIES)
+        # NPMplus is an HA pair: backends see the nodes, never the .49 VIP.
+        self.assertIn(ipaddress.ip_network("192.168.40.47/32"), nets)
+        self.assertIn(ipaddress.ip_network("192.168.40.48/32"), nets)
         self.assertIn(ipaddress.ip_network("192.168.40.49/32"), nets)
         self.assertIn(ipaddress.ip_network("127.0.0.1/32"), nets)
 

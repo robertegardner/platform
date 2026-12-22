@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Rendered by Terraform (templatefile), executed as root in the radio-compute
 # LXC. RE-RUN SAFE: source builds guarded build-if-absent; registry-rendered
-# envs ALWAYS rewritten. Toolchain only — the radio repo (v2) deploys app code
-# via its own deploy.sh (two-cadence rule). NOTHING is enabled or started:
+# envs ALWAYS rewritten. Toolchain only — app code lives in ./app and ships
+# with `make deploy-radio` (two-cadence rule). NOTHING is enabled or started:
 # the dx-R2 belongs to the live radio on the Pi until the radio cutover.
 #
 # No vendor SDR drivers here — samples arrive over SoapyRemote from the Pi.
@@ -156,7 +156,7 @@ EOF
 fi
 
 echo "==> V1 sdr-streams contract (GUI moved 2026-06-10; replaces the interim fm-stream/fm.env contract)"
-# The sdr-tuner Flask UI (app code from the radio repo, deployed separately —
+# The sdr-tuner Flask UI (app code in ./app, deployed by `make deploy-radio` —
 # two-cadence rule) speaks the V1 contract unmodified: it writes
 # /etc/sdr-streams/active.env and restarts sdr-fm@active. The rack stream.sh
 # implements the wbfm/fm branch only; HD (nrsc5) and AM (am_stream.py) are
@@ -317,7 +317,7 @@ chown radio:radio /opt/sdr-tuner/stream.sh
 
 echo "==> sudoers: the tuner UI may control sdr-fm@active"
 cat > /etc/sudoers.d/radio-tuner <<'EOF'
-radio ALL=(root) NOPASSWD: /usr/bin/systemctl start sdr-fm@active, /usr/bin/systemctl stop sdr-fm@active, /usr/bin/systemctl restart sdr-fm@active, /usr/bin/systemctl start sdr-scan.service, /usr/bin/systemctl stop sdr-scan.service, /usr/bin/systemctl start sdr-am-scan.service, /usr/bin/systemctl stop sdr-am-scan.service, /usr/bin/systemctl start am-compare-a.service, /usr/bin/systemctl stop am-compare-a.service, /usr/bin/systemctl start am-compare-b.service, /usr/bin/systemctl stop am-compare-b.service, /usr/bin/systemctl start fm-watch.timer, /usr/bin/systemctl stop fm-watch.timer, /usr/local/sbin/fm-mode multi, /usr/local/sbin/fm-mode single
+radio ALL=(root) NOPASSWD: /usr/bin/systemctl start sdr-fm@active, /usr/bin/systemctl stop sdr-fm@active, /usr/bin/systemctl restart sdr-fm@active, /usr/bin/systemctl start sdr-scan.service, /usr/bin/systemctl stop sdr-scan.service, /usr/bin/systemctl start sdr-am-scan.service, /usr/bin/systemctl stop sdr-am-scan.service, /usr/bin/systemctl start am-compare-a.service, /usr/bin/systemctl stop am-compare-a.service, /usr/bin/systemctl start am-compare-b.service, /usr/bin/systemctl stop am-compare-b.service, /usr/bin/systemctl start fm-watch.timer, /usr/bin/systemctl stop fm-watch.timer
 EOF
 chmod 0440 /etc/sudoers.d/radio-tuner
 
@@ -396,7 +396,7 @@ EOF
 echo "==> ATC recording: recorder unit + scheduler tick (1-min timer) + retention"
 # The app's /api/atc-rec/* write the schedule to here; the tick reconciles it
 # against the clock (tune ATC -> record /scanner-atc.mp3 -> back to NOAA -> prune).
-# atc-rec-tick.py + atc-record.sh ship with the app payload (deploy.sh).
+# atc-rec-tick.py + atc-record.sh ship with the app payload (`make deploy-radio`).
 install -d -o radio -g radio /var/lib/sdr-streams/atc-rec
 cat > /etc/systemd/system/atc-record.service <<'EOF'
 [Unit]

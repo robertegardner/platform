@@ -76,12 +76,6 @@ variable "goes_upstream" {
   default     = "192.168.6.85:8095"
 }
 
-variable "alert_upstream" {
-  description = "host:port of the wx-alert server proxied at /api/alert (radio-compute)"
-  type        = string
-  default     = "192.168.6.84:8090"
-}
-
 variable "skip_ip_check" {
   type    = bool
   default = false

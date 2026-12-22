@@ -36,7 +36,7 @@ class SecurityPr3Test(unittest.TestCase):
             "/api/tune",
             json={"freq": "<img src=x onerror=alert(1)>", "band": "fm"},
             headers={"X-Real-IP": "203.0.113.9", "X-authentik-groups": "family"},
-            environ_base={"REMOTE_ADDR": "192.168.40.49"},
+            environ_base={"REMOTE_ADDR": "192.168.40.47"},
         )
         self.assertEqual(r.status_code, 403)
         self.assertEqual(len(tuner_app.DEBUG_LOG), 0)
