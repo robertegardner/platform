@@ -219,11 +219,11 @@ class Npm:
         live = npm.api(f"/api/nginx/proxy-hosts/{entry['npm_id']}", cookie=self.cookie)
         if host not in live["domain_names"]:
             sys.exit(f"npm host #{entry['npm_id']} is {live['domain_names']}, not {host} — fix registry")
-        patch = core.npm_harden_patch(live)
+        patch = core.npm_harden_patch(live, entry)
         if patch is None:
             print(f"  = npm {host} hardened")
             return
-        print(f"  ~ npm {host}: + strip X-authentik-* (advanced_config)")
+        print(f"  ~ npm {host}: advanced_config (header strip / unbuffered stream)")
         if not self.dry:
             npm.api(f"/api/nginx/proxy-hosts/{entry['npm_id']}", "PUT", patch, cookie=self.cookie)
             after = npm.api(f"/api/nginx/proxy-hosts/{entry['npm_id']}", cookie=self.cookie)

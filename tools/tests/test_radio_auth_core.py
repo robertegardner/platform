@@ -258,6 +258,33 @@ class ProxyPathTest(unittest.TestCase):
             "forward_port": 8000, "npmplus_auth_request": "authentik",
             "npmplus_access_list_ids": [5], "npmplus_access_list_type": "custom"}])
 
+    def test_host_with_proxied_stream_is_unbuffered(self):
+        """NPM's proxy buffering delivers /fm.mp3 in ~2 s blocks; the page stutters."""
+        p = core.npm_enable_patch(live_host(), RADIO, 5)
+        self.assertIn("\nproxy_buffering off;\n", p["advanced_config"])
+        self.assertIn(core.STRIP_MARK, p["advanced_config"])
+        self.assertIn("proxy_buffering off;",
+                      core.npm_harden_patch(live_host(), RADIO)["advanced_config"])
+
+    def test_enabled_but_buffered_host_is_repatched(self):
+        """A host enabled before this rule must not read as converged."""
+        first = core.npm_enable_patch(live_host(), RADIO, 5)
+        first["advanced_config"] = core.with_strip("")
+        again = core.npm_enable_patch(live_host(**first), RADIO, 5)
+        self.assertIn("proxy_buffering off;", again["advanced_config"])
+
+    def test_hand_set_unbuffered_lines_are_left_alone(self):
+        hand = "proxy_buffering off; proxy_request_buffering off;".replace("; ", ";\n") + "\n"
+        self.assertEqual(core.with_unbuffered(hand), hand)
+        self.assertEqual(core.with_unbuffered("# proxy_buffering off;\n").count("proxy_buffering off;"), 2)
+        one_line = "proxy_buffering off; proxy_request_buffering off;\n"
+        self.assertEqual(core.with_unbuffered(one_line), one_line)
+        self.assertEqual(core.with_unbuffered("proxy_buffering on;\n"), "proxy_buffering on;\n")
+
+    def test_host_without_proxy_paths_is_not_touched(self):
+        self.assertNotIn("proxy_buffering", core.npm_enable_patch(live_host(), GOES, 5)["advanced_config"])
+        self.assertNotIn("proxy_buffering", core.npm_harden_patch(live_host(), GOES)["advanced_config"])
+
     def test_proxy_converges(self):
         first = core.npm_enable_patch(live_host(), RADIO, 5)
         self.assertIsNone(core.npm_enable_patch(live_host(**first), RADIO, 5))
