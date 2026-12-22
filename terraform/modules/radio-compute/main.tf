@@ -1,7 +1,7 @@
 # Tier 3 — Radio compute (rack LXC 902, 192.168.6.84): FM mux/stereo + AM +
 # Meteor/wxsat (SatDump), consuming samples over SoapyRemote from the Pi.
 # This module provisions the TOOLCHAIN + registry-rendered source envs only;
-# the radio repo's own deploy.sh owns app code (two-cadence rule). Nothing is
+# app code lives in ./app and ships with `make deploy-radio` (two-cadence rule). Nothing is
 # started here — the dx-R2 is claimed by the live radio on the Pi until the
 # radio-domain cutover, and the HF+ / RTL v4 join via registry flips when the
 # hardware arrives. Pattern copied from module.distribution.

@@ -24,8 +24,8 @@ GUARD_SOURCES = (
     "terraform/modules/rf-inventory/rf_inventory.py",
     "terraform/modules/radio-compute/fm_multi.py",
     "terraform/modules/comics-display/comics.py",
-    "../radio/files/opt/sdr-tuner/authz.py",
-    "../scanner/v2/scanner_api.py",
+    "terraform/modules/radio-compute/app/authz.py",
+    "terraform/modules/scanner-compute/app/scanner_api.py",
 )
 
 

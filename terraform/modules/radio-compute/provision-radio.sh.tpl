@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Rendered by Terraform (templatefile), executed as root in the radio-compute
 # LXC. RE-RUN SAFE: source builds guarded build-if-absent; registry-rendered
-# envs ALWAYS rewritten. Toolchain only — the radio repo (v2) deploys app code
-# via its own deploy.sh (two-cadence rule). NOTHING is enabled or started:
+# envs ALWAYS rewritten. Toolchain only — app code lives in ./app and ships
+# with `make deploy-radio` (two-cadence rule). NOTHING is enabled or started:
 # the dx-R2 belongs to the live radio on the Pi until the radio cutover.
 #
 # No vendor SDR drivers here — samples arrive over SoapyRemote from the Pi.
@@ -156,7 +156,7 @@ EOF
 fi
 
 echo "==> V1 sdr-streams contract (GUI moved 2026-06-10; replaces the interim fm-stream/fm.env contract)"
-# The sdr-tuner Flask UI (app code from the radio repo, deployed separately —
+# The sdr-tuner Flask UI (app code in ./app, deployed by `make deploy-radio` —
 # two-cadence rule) speaks the V1 contract unmodified: it writes
 # /etc/sdr-streams/active.env and restarts sdr-fm@active. The rack stream.sh
 # implements the wbfm/fm branch only; HD (nrsc5) and AM (am_stream.py) are
@@ -396,7 +396,7 @@ EOF
 echo "==> ATC recording: recorder unit + scheduler tick (1-min timer) + retention"
 # The app's /api/atc-rec/* write the schedule to here; the tick reconciles it
 # against the clock (tune ATC -> record /scanner-atc.mp3 -> back to NOAA -> prune).
-# atc-rec-tick.py + atc-record.sh ship with the app payload (deploy.sh).
+# atc-rec-tick.py + atc-record.sh ship with the app payload (`make deploy-radio`).
 install -d -o radio -g radio /var/lib/sdr-streams/atc-rec
 cat > /etc/systemd/system/atc-record.service <<'EOF'
 [Unit]
@@ -507,6 +507,9 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 
+# Grant radio read access to systemd journal for /api/stream-health.
+id -nG radio 2>/dev/null | grep -qw systemd-journal || usermod -aG systemd-journal radio || true
+
 cat > /etc/systemd/system/sdr-captions.service <<'EOF'
 [Unit]
 Description=SDR caption + lyrics orchestrator (rack)
@@ -576,6 +579,7 @@ systemctl enable fm-watch.timer >/dev/null 2>&1 || true
 systemctl start fm-watch.timer || true
 
 echo "==> fm-multi (several FM stations from one dx-R2 slice; opt-in, see fm-mode)"
+# radiod stays on radio-compute (.84) over fiber — attic Pi 5 throttled in summer heat.
 # ka9q-radio's radiod channelizes ONE 8 Msps slice with a single shared FFT;
 # fm_multi.py supervises it, publishes one Icecast mount per station (the
 # primary stays on /fm.mp3), runs redsea + rds_watcher per station and serves

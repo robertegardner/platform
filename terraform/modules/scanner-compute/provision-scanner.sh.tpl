@@ -785,8 +785,8 @@ chown scanner:scanner /opt/scanner-compute/ems-filtered.liq
 
 echo "==> scanner-api env (platform-managed — ALWAYS rewritten)"
 # The V1-contract REST bridge for the Android app / V1 clients (:8081, fed by
-# op25's http terminal). App CODE (scanner_api.py) comes from the scanner
-# repo's deploy.sh (two-cadence) — this lays down only the env + unit.
+# op25's http terminal). App CODE (scanner_api.py) lives in ./app and ships
+# with `make deploy-scanner` (two-cadence) — this lays down only the env + unit.
 cat > /etc/scanner-compute/scanner-api.env <<'EOF'
 # platform-managed — DO NOT hand-edit; terraform re-apply rewrites.
 OP25_TERMINAL_URL=http://127.0.0.1:8080
@@ -824,7 +824,7 @@ WantedBy=multi-user.target
 EOF
 
 # EMS transcription orchestrator (Whisper captions of the live /ems.mp3). App
-# CODE (transcribe.py) comes from the scanner repo's v2/deploy.sh (two-cadence);
+# CODE (transcribe.py) lives in ./app and ships with `make deploy-scanner` (two-cadence);
 # this lays down only the unit. Monitor-only on the rack (no SDRTrunk recordings).
 cat > /etc/systemd/system/scanner-transcribe.service <<'EOF'
 [Unit]
