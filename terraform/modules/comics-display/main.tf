@@ -107,6 +107,7 @@ locals {
     refresh_sec      = var.refresh_sec
     auto_advance_sec = var.auto_advance_sec
     timezone         = var.timezone
+    fetch_allow_hosts = join(",", var.fetch_allow_hosts)
   })
 }
 

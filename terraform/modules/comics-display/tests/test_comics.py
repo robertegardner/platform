@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import comics  # noqa: E402
 
-NPM = "192.168.40.49"
+NPM = "192.168.40.47"
 
 
 def _hdrs(**kw):
@@ -55,6 +55,23 @@ class UrlValidationTest(unittest.TestCase):
                 comics._validate_public_url("https://example.com/strip.png"),
                 "https://example.com/strip.png",
             )
+
+    def test_allowlisted_host_may_resolve_privately(self):
+        # Our own rg2.io sites resolve to the proxy's private address on the LAN.
+        with mock.patch.object(comics, "FETCH_ALLOW_HOSTS", frozenset({"vantage.rg2.io"})), \
+                mock.patch.object(comics.socket, "getaddrinfo", return_value=_addrinfo("192.168.40.49")):
+            self.assertEqual(comics._validate_public_url("https://Vantage.rg2.io/a.png"),
+                             "https://Vantage.rg2.io/a.png")
+            for bad in ("https://other.rg2.io/a.png", "ftp://vantage.rg2.io/a.png",
+                        "https://u:p@vantage.rg2.io/a.png"):
+                with self.assertRaises(ValueError, msg=bad):
+                    comics._validate_public_url(bad)
+
+    def test_both_npm_nodes_are_trusted_proxies_by_default(self):
+        # Backends see NPM arrive from the node addresses, never the .49 VIP.
+        hdr = {"X-Real-IP": "192.168.6.1"}
+        for node in ("192.168.40.47", "192.168.40.48"):
+            self.assertTrue(comics.auth_context(hdr, node)["trusted"], node)
 
     def test_redirect_handler_blocks_internal_target(self):
         handler = comics._SafeRedirectHandler()

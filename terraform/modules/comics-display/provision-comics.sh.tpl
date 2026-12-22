@@ -37,13 +37,16 @@ COMICS_DATA_DIR=/var/lib/comics-display
 COMICS_REFRESH_SEC=${refresh_sec}
 COMICS_AUTO_ADVANCE_SEC=${auto_advance_sec}
 COMICS_TZ=${timezone}
-TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32
+TRUSTED_PROXIES=127.0.0.1/32,192.168.40.47/32,192.168.40.48/32,192.168.40.49/32
 EOF
   echo "    wrote /etc/comics-display/comics.env"
 else
   echo "    /etc/comics-display/comics.env present — keeping on-box tuning"
 fi
-grep -q '^TRUSTED_PROXIES=' /etc/comics-display/comics.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32' >> /etc/comics-display/comics.env
+grep -q '^TRUSTED_PROXIES=' /etc/comics-display/comics.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.47/32,192.168.40.48/32,192.168.40.49/32' >> /etc/comics-display/comics.env
+# Sources on our own rg2.io hosts resolve to the proxy's private address from
+# here; name them or the fetcher's public-address rule refuses them.
+grep -q '^COMICS_FETCH_ALLOW_HOSTS=' /etc/comics-display/comics.env || echo 'COMICS_FETCH_ALLOW_HOSTS=${fetch_allow_hosts}' >> /etc/comics-display/comics.env
 
 # --- 4) systemd unit --------------------------------------------------------
 cat > /etc/systemd/system/comics-display.service <<'EOF'
