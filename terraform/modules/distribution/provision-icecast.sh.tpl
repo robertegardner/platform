@@ -16,6 +16,8 @@ echo "==> icecast.xml (write only if not platform-managed)"
 ICECAST_CONFIG_FRESH=0
 if grep "platform-managed" /etc/icecast2/icecast.xml >/dev/null 2>&1; then
   echo "    /etc/icecast2/icecast.xml already platform-managed - keeping it"
+  grep -q '<burst-size>262144</burst-size>' /etc/icecast2/icecast.xml && \
+    echo "    NOTE: live icecast.xml still uses 256 KiB burst-size; update to 65536 (8192 on 32k voice mounts) and run 'systemctl reload icecast2' to cut lag."
 else
   ICECAST_CONFIG_FRESH=1
   cat > /etc/icecast2/icecast.xml <<'EOF'
@@ -33,7 +35,7 @@ else
         <header-timeout>15</header-timeout>
         <source-timeout>10</source-timeout>
         <burst-on-connect>1</burst-on-connect>
-        <burst-size>262144</burst-size>
+        <burst-size>65536</burst-size>
     </limits>
 
     <authentication>
@@ -48,6 +50,32 @@ else
     <listen-socket>
         <port>8000</port>
     </listen-socket>
+
+    <!-- Per-mount burst sizes: ~2 s on 32 kbps voice mounts, ~2-4 s on FM. -->
+    <mount type="normal">
+        <mount-name>/wx.mp3</mount-name>
+        <burst-size>8192</burst-size>
+    </mount>
+    <mount type="normal">
+        <mount-name>/ems.mp3</mount-name>
+        <burst-size>8192</burst-size>
+    </mount>
+    <mount type="normal">
+        <mount-name>/ems-filtered.mp3</mount-name>
+        <burst-size>8192</burst-size>
+    </mount>
+    <mount type="normal">
+        <mount-name>/scanner-atc.mp3</mount-name>
+        <burst-size>8192</burst-size>
+    </mount>
+    <mount type="normal">
+        <mount-name>/fm.mp3</mount-name>
+        <burst-size>65536</burst-size>
+    </mount>
+    <mount type="normal">
+        <mount-name>/fm-duck.mp3</mount-name>
+        <burst-size>65536</burst-size>
+    </mount>
 
     <http-headers>
         <header name="Access-Control-Allow-Origin" value="*" />

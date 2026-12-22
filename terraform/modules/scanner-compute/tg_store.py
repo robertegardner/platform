@@ -16,6 +16,9 @@ import moswin_inference  # noqa: E402
 import tg_overrides  # noqa: E402
 
 _PUBLISH_LOCK = threading.Lock()
+_CACHE_LOCK = threading.Lock()
+_RESOLVE_CACHE = {}
+_LOCAL_VERS = {}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS talkgroups(
@@ -35,6 +38,7 @@ CREATE TABLE IF NOT EXISTS radio_ids(
 CREATE TABLE IF NOT EXISTS tg_rid_links(
   tgid INTEGER, rid INTEGER, count INTEGER NOT NULL DEFAULT 0, last_seen REAL,
   PRIMARY KEY(tgid, rid));
+CREATE INDEX IF NOT EXISTS tg_rid_links_rid ON tg_rid_links(rid);
 CREATE TABLE IF NOT EXISTS tg_meta(k TEXT PRIMARY KEY, v TEXT);
 """
 
@@ -120,10 +124,55 @@ class TgStore:
     def _active_ids(self):
         return {r[0] for r in self.conn.execute("SELECT tgid FROM talkgroup_activity")}
 
+    def _cache_key(self):
+        try:
+            row = self.conn.execute("PRAGMA database_list").fetchone()
+            db_file = row[2] if row else ""
+        except Exception:
+            db_file = ""
+        ov_path = str(getattr(self.tg_over, "path", "") or "")
+        if db_file:
+            return (db_file, ov_path, bool(self.infer))
+        return (f"mem:{id(self.conn)}", ov_path, bool(self.infer))
+
+    def _cache_stamp(self, key):
+        db_file = key[0] if not key[0].startswith("mem:") else ""
+        ov_path = getattr(self.tg_over, "path", None)
+        def _st(p):
+            if not p:
+                return (0, 0)
+            try:
+                s = os.stat(p)
+                return (s.st_mtime_ns, s.st_size)
+            except OSError:
+                return (0, 0)
+        ov_stamp = _st(ov_path)
+        db_stamp = _st(db_file)
+        wal_stamp = _st(db_file + "-wal") if db_file else (0, 0)
+        tc = self.conn.total_changes if not db_file else -1
+        with _CACHE_LOCK:
+            lv = _LOCAL_VERS.get(key, 0)
+        return (ov_stamp, db_stamp, wal_stamp, tc, lv)
+
+    def _bump_cache(self):
+        key = self._cache_key()
+        with _CACHE_LOCK:
+            _LOCAL_VERS[key] = _LOCAL_VERS.get(key, 0) + 1
+            _RESOLVE_CACHE.pop(key, None)
+
     def resolve_all(self):
+        key = self._cache_key()
+        stamp = self._cache_stamp(key)
+        with _CACHE_LOCK:
+            hit = _RESOLVE_CACHE.get(key)
+            if hit is not None and hit[0] == stamp:
+                return {t: dict(v) for t, v in hit[1].items()}
         ov, flags = self.tg_over.load(), self._flags()
         ids = set(ov) | set(flags) | self._active_ids()
-        return {t: resolve(t, ov.get(t), flags.get(t), self.infer) for t in ids}
+        result = {t: resolve(t, ov.get(t), flags.get(t), self.infer) for t in ids}
+        with _CACHE_LOCK:
+            _RESOLVE_CACHE[key] = (stamp, {t: dict(v) for t, v in result.items()})
+        return result
 
     def resolve(self, tgid):
         tgid = int(tgid)
@@ -201,6 +250,7 @@ class TgStore:
         for t in tgids:
             n += self.conn.execute("UPDATE talkgroups SET dirty=0, submitted_at=? WHERE tgid=?",
                                    (now, int(t))).rowcount
+        self._bump_cache()
         return n
 
     def set_rid(self, rid, fields):
@@ -284,6 +334,7 @@ class TgStore:
                 return False
 
     def after_change(self):
+        self._bump_cache()
         try:
             self.materialize()
         except Exception as e:

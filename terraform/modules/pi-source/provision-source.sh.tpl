@@ -32,6 +32,14 @@ systemctl disable --now soapyremote-server.service >/dev/null 2>&1 || true
 SERVER_BIN=$(command -v SoapySDRServer || true)
 [ -n "$${SERVER_BIN}" ] || { echo "FATAL: SoapySDRServer not found after install"; exit 1; }
 
+echo "==> socket buffers for SoapyRemote streaming"
+cat > /etc/sysctl.d/10-sdr-source.conf <<'EOF'
+# SoapyRemote source servers: large socket buffers for high-rate IQ streaming.
+net.core.rmem_max=104857600
+net.core.wmem_max=104857600
+EOF
+/sbin/sysctl -p /etc/sysctl.d/10-sdr-source.conf
+
 changed=""
 mkdir -p /etc/sdr-source
 %{ for id, dev in devices ~}
