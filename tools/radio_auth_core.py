@@ -5,6 +5,7 @@ docs/superpowers/specs/2026-10-01-radio-authentik-access-design.md
 """
 import ipaddress
 import json
+import re
 from urllib.parse import urlsplit
 
 ACCESS_LEVELS = ("listen", "admin")
@@ -43,8 +44,37 @@ def with_strip(advanced_config):
     return (cfg.rstrip("\n") + "\n\n" if cfg.strip() else "") + STRIP_BLOCK + "\n"
 
 
-def npm_harden_patch(live):
+# A host with proxy_paths carries live audio. NPMplus buffers proxied responses
+# and flushes them in blocks (~2 s apart at 128 kbps, 5-12 s on voice mounts);
+# the browser plays that as rebuffering once Icecast's connect burst is used up.
+# NPMplus locations take no nginx of their own, so this is server-level, like the
+# hand-set lines on icecast.rg2.io and fm.rg2.io.
+UNBUFFER_MARK = "# radio-auth: live audio is proxied here - never buffer it"
+UNBUFFER_BLOCK = f"{UNBUFFER_MARK}\nproxy_buffering off;\nproxy_request_buffering off;"
+
+
+def _sets_proxy_buffering(cfg):
+    """True when the config already has a proxy_buffering directive outside a
+    comment, on its own line or sharing one - a second one stops nginx loading."""
+    return any(re.search(r"(^|[;{}\s])proxy_buffering\s", line.split("#", 1)[0])
+               for line in cfg.splitlines())
+
+
+def with_unbuffered(advanced_config):
+    cfg = advanced_config or ""
+    if _sets_proxy_buffering(cfg):
+        return cfg
+    return (cfg.rstrip("\n") + "\n\n" if cfg.strip() else "") + UNBUFFER_BLOCK + "\n"
+
+
+def host_config(live, entry):
+    """The advanced_config a registry host should carry."""
     cfg = with_strip(live.get("advanced_config"))
+    return with_unbuffered(cfg) if (entry or {}).get("proxy_paths") else cfg
+
+
+def npm_harden_patch(live, entry=None):
+    cfg = host_config(live, entry)
     return None if cfg == (live.get("advanced_config") or "") else {"advanced_config": cfg}
 
 
@@ -193,7 +223,7 @@ def npm_enable_patch(live, entry, acl_id):
                   for p, t in proxied.items()]
     patch = {"npmplus_auth_request": "authentik", "npmplus_access_list_ids": [acl_id],
              "npmplus_access_list_type": "custom", "locations": locations,
-             "advanced_config": with_strip(live.get("advanced_config"))}
+             "advanced_config": host_config(live, entry)}
     converged = (live.get("npmplus_auth_request") == "authentik"
                  and (live.get("advanced_config") or "") == patch["advanced_config"]
                  and live.get("npmplus_access_list_ids") == [acl_id]
