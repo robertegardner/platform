@@ -71,9 +71,11 @@ time). op25's console bind to 127.0.0.1 is on disk and applies at op25's next re
 **Open:**
 
 1. Radio page needs a 16 s burst — find the player-side cause, then lower FM to 64 KB.
-2. `radio-auth.py plan` fails: `outpost 'NPM Forward' not found`. Until fixed the auth tool
-   cannot run; when it does, its next apply/harden adds `more_clear_input_headers
-   'X-Real-IP';` to all 12 hosts for the first time.
+2. `radio-auth.py plan` failed: `outpost 'NPM Forward' not found`. FIXED 12-22: that outpost
+   was retired in Authentik (homelab-monitor `npmplus/README.md`); `auth.json` now lists the
+   embedded outpost only and `plan` runs. Still pending: the tool's next apply/harden adds
+   `more_clear_input_headers 'X-Real-IP';` to all 12 hosts for the first time (`plan` shows
+   every host as `~`).
 3. `/fm-duck.mp3` leaves Icecast in ~0.9 s blocks (the relay itself, not NPM); no baseline
    from before the rollout.
 4. Stale pre-consolidation files on thebeast (the sync never deletes); 31 root-owned files
