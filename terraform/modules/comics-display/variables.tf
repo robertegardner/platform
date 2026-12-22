@@ -101,3 +101,9 @@ variable "extra_root_authorized_keys" {
   type        = list(string)
   default     = []
 }
+
+variable "fetch_allow_hosts" {
+  description = "Hostnames a source may fetch even though they resolve to a private address here (our own rg2.io hosts behind NPM). Seeds COMICS_FETCH_ALLOW_HOSTS in the keep-if-absent comics.env."
+  type        = list(string)
+  default     = ["vantage.rg2.io"]
+}

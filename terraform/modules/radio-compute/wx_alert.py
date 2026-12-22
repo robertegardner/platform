@@ -777,7 +777,7 @@ def _ip_trusted(ip):
 
 # Reverse proxies allowed to assert X-Real-IP / X-authentik-*. Fail closed:
 # an empty list trusts NO proxy headers.
-DEFAULT_TRUSTED_PROXIES = "127.0.0.1/32,192.168.40.49/32"
+DEFAULT_TRUSTED_PROXIES = "127.0.0.1/32,192.168.40.47/32,192.168.40.48/32,192.168.40.49/32"
 TRUSTED_PROXIES = tuple(
     ipaddress.ip_network(c.strip())
     for c in os.environ.get("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES).split(",") if c.strip())

@@ -249,6 +249,13 @@ SH
   chmod +x /usr/local/sbin/weather-webcam.sh
   echo "    wrote /usr/local/sbin/weather-webcam.sh"
 fi
+# The unit runs as www-data (below). Snapshots an earlier root-run fetch left
+# behind are root-owned, and convert/cp overwrite in place, so every fetch
+# would fail with EACCES and the site images would freeze. Hand over exactly
+# the files the on-box script (keep-if-absent, maybe hand-edited) writes.
+for f in $(grep -oE '\$D/[A-Za-z0-9._-]+' /usr/local/sbin/weather-webcam.sh | sed 's#^\$D/##' | sort -u); do
+  [ -f "/var/www/html/images/$f" ] && chown www-data:www-data "/var/www/html/images/$f"
+done
 cat > /etc/systemd/system/weather-webcam.service <<'EOF'
 [Unit]
 Description=Fetch local webcam snapshots for the weather site

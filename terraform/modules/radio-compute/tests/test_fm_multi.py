@@ -138,7 +138,7 @@ def test_state_roundtrip_and_bad_entries(tmp_path, monkeypatch):
 
 
 def test_writes_need_the_lan_or_the_admin_group():
-    npm = "192.168.40.49"                                # NPM's own address is not trusted LAN
+    npm = "192.168.40.47"                                # NPM's own address is not trusted LAN
     assert not fm.is_forbidden_write("POST", {}, "192.168.6.50")             # LAN, direct
     assert not fm.is_forbidden_write("POST", {"X-Real-IP": "192.168.6.1"}, npm)   # LAN, hairpinned
     assert not fm.is_forbidden_write("POST", {"X-Real-IP": "100.101.5.5"}, npm)   # tailnet
@@ -157,7 +157,7 @@ def test_writes_need_the_lan_or_the_admin_group():
 
 def test_whoami_reports_the_caller():
     who = fm.auth_context({"X-Real-IP": "203.0.113.9", "X-authentik-username": "bob",
-                           "X-authentik-groups": "family|homelab-admin"}, "192.168.40.49")
+                           "X-authentik-groups": "family|homelab-admin"}, "192.168.40.47")
     assert who == {"real_ip": "203.0.113.9", "user": "bob", "groups": ["family", "homelab-admin"],
                    "trusted": False, "admin": True}
     assert fm.auth_context({}, "192.168.6.50") == {
@@ -168,11 +168,11 @@ def test_only_a_trusted_proxy_may_assert_identity(monkeypatch):
     forged = {"X-Real-IP": "192.168.6.1", "X-authentik-groups": "homelab-admin"}
     assert fm.is_forbidden_write("POST", forged, "192.168.5.20")     # default rejects non-proxy
     assert fm.is_forbidden_write("POST", forged, None)
-    assert not fm.is_forbidden_write("POST", forged, "192.168.40.49")
+    assert not fm.is_forbidden_write("POST", forged, "192.168.40.47")
     assert not fm.is_forbidden_write("POST", {}, "192.168.6.50")     # direct LAN still fine
     # Empty TRUSTED_PROXIES must fail closed (trust NO proxy headers).
     monkeypatch.setattr(fm, "TRUSTED_PROXIES", ())
-    assert fm.is_forbidden_write("POST", forged, "192.168.40.49")
+    assert fm.is_forbidden_write("POST", forged, "192.168.40.47")
 
 
 def test_trusted_lan_matches_the_registry():
@@ -614,3 +614,10 @@ def test_fm_mode_clears_the_idle_units_failed_state():
     assert "reset-failed fm-multi" in single
     fallback = mode.split("  fallback)")[1].split(";;")[0]
     assert "reset-failed" not in fallback                    # fm-multi giving up stays visible
+
+
+def test_both_npm_nodes_are_trusted_proxies_by_default():
+    # NPMplus is an HA pair: backends see .40.47/.40.48 as the peer, never the .49 VIP.
+    hdr = {"X-Real-IP": "192.168.6.1"}
+    for node in ("192.168.40.47", "192.168.40.48"):
+        assert fm.auth_context(hdr, node)["trusted"], node

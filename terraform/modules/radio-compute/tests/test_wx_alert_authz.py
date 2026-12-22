@@ -15,7 +15,7 @@ def _hdrs(**kw):
     return m
 
 
-NPM = "192.168.40.49"
+NPM = "192.168.40.47"
 
 
 class AuthzTest(unittest.TestCase):

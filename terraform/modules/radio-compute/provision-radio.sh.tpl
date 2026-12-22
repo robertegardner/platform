@@ -198,14 +198,14 @@ else
   cat > /etc/sdr-streams/tuner.env <<'EOF'
 # Used by the sdr-tuner UI to rewrite active.env when you tune a station.
 ICECAST_PASS=${icecast_source_password}
-TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32
+TRUSTED_PROXIES=127.0.0.1/32,192.168.40.47/32,192.168.40.48/32,192.168.40.49/32
 # wxsat now runs ON the rack (the Meteor scheduler/captures below), so the tuner
 # serves /api/wxsat/* from its own /var/lib/sdr-streams/wxsat — no Pi proxy.
 EOF
   chown root:radio /etc/sdr-streams/tuner.env
   chmod 0640 /etc/sdr-streams/tuner.env
 fi
-grep -q '^TRUSTED_PROXIES=' /etc/sdr-streams/tuner.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32' >> /etc/sdr-streams/tuner.env
+grep -q '^TRUSTED_PROXIES=' /etc/sdr-streams/tuner.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.47/32,192.168.40.48/32,192.168.40.49/32' >> /etc/sdr-streams/tuner.env
 
 # wxsat moved to the rack (2026-06-18 cutover). The tuner must NOT proxy
 # /api/wxsat/* to the Pi anymore — comment out any active WXSAT_UPSTREAM left
@@ -695,10 +695,10 @@ else
 # Behind an NPM host (HTTPS): the page plays <its own origin>/<mount>, which the
 # NPM host must forward to Icecast; set a base here to play from somewhere else.
 # FM_MULTI_PROXIED_BASE=
-TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32
+TRUSTED_PROXIES=127.0.0.1/32,192.168.40.47/32,192.168.40.48/32,192.168.40.49/32
 EOF
 fi
-grep -q '^TRUSTED_PROXIES=' /etc/radio-compute/fm-multi.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32' >> /etc/radio-compute/fm-multi.env
+grep -q '^TRUSTED_PROXIES=' /etc/radio-compute/fm-multi.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.47/32,192.168.40.48/32,192.168.40.49/32' >> /etc/radio-compute/fm-multi.env
 cat > /etc/systemd/system/fm-multi.service <<'EOF'
 [Unit]
 Description=FM multi-station (ka9q radiod on the dx-R2 slice -> one Icecast mount per station + UI :8092)
@@ -1067,12 +1067,12 @@ WX_DECODE_URL=http://192.168.6.82:8000/wx.mp3
 WX_PUBLIC_URL=https://icecast.rg2.io/wx.mp3
 HA_WEBHOOK_URL=
 WX_FIPS_FILTER=029031
-TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32
+TRUSTED_PROXIES=127.0.0.1/32,192.168.40.47/32,192.168.40.48/32,192.168.40.49/32
 EOF
   chmod 0640 /etc/radio-compute/wx-alert.env
   chown root:radio /etc/radio-compute/wx-alert.env 2>/dev/null || true
 fi
-grep -q '^TRUSTED_PROXIES=' /etc/radio-compute/wx-alert.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.49/32' >> /etc/radio-compute/wx-alert.env
+grep -q '^TRUSTED_PROXIES=' /etc/radio-compute/wx-alert.env || echo 'TRUSTED_PROXIES=127.0.0.1/32,192.168.40.47/32,192.168.40.48/32,192.168.40.49/32' >> /etc/radio-compute/wx-alert.env
 cat > /etc/systemd/system/wx-alert.service <<'EOF'
 [Unit]
 Description=NOAA Weather Radio page + SAME alert decoder (wx.rg2.io)
