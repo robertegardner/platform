@@ -97,7 +97,13 @@ resource "proxmox_virtual_environment_container" "this" {
     # API never returns on read, so re-importing a container (e.g. after a lost
     # state file) would otherwise force a destroy/recreate. They don't change in
     # practice — ignore them so `taint + apply` stays safe.
-    ignore_changes = [tags, initialization[0].user_account, operating_system[0].template_file_id]
+    #
+    # disk[0].datastore_id: a container's disk gets moved between storages on
+    # the cluster (902 and 904 went local-lvm -> zfs-replicated when they moved
+    # to the `proxmox` node). The provider can only "change" it by destroying
+    # and recreating the container, so var.storage is where a NEW container is
+    # created - never a reason to rebuild a live one.
+    ignore_changes = [tags, initialization[0].user_account, operating_system[0].template_file_id, disk[0].datastore_id]
 
     precondition {
       condition     = var.skip_ip_check ? true : data.external.ip_check[0].result.conflict == "false"
