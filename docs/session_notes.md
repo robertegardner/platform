@@ -4,6 +4,84 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-12-21 / 12-22 — single-stack consolidation + security review rolled out to every host
+
+**What:** a second-opinion review (Gemini) of platform + radio + scanner, then the merge of
+the three repos into this one, then a host-by-host production rollout. Every platform host
+now runs `main` (`7fa6568`).
+
+**PRs:** #100 (proxy trust list names both NPM nodes, webcam as www-data, comics fetch
+allowlist), #98 (consolidation: apps under `terraform/modules/{radio,scanner}-compute/app/`,
+`make deploy-radio|deploy-scanner`), #102 (wx-page `/api/alert` proxy), #103 (Icecast burst
+template, P25 SQLite pragmas + indexes, 4 GB for .83/.85, pi-source socket buffers), #106
+(lxc: ignore a moved disk), #107 (radio-auth: never buffer a host that proxies audio). The
+last radio/scanner PRs (#20/#19, #16/#15) merged first; both repos are now archived. #99 was
+closed (split into #102/#103). Drafts still open: #101 (`/api/fm-mode`), #104 (fm-duck
+stereo), #105 (sdr-source-watch on radio.srvr).
+
+**Review finding that mattered most:** the fix PRs hard-coded 192.168.40.49 as the trusted
+proxy. NPMplus is an HA pair and backends see .47/.48, so every LAN write would have been
+refused by the new fail-closed guard. Corrected in #100 before anything shipped.
+
+**Rollout order and result** (targeted `null_resource.provision` applies from saved plans):
+
+| Host | Result |
+|---|---|
+| radio-compute .84 | Gunicorn (1 worker / 4 threads); whoami trusted; tune POST ok; 415 on non-JSON; off-LAN write → 302 |
+| scanner-compute .83 | 4 GB; P25 decoding; filter save ok; new SQLite indexes present |
+| distribution .82 | `icecast.xml` kept, Icecast not restarted; fm-duck + icy-pusher restarted on the live logins (no 401s) |
+| dashboard .88, goes-archive .85, rf-inventory .92 | run as `dashboard` / `goes` / `rfinv`; .85 at 4 GB |
+| comics .89, weather-compute .87, wx-page .96 | `comics` user, vantage source fetching again; webcam as www-data; `/api/alert` proxied |
+| wx-radar, adsb-feeder .86, sdr-indoor .90 | images pulled + 5 containers recreated on .86; ingest guard + `sdr_guard` active |
+| poolpi, p24, goes.srvr, weather2, radio.srvr | no source restarted anywhere; `sdr_guard` active on poolpi + radio.srvr; goes.srvr had nothing to apply |
+
+**Things that went wrong:**
+
+- **Plan wanted to destroy + create container 902** (and 904): their disks had been moved
+  local-lvm → zfs-replicated. Stopped; #106 makes `modules/lxc` ignore `disk[0].datastore_id`.
+- **Radio page stutter (user report, twice).** Cutting the FM Icecast burst 256 KB → 64 KB
+  exposed NPM buffering on `radio.rg2.io/fm.mp3` (2.1 s arrival gaps on both nodes vs 0.17 s
+  on icecast.rg2.io). Added `proxy_buffering off; proxy_request_buffering off;` to NPM host
+  38 by hand (gaps → 0.16-0.18 s) and went back to 64 KB — the page stuttered AGAIN, with
+  server delivery measured clean for two minutes (no stall > 0.6 s, drift ≤ 0.06 s, no
+  overflows on .84). Back at 256 KB the user confirmed it plays. So there is a second,
+  page-side cause (Web Audio viz/duck, stall watchdog?) that is NOT found. FM stays 256 KB.
+- **`pi_weather` apply stopped Litestream on weather2** (23:05 CST, ~1 min):
+  `weather_cutover` defaults to false, so the provisioner ran its STAGED branch. Restarted by
+  hand; `weather_cutover = true` is now in thebeast's tfvars and the provisioner was
+  re-applied on the cutover branch 12-22 08:45 CST (weewx + Litestream restart only).
+
+**Hand state that no apply reproduces:**
+
+- .82 `/etc/icecast2/icecast.xml`: global burst 64 KB; per-mount blocks — `/wx.mp3`,
+  `/ems.mp3`, `/ems-filtered.mp3`, `/scanner-atc.mp3` 8 KB; `/fm.mp3`, `/fm-duck.mp3`
+  **256 KB**. Original at `/root/icecast.xml.pre-review`.
+- NPM host 38 (`radio.rg2.io`) advanced_config: the two buffering lines (#107 keeps
+  `radio-auth.py` from dropping them).
+- thebeast `terraform.tfvars`: `weather_cutover = true`.
+
+**Rollback copies:** .84 `/root/sdr-tuner.pre-consolidation.tgz` and `*.prev`; .83
+`/root/scanner-compute.pre-consolidation.tgz`; .86 `/root/docker-compose.yml.pre-review`;
+.89 `/root/comics.pre-review.tgz`; p24 `/etc/default/readsb.pre-review`.
+
+**Not exercised:** talkgroup CSV import; rf-inventory `/api/commit` (pushes to GitHub);
+`fm_multi.py` on air (FM is in single mode); 978 UAT end to end (no UAT aircraft at the
+time). op25's console bind to 127.0.0.1 is on disk and applies at op25's next restart.
+
+**Open:**
+
+1. Radio page needs a 16 s burst — find the player-side cause, then lower FM to 64 KB.
+2. `radio-auth.py plan` fails: `outpost 'NPM Forward' not found`. Until fixed the auth tool
+   cannot run; when it does, its next apply/harden adds `more_clear_input_headers
+   'X-Real-IP';` to all 12 hosts for the first time.
+3. `/fm-duck.mp3` leaves Icecast in ~0.9 s blocks (the relay itself, not NPM); no baseline
+   from before the rollout.
+4. Stale pre-consolidation files on thebeast (the sync never deletes); 31 root-owned files
+   in .87's images directory; `mnt-unraid.mount` failed on weather2 (older than this work).
+5. Favicons: `acars`, `ais`, `scanner` icons added to homelab-monitor's
+   `npmplus/favicons` (committed there, `9ac9899`); the `ais` and `scanner` NPM hosts are
+   disabled, so only `acars` shows.
+
 ## 2026-12-16 / 12-17 — GOES dark ~36 h: SMArTee unopenable (blank USB strings); a USB reset cured it
 
 **Symptom:** `goes.rg2.io` headline stuck at 12-16 08:00 CST; goes-watch alerting on
