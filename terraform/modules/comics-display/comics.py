@@ -123,6 +123,13 @@ MAX_REDIRECTS = 5
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _ALLOWED_PALETTES = frozenset({"auto", "color", "mono"})
 _ALLOWED_MODES = frozenset({"random", "latest"})
+# Hostnames exempt from the public-address rule: our own sites resolve to the
+# reverse proxy's private address from inside the LAN (split DNS), so a source
+# such as an image served by another rg2.io host would otherwise be refused.
+# Exact hostnames only, comma-separated; scheme/credential checks still apply.
+FETCH_ALLOW_HOSTS = frozenset(
+    h.strip().lower().rstrip(".")
+    for h in os.environ.get("COMICS_FETCH_ALLOW_HOSTS", "").split(",") if h.strip())
 
 
 def _validate_public_url(url):
@@ -139,6 +146,8 @@ def _validate_public_url(url):
         raise ValueError("url must use http:// or https://")
     if parts.username is not None or parts.password is not None:
         raise ValueError("url credentials are not allowed")
+    if parts.hostname.lower().rstrip(".") in FETCH_ALLOW_HOSTS:
+        return s
     port = parts.port or (443 if parts.scheme == "https" else 80)
     try:
         infos = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
@@ -555,7 +564,7 @@ TRUSTED_NETS = tuple(
     if c.strip())
 # Reverse proxies allowed to assert X-Real-IP / X-authentik-*. Fail closed:
 # an empty list trusts NO proxy headers.
-DEFAULT_TRUSTED_PROXIES = "127.0.0.1/32,192.168.40.49/32"
+DEFAULT_TRUSTED_PROXIES = "127.0.0.1/32,192.168.40.47/32,192.168.40.48/32,192.168.40.49/32"
 TRUSTED_PROXIES = tuple(
     ipaddress.ip_network(c.strip())
     for c in os.environ.get("TRUSTED_PROXIES", DEFAULT_TRUSTED_PROXIES).split(",")
