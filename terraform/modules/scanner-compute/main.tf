@@ -27,7 +27,7 @@ module "ct" {
 
   disk_gb   = 16
   cores     = 2
-  memory_mb = 2048
+  memory_mb = 4096
   swap_mb   = 1024
 
   vmid           = var.vmid

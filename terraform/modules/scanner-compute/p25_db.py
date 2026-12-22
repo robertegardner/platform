@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS calls(
   path TEXT NOT NULL, transcript TEXT, attempts INTEGER NOT NULL DEFAULT 0,
   partial INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS calls_start ON calls(start_ts);
+CREATE INDEX IF NOT EXISTS calls_tgid_start ON calls(tgid, start_ts DESC);
 CREATE VIRTUAL TABLE IF NOT EXISTS calls_fts USING fts5(
   transcript, talkgroup, content='calls', content_rowid='id');
 CREATE TRIGGER IF NOT EXISTS calls_ai AFTER INSERT ON calls BEGIN
@@ -53,6 +54,7 @@ def connect(path=None, init=True):
     conn.execute("PRAGMA busy_timeout=10000")
     if init:
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
         conn.executescript(SCHEMA)
     return conn
 
