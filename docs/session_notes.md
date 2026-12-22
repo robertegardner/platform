@@ -70,7 +70,13 @@ time). op25's console bind to 127.0.0.1 is on disk and applies at op25's next re
 
 **Open:**
 
-1. Radio page needs a 16 s burst — find the player-side cause, then lower FM to 64 KB.
+1. Radio page needs a 16 s burst — CAUSE FOUND 12-22 (headless Chromium on the real page,
+   against a local relay that keeps only the newest 64 KB of the burst): the browser takes
+   ~4.6 s to start playing from a 64 KB burst, the page's stall watchdog (armed by the
+   `waiting` event every open fires) gave it 4 s, so it re-opened the stream just as audio
+   started — ~1 s of audio every 6 s, forever. At 256 KB playback starts in 0.7 s. Fix: a
+   connection that has not played yet gets 15 s. Patched page at 64 KB: one start, 180 s
+   continuous. Not yet deployed; FM is still 256 KB until it is.
 2. `radio-auth.py plan` fails: `outpost 'NPM Forward' not found`. Until fixed the auth tool
    cannot run; when it does, its next apply/harden adds `more_clear_input_headers
    'X-Real-IP';` to all 12 hosts for the first time.
