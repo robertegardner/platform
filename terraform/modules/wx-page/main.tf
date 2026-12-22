@@ -114,6 +114,7 @@ locals {
   provision_script = templatefile("${path.module}/provision-wx-page.sh.tpl", {
     librewxr_upstream = var.librewxr_upstream
     goes_upstream     = var.goes_upstream
+    alert_upstream    = var.alert_upstream
   })
 }
 
