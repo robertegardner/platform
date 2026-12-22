@@ -132,8 +132,9 @@ that say "radio repo" / "scanner repo" are history.
   off-LAN write needs `homelab-admin`, keyed on NPM's `X-Real-IP` (LAN reaches NPM
   hairpinned as **192.168.6.1**, trusted) + `X-authentik-groups`. Every app serves
   `GET /api/whoami`. .84 app.py was patched LIVE onto `stream-health-debug` (not
-  deployed from main); `*.pre-authz` backups on each host. Providers sit on BOTH
-  outposts — NPMplus's auth upstream is the **embedded** one (192.168.6.95:9443).
+  deployed from main); `*.pre-authz` backups on each host. Providers sit on the
+  **embedded** outpost only (192.168.6.95:9443, NPMplus's auth upstream) — the second "NPM Forward"
+  outpost was retired in Authentik and left `auth.json` on 2026-12-22.
   Gotcha: Authentik `core/applications/?slug=` list filter is unreliable — use the
   detail endpoint.
   All 12 hosts also strip client-forged `X-authentik-*` at NPM (`radio-auth.py
