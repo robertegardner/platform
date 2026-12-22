@@ -49,6 +49,10 @@ WXSAT_LIVE_PATH     = Path("/run/sdr-streams/wxsat_live.json")
 WXSAT_UPSTREAM      = os.environ.get("WXSAT_UPSTREAM", "").rstrip("/")
 
 SERVICE          = "sdr-fm@active"
+FM_MULTI_SERVICE = "fm-multi"
+FM_MULTI_API_URL = os.environ.get("FM_MULTI_API_URL", "http://127.0.0.1:8092").rstrip("/")
+FM_MODE_BIN      = "/usr/local/sbin/fm-mode"
+_FM_MULTI_MOUNT_RE = re.compile(r"^/fm-[a-z0-9_-]+\.mp3$")
 SCAN_FM_SERVICE  = "sdr-scan.service"
 SCAN_AM_SERVICE  = "sdr-am-scan.service"
 ICECAST_PASS     = os.environ.get("ICECAST_PASS", "")
@@ -178,8 +182,8 @@ def api_whoami():
 # Skip the high-frequency poll GETs so the debug feed shows commands, not noise.
 _DBG_SKIP = {"/api/status", "/api/now_playing", "/api/stack-state", "/api/debug-log",
              "/api/scan_status", "/api/rfi_status", "/api/art", "/api/scanner/status",
-             "/api/scanner/r2/state", "/api/stream-health", "/", "/dash", "/radio", "/wxsat",
-             "/api/whoami"}
+             "/api/scanner/r2/state", "/api/stream-health", "/api/fm-mode", "/", "/dash",
+             "/radio", "/wxsat", "/api/whoami"}
 
 
 @app.after_request
@@ -640,6 +644,58 @@ def _icecast_mounts() -> dict:
     return out
 
 
+@app.route("/api/fm-mode", methods=["GET", "POST"])
+def api_fm_mode():
+    """Inspect or switch dx-R2 FM mode (single <-> multi via ka9q radiod on .84)."""
+    if request.method == "GET":
+        fm_multi_active = is_active(FM_MULTI_SERVICE)
+        sdr_fm_active = is_active(SERVICE)
+        mode = (
+            "multi" if fm_multi_active == "active"
+            else ("single" if sdr_fm_active == "active" else "idle")
+        )
+        stations = []
+        if mode == "multi":
+            try:
+                r = requests.get(f"{FM_MULTI_API_URL}/api/stations", timeout=2)
+                if r.status_code == 200:
+                    data = r.json()
+                    if isinstance(data, dict):
+                        stations = data.get("stations", [])
+                    elif isinstance(data, list):
+                        stations = data
+            except (requests.RequestException, ValueError):
+                stations = []
+        return jsonify({
+            "mode": mode,
+            "fm_multi_active": fm_multi_active,
+            "sdr_fm_active": sdr_fm_active,
+            "stations": stations,
+        })
+
+    payload = request.get_json(silent=True) or {}
+    mode = str(payload.get("mode", "")).strip().lower()
+    if mode not in ("multi", "single"):
+        return jsonify({"ok": False, "error": "mode must be 'multi' or 'single'"}), 400
+    try:
+        res = subprocess.run(
+            ["sudo", FM_MODE_BIN, mode],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout or "fm-mode failed").strip()
+        return jsonify({"ok": False, "error": err}), 500
+    debug_event("radio", "fm-mode", mode, "ok")
+    return jsonify({
+        "ok": True,
+        "mode": mode,
+        "fm_multi_active": is_active(FM_MULTI_SERVICE),
+        "sdr_fm_active": is_active(SERVICE),
+    })
+
+
 @app.route("/api/stack-state")
 def api_stack_state():
     """Read-only aggregate of what's live across the whole stack: icecast mounts +
@@ -648,6 +704,9 @@ def api_stack_state():
     live = _icecast_mounts()
     freq, band, _hd, _sub = current_tune()
     src = _active_source()
+    fm_multi_on = is_active(FM_MULTI_SERVICE) == "active"
+    sdr_fm_on = is_active(SERVICE) == "active"
+    fm_mode = "multi" if fm_multi_on else ("single" if sdr_fm_on else "idle")
     # /ems.mp3 stays published via liquidsoap mksafe even when op25 isn't decoding,
     # so it's the R2's FALLBACK; /wx.mp3 + /scanner-atc.mp3 are only live when their
     # service actually holds the single-tuner R2. (True P25-decode state — vs an
@@ -676,10 +735,25 @@ def api_stack_state():
             e["antenna"] = current_antenna()
             e["device"] = "hf-plus" if (band == "am" and src == "hf-plus") else "dx-r2"
         streams.append(e)
-    fm_on_dxr2 = "/fm.mp3" in live and not (band == "am" and src == "hf-plus")
+    for mount in sorted(live):
+        if _FM_MULTI_MOUNT_RE.match(mount):
+            m = live[mount]
+            streams.append({
+                "id": mount[1:-4],
+                "band": "fm",
+                "mount": mount,
+                "device": "dx-r2",
+                "live": True,
+                "multi": True,
+                "listeners": m.get("listeners", 0),
+                "title": m.get("title", ""),
+            })
+    am_on_hfplus = (band == "am" and src == "hf-plus")
+    fm_on_dxr2 = fm_multi_on or ("/fm.mp3" in live and not am_on_hfplus)
+    dxr2_role = "fm-multi" if (fm_multi_on and not am_on_hfplus) else ((band or "fm") if fm_on_dxr2 else "idle")
     devices = {
-        "dx-r2":   {"role": (band or "fm") if fm_on_dxr2 else "idle", "busy": fm_on_dxr2},
-        "hf-plus": {"role": "am" if (band == "am" and src == "hf-plus" and "/fm.mp3" in live) else "idle"},
+        "dx-r2":   {"role": dxr2_role, "busy": fm_on_dxr2},
+        "hf-plus": {"role": "am" if (am_on_hfplus and "/fm.mp3" in live) else "idle"},
         "r2":      {"role": r2_role, "preemptible": ["p25", "atc"]},
     }
     # Emit transitions to the debug log so the attic-side effects (mounts going
@@ -691,7 +765,7 @@ def api_stack_state():
         if _dbg_last_state.get(k, v) != v:
             debug_event("stack", f"{k}: {_dbg_last_state[k]} → {v}")
         _dbg_last_state[k] = v
-    return jsonify({"streams": streams, "devices": devices, "icecast_ok": bool(live)})
+    return jsonify({"streams": streams, "devices": devices, "icecast_ok": bool(live), "fm_mode": fm_mode})
 
 
 @app.route("/dash")
