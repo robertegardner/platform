@@ -4,12 +4,32 @@ The acquisition + distribution tier of the SDR homelab. The Pi acquires raw
 samples and serves them on the network; the rack does all DSP and serves all
 streams. Authoritative design lives in `docs/` — read
 `docs/PLATFORM_V2_ARCHITECTURE.md` and `docs/deployment_notes.md` before changing
-anything (`docs/session_notes.md` is the quick "where were we" log). Compute
-lives in the sibling repos `radio` (v2) and `scanner` (v2); this repo owns the
-device registry, the source/mount contracts, and the Terraform that stands the
-whole thing up.
+anything (`docs/session_notes.md` is the quick "where were we" log). Since
+2026-12-21 this is the ONE repo: the radio and scanner compute apps live here
+(`terraform/modules/{radio-compute,scanner-compute}/app/`) beside the device
+registry, the source/mount contracts, and the Terraform that stands the whole
+thing up. The old `radio` and `scanner` repos are ARCHIVED - older notes below
+that say "radio repo" / "scanner repo" are history.
 
 ## Current state (2026-11-17: Meteor DECOMMISSIONED; AIS paused / not running; P25 live talkgroup filter LIVE; full V2 platform otherwise LIVE)
+
+- **2026-12-21: single-stack consolidation + security review ROLLED OUT to every host**
+  (PRs #98, #100, #102, #103, #106, #107; `docs/session_notes.md` 2026-12-21). What changed
+  for anyone working here:
+  - **App code deploys from this repo:** `make deploy-radio` (.84 `/opt/sdr-tuner`) and
+    `make deploy-scanner` (.83 `scanner_api.py` + `transcribe.py`). No checkout on the LXCs,
+    no `deploy.sh`.
+  - **sdr-tuner runs under Gunicorn** (1 worker, 4 threads) on .84.
+  - **Write guards fail closed on a proxy trust list.** NPMplus is an HA pair - backends see
+    **192.168.40.47 / .48**, never the .49 VIP - so `TRUSTED_PROXIES` in each write app's env
+    file names both nodes (and .84 for the `/api/scanner` gateway). A new write app or a
+    third NPM node needs the list updated, or LAN writes get refused.
+  - **Writes must be JSON** (`Content-Type: application/json`, else 415) - the CSRF gate.
+  - **Services run as their own users** (dashboard, goes, rfinv, comics; webcam fetch as
+    www-data) and the acquisition hosts carry an nftables `sdr_guard` (source ports open to
+    the Server VLAN + tailnet only); adsb-feeder has the same on its ingest ports.
+  - **.83 and .85 are 4 GB.**
+  - **Icecast burst:** voice mounts 8 KB, **FM mounts stay 256 KB** - see Known gotchas.
 
 - **2026-11-17: Meteor LRPT is DECOMMISSIONED (owner) — not paused; do not resume it.** Every
   Meteor / wxsat / ORBCOMM note further down is history. The registry seat `nooelec-wx` is
@@ -290,7 +310,8 @@ whole thing up.
 Name-resolution quirks (codeserver): use **`radio.srvr` = 192.168.6.18** (bare
 `radio`/`pi-attic` don't resolve); **thebeast only by IP** (192.168.6.163).
 **`wol.srvr` (192.168.6.24) is a DIFFERENT, unrelated Pi 4** — an ARP/OUI sweep
-finds it first; never provision it. NPMplus = 192.168.40.49, DMZ VLAN 40 since 2026-10-04 (manual LXC, not
+finds it first; never provision it. NPMplus = 192.168.40.49 (the VIP of an HA pair: .47 primary, .48 standby, synced
+primary → standby every 5 min; write to the VIP/primary only), DMZ VLAN 40 since 2026-10-04 (manual LXC, not
 Terraform-managed). Ship the tree to thebeast with
 `rsync -az terraform tools docs deploy@192.168.6.163:/home/deploy/platform/`.
 LXC SSH goes through thebeast (`ssh deploy@163 'ssh -i ~/.ssh/id_rsa_homelab
@@ -371,8 +392,16 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   module needs a target line there. Timers only count when their unit file is under
   `/etc/systemd/system` and they are active, so pausing a service never alerts.
 - **Two cadences.** Infra / deps / units / container specs → `taint` + `apply`.
-  Fast app-code iteration → SSH into the LXC, `git pull` + the repo's own
-  `deploy.sh` (rsync + restart). Don't `terraform apply` per code change.
+  Fast app-code iteration → `make deploy-radio` / `make deploy-scanner` from this repo
+  (`tools/deploy-{radio,scanner}.sh`: tar over SSH through thebeast, install, restart the
+  UI/API only - the FM chain and op25 keep running). Don't `terraform apply` per code change.
+- **`module.pi_weather` needs `weather_cutover = true`** (in thebeast's tfvars since
+  2026-12-21). The variable defaults to false, and the provisioner's STAGED branch stops +
+  disables `litestream-replicate` on weather2 - a plain apply did exactly that on 12-21.
+  The plan output must say `cutover=true`.
+- **A moved disk does not rebuild a container:** `modules/lxc` ignores
+  `disk[0].datastore_id` (902/904 were moved local-lvm → zfs-replicated and the provider
+  wanted destroy + create, PR #106).
 
 ## Hard rules
 
@@ -550,11 +579,20 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
 - **Retired, do not reintroduce:** the wxsat skip-when-listening gate (Meteor is
   on its own RTL v4 — no contention), the scanner's satellite-preemption job
   (Meteor is radio-domain now), and any RF/GPIO antenna switch.
+- **`/fm.mp3` and `/fm-duck.mp3` keep a 256 KB Icecast burst** (hand-set in the live
+  `icecast.xml` on .82; the template's 64 KB is NOT live). At 64 KB (~4 s head start)
+  `radio.rg2.io/radio` stutters - twice on 2026-12-21, the second time with NPM buffering
+  already off and server delivery measured clean, so the cause is in the page's player
+  (Web Audio viz/duck + stall watchdog) and is not found. Don't lower it until it is.
+  Voice mounts run 8 KB. A re-rendered `icecast.xml` would bring 64 KB back.
 - **NPM must not buffer live audio.** NPMplus's default proxy buffering flushes ~50 KB
   blocks: fine at FM bitrates (~1 s), but 32-48 kbps mounts arrive in 5-12 s bursts and
   the browser underruns (counter freezes, audio resumes where it left off — looks like
   source trouble, isn't). Put `proxy_buffering off; proxy_request_buffering off;` in the
-  advanced_config of EVERY NPM host that proxies a stream (icecast.rg2.io has it). A 20 s
+  advanced_config of EVERY NPM host that proxies a stream (icecast.rg2.io, fm.rg2.io and -
+  since 2026-12-21 - radio.rg2.io host 38, whose `/fm.mp3` location is what `/radio` plays,
+  have it; `radio-auth.py` adds it to any host with `proxy_paths`, PR #107). NPMplus
+  location objects have no nginx field - it must go in the HOST's advanced_config. A 20 s
   `curl` byte count passes on a bursty path — measure per-chunk arrival gaps instead.
 - **Icecast is rack-side** (`distribution`, 192.168.6.82) but **`icecast.rg2.io`
   still proxies to the Pi** until the per-domain cutover (runbook in

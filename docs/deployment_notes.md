@@ -89,16 +89,20 @@ unloaded).
 
 ## Two deploy cadences
 
-Terraform owns the slow/structural layer; the repos' own `deploy.sh` owns fast
-app iteration — they don't fight:
+Terraform owns the slow/structural layer; `make deploy-*` owns fast app
+iteration — they don't fight. (Since 2026-12-21 the app code lives in this repo;
+the `radio` and `scanner` repos are archived and nothing is checked out on the
+LXCs.)
 
 - **Infra / deps / units / container specs** → `terraform taint
   'module.radio_compute.null_resource.provision' && terraform apply` (on
   thebeast). Re-provisions one target without disturbing the others.
-- **App code iteration** → SSH into the LXC, `git pull` + the repo's existing
-  `deploy.sh` (rsync + restart). No full `terraform apply` per code change —
-  preserves the live-test loop. The container already has the checkout from
-  provisioning.
+- **App code iteration** → from codeserver: `make deploy-radio`
+  (`terraform/modules/radio-compute/app/` → .84 `/opt/sdr-tuner`, restarts the
+  tuner UI; `sdr-fm@active` / `fm-multi` keep running) or `make deploy-scanner`
+  (`terraform/modules/scanner-compute/app/` → .83, restarts scanner-api and
+  scanner-transcribe; op25 keeps running). Both go through thebeast as the SSH
+  jump. No `terraform apply` per code change.
 
 ## Module dependencies (deliberately loose)
 
