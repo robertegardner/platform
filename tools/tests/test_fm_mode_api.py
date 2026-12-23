@@ -84,8 +84,9 @@ def test_stack_state_reports_fm_multi(monkeypatch) -> None:
         "_icecast_mounts",
         lambda: {
             "/fm.mp3": {"listeners": 1, "title": "Main"},
-            "/fm-993.mp3": {"listeners": 2, "title": "KZIM"},
-            "/fm-1007.mp3": {"listeners": 0, "title": "KBDZ"},
+            "/fm-99_3.mp3": {"listeners": 2, "title": "KZIM"},
+            "/fm-100_7.mp3": {"listeners": 0, "title": "KBDZ"},
+            "/fm-duck.mp3": {"listeners": 1, "title": "Main"},
         },
     )
     monkeypatch.setattr(mod, "current_tune", lambda: ("99.3", "fm", False, 0))
@@ -99,8 +100,10 @@ def test_stack_state_reports_fm_multi(monkeypatch) -> None:
     assert data["fm_mode"] == "multi"
     assert data["devices"]["dx-r2"] == {"role": "fm-multi", "busy": True}
     mounts = {s["mount"]: s for s in data["streams"]}
-    assert "/fm-993.mp3" in mounts and mounts["/fm-993.mp3"]["multi"] is True
-    assert "/fm-1007.mp3" in mounts and mounts["/fm-1007.mp3"]["listeners"] == 0
+    assert "/fm-99_3.mp3" in mounts and mounts["/fm-99_3.mp3"]["multi"] is True
+    assert "/fm-100_7.mp3" in mounts and mounts["/fm-100_7.mp3"]["listeners"] == 0
+    # the talk-ducked relay is not a station
+    assert "/fm-duck.mp3" not in mounts
 
 
 def test_sudoers_grants_exactly_the_two_modes() -> None:

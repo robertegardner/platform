@@ -52,7 +52,9 @@ SERVICE          = "sdr-fm@active"
 FM_MULTI_SERVICE = "fm-multi"
 FM_MULTI_API_URL = os.environ.get("FM_MULTI_API_URL", "http://127.0.0.1:8092").rstrip("/")
 FM_MODE_BIN      = "/usr/local/sbin/fm-mode"
-_FM_MULTI_MOUNT_RE = re.compile(r"^/fm-[a-z0-9_-]+\.mp3$")
+# fm_multi.py names a side station /fm-<MHz with _ for the point>.mp3 (/fm-99_3.mp3).
+# Anything looser also matches /fm-duck.mp3, which is always on air.
+_FM_MULTI_MOUNT_RE = re.compile(r"^/fm-\d{2,3}_\d\.mp3$")
 SCAN_FM_SERVICE  = "sdr-scan.service"
 SCAN_AM_SERVICE  = "sdr-am-scan.service"
 ICECAST_PASS     = os.environ.get("ICECAST_PASS", "")
