@@ -29,14 +29,27 @@ import time
 
 import numpy as np
 
-SR = 44100
-HOP = 2048                      # samples per analysis/gain block (~46 ms, ~21.5 fps)
+SR = 48000
+CHANNELS = 2
+BITRATE = os.environ.get("FM_DUCK_BITRATE", "192k")
+HOP = 2048                      # samples per analysis/gain block (~42.7 ms, ~23.4 fps)
 
 # --- classifier tuning (v2 — keep in sync with radio.html + Android) --------
-FRAMES = 160                    # ~7.4 s long window (duck decision)
-SHORT_FRAMES = 60               # ~2.8 s short window (recovery decision)
-MIN_FRAMES = 80                 # ~3.7 s before the first verdict
-EVAL_EVERY = 8                  # re-score ~2.7x/s
+# The windows were calibrated in FRAMES at 44.1 kHz (46.4 ms each). They are durations,
+# so they are scaled to the current frame rate - a sample-rate change must not shorten them.
+_CAL_FPS = 44100 / 2048
+
+
+def _frames(n_at_calibration):
+    return max(1, round(n_at_calibration * (SR / HOP) / _CAL_FPS))
+
+
+FRAMES = _frames(160)           # ~7.4 s long window (duck decision)
+SHORT_FRAMES = _frames(60)      # ~2.8 s short window (recovery decision)
+MIN_FRAMES = _frames(80)        # ~3.7 s before the first verdict
+EVAL_EVERY = _frames(8)         # re-score ~2.7x/s
+BEAT_LAG_MIN = _frames(5)       # 0.23 s
+BEAT_LAG_END = _frames(17) + 1  # 0.79 s (exclusive)
 W_BEAT, W_HF, W_STEADY = 0.50, 0.30, 0.20
 # HF/CV scales are SERVER-calibrated against linear-PCM rfft magnitudes —
 # the client constants (8-bit / dB-mapped FFTs) do not transfer. Probe data
@@ -75,11 +88,11 @@ class Classifier:
         n = len(b)
 
         # Beat: normalized autocorrelation peak of the bass envelope,
-        # 0.25-0.8 s lags (frame period ~46 ms -> lags 5..17).
+        # 0.25-0.8 s lags (BEAT_LAG_MIN..BEAT_LAG_END, scaled to the frame rate).
         x = b - b.mean()
         r0 = float((x * x).sum()) + 1e-9
         beat = 0.0
-        for lag in range(5, min(18, n - 8)):
+        for lag in range(BEAT_LAG_MIN, min(BEAT_LAG_END, n - 8)):
             beat = max(beat, float((x[:-lag] * x[lag:]).sum()) / r0)
         beat = min(1.0, max(0.0, beat))
 
@@ -143,19 +156,33 @@ def write_state(state, score):
         pass  # /run dir missing (manual run) — marker feature just stays off
 
 
+def apply_gain(samples, gain, target, ramp_s):
+    """Apply smooth per-frame gain across all channels without mixing L/R."""
+    if gain != target:
+        step = (1.0 - DUCK_VOL) * (samples.shape[0] / SR) / ramp_s
+        end = gain + max(-step, min(step, target - gain))
+        env = np.linspace(gain, end, samples.shape[0], dtype=np.float32)
+        if samples.ndim == 2:
+            env = env[:, None]
+        return samples * env, end
+    if gain != 1.0:
+        return samples * gain, gain
+    return samples, gain
+
+
 def main():
     source_url = os.environ["SOURCE_URL"]
     mount_url = os.environ["MOUNT_URL"]
 
     dec = subprocess.Popen(
         ["ffmpeg", "-hide_banner", "-loglevel", "error",
-         "-i", source_url, "-f", "f32le", "-ac", "1", "-ar", str(SR), "pipe:1"],
+         "-i", source_url, "-f", "f32le", "-ac", str(CHANNELS), "-ar", str(SR), "pipe:1"],
         stdout=subprocess.PIPE,
     )
     enc = subprocess.Popen(
         ["ffmpeg", "-hide_banner", "-loglevel", "error",
-         "-f", "f32le", "-ac", "1", "-ar", str(SR), "-i", "pipe:0",
-         "-c:a", "libmp3lame", "-b:a", "128k",
+         "-f", "f32le", "-ac", str(CHANNELS), "-ar", str(SR), "-i", "pipe:0",
+         "-c:a", "libmp3lame", "-b:a", BITRATE,
          "-content_type", "audio/mpeg", "-ice_name", "FM (talk-ducked)",
          "-f", "mp3", mount_url],
         stdin=subprocess.PIPE,
@@ -165,30 +192,33 @@ def main():
     window = np.hanning(HOP).astype(np.float32)
     gain = 1.0
     last_beat = time.monotonic()
+    frame_bytes = HOP * CHANNELS * 4
     write_state(cls.state, cls.score)
-    print("fm-duck: relaying %s -> /fm-duck.mp3" % source_url, flush=True)
+    print("fm-duck: relaying %s -> /fm-duck.mp3 (%d Hz, %d ch, %s)" % (source_url, SR, CHANNELS, BITRATE), flush=True)
 
     try:
         while True:
-            buf = dec.stdout.read(HOP * 4)
-            if len(buf) < HOP * 4:
+            buf = dec.stdout.read(frame_bytes)
+            if len(buf) < frame_bytes:
                 print("fm-duck: source ended (tune/restart upstream?) — exiting for restart", flush=True)
                 break
 
-            x = np.frombuffer(buf, dtype=np.float32)
-            if cls.add(np.abs(np.fft.rfft(x * window))):
+            x = np.frombuffer(buf, dtype=np.float32).reshape(HOP, CHANNELS)
+            mono = 0.5 * (x[:, 0] + x[:, 1])
+            if cls.add(np.abs(np.fft.rfft(mono * window))):
                 write_state(cls.state, cls.score)
                 print("fm-duck: %s (score %.2f)" % (cls.state, cls.score), flush=True)
 
             target = DUCK_VOL if cls.state == "talk" else 1.0
+            ramp = DUCK_RAMP_S if target < gain else UNDUCK_RAMP_S
             if gain != target:
-                ramp = DUCK_RAMP_S if target < gain else UNDUCK_RAMP_S
-                step = (1.0 - DUCK_VOL) * (HOP / SR) / ramp
-                end = gain + max(-step, min(step, target - gain))
-                enc.stdin.write((x * np.linspace(gain, end, HOP, dtype=np.float32)).tobytes())
-                gain = end
+                out, gain = apply_gain(x, gain, target, ramp)
+                enc.stdin.write(out.tobytes())
+            elif gain != 1.0:
+                out, gain = apply_gain(x, gain, target, ramp)
+                enc.stdin.write(out.tobytes())
             else:
-                enc.stdin.write((x * gain).tobytes() if gain != 1.0 else buf)
+                enc.stdin.write(buf)
 
             now = time.monotonic()
             if now - last_beat > 60:
