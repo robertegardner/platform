@@ -34,6 +34,7 @@ import re
 import socket
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from html import unescape
@@ -123,6 +124,15 @@ MAX_FETCH_BYTES = 20 << 20  # 20 MB cap on fetched pages/images
 # pixel before the picture can be shrunk, and the LXC has 512 MB: 24 MP peaks
 # near 150 MB. Checked from the header, so an oversized file is never decoded.
 MAX_SOURCE_PIXELS = int(os.environ.get("COMICS_MAX_SOURCE_PIXELS", "24000000"))
+# A failing source is retried after 1, 2, 4 ... minutes, at most this often.
+# (It used to be every 30 s for as long as the site refused.)
+RETRY_MIN_SEC = 60
+RETRY_MAX_SEC = int(os.environ.get("COMICS_RETRY_MAX_SEC", "1800"))
+
+
+def _retry_delay(fails):
+    """Seconds to wait after the fails-th consecutive failure (1-based)."""
+    return min(RETRY_MAX_SEC, RETRY_MIN_SEC * (2 ** max(0, min(fails, 16) - 1)))
 MAX_REDIRECTS = 5
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _ALLOWED_PALETTES = frozenset({"auto", "color", "mono"})
@@ -178,6 +188,12 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+# ONE opener for the life of the process. Building one per request also built
+# a TLS context (the whole CA store) per request, and each discarded opener is
+# a reference cycle that only the cycle collector frees.
+_OPENER = urllib.request.build_opener(_SafeRedirectHandler)
+
+
 def _http_get(url, as_json=False):
     """GET url (public http(s) only, size-bounded). Returns bytes (or parsed JSON)."""
     url = _validate_public_url(url)
@@ -197,9 +213,16 @@ def _http_get(url, as_json=False):
         "Sec-Fetch-Site": "none",
         "Upgrade-Insecure-Requests": "1",
     })
-    opener = urllib.request.build_opener(_SafeRedirectHandler)
-    with opener.open(req, timeout=TIMEOUT) as r:
-        data = r.read(MAX_FETCH_BYTES + 1)
+    try:
+        with _OPENER.open(req, timeout=TIMEOUT) as r:
+            data = r.read(MAX_FETCH_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        # An HTTPError IS the response and holds its socket. Nothing closed it,
+        # so every refused fetch (gocomics 403s for hours at a time) left a
+        # connection in CLOSE-WAIT: 52 of them and 200 MB within half an hour.
+        code, reason = e.code, e.reason
+        e.close()
+        raise OSError("HTTP Error %s: %s" % (code, reason)) from None
     if len(data) > MAX_FETCH_BYTES:
         raise ValueError("response exceeds size limit")
     if as_json:
@@ -489,8 +512,13 @@ def fetch_source(src, force=False):
         m = _META.get(sid, {})
         fresh = (not force and m.get("ok") and _has_frame(sid)
                  and _now() - m.get("fetched_at", 0) < REFRESH_SEC)
+        fails = m.get("fails", 0)
+        waiting = (not force and not m.get("ok") and fails
+                   and _now() - m.get("fetched_at", 0) < _retry_delay(fails))
     if fresh:
         return True
+    if waiting:
+        return False
     fetcher = FETCHERS.get(src["type"])
     if not fetcher:
         with _LOCK:
@@ -512,7 +540,7 @@ def fetch_source(src, force=False):
     except Exception as e:  # noqa: BLE001 — any scrape/render failure
         with _LOCK:
             _META[sid] = {"ok": False, "error": str(e)[:300],
-                          "fetched_at": _now(),
+                          "fetched_at": _now(), "fails": fails + 1,
                           "had_frame": _has_frame(sid)}
         return False
 

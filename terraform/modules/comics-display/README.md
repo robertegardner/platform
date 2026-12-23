@@ -99,6 +99,7 @@ board-independent). Alternatively the same `/next.png` endpoint works as a TRMNL
 | `COMICS_AUTO_ADVANCE_SEC` | 0 | wall-clock preview auto-advance; 0 = device-driven only |
 | `COMICS_TZ` | America/Chicago | local tz used to pick "today" for GoComics |
 | `COMICS_MAX_SOURCE_PIXELS` | 24000000 | largest source image that is decoded; a bigger one fails that fetch (the old frame stays) |
+| `COMICS_RETRY_MAX_SEC` | 1800 | longest wait between retries of a failing source (1, 2, 4 ... minutes up to this) |
 
 Source add/drop/enable is done in the **web UI**, not this file — `sources.json`
 lives in the data dir and survives a re-apply.
