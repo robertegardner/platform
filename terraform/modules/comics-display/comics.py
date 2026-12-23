@@ -119,6 +119,10 @@ def _local_now():
 
 
 MAX_FETCH_BYTES = 20 << 20  # 20 MB cap on fetched pages/images
+# Largest source image render() will decode. Decoding costs 1-4 bytes per
+# pixel before the picture can be shrunk, and the LXC has 512 MB: 24 MP peaks
+# near 150 MB. Checked from the header, so an oversized file is never decoded.
+MAX_SOURCE_PIXELS = int(os.environ.get("COMICS_MAX_SOURCE_PIXELS", "24000000"))
 MAX_REDIRECTS = 5
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _ALLOWED_PALETTES = frozenset({"auto", "color", "mono"})
@@ -385,22 +389,12 @@ def render(raw_bytes, palette_mode="auto", caption=None):
     black-on-white under the artwork (Far Side jokes live in the caption text —
     the scraped image is art-only).
     """
-    src = Image.open(io.BytesIO(raw_bytes))
-    # Flatten transparency onto paper white.
-    if src.mode in ("RGBA", "LA", "P"):
-        src = src.convert("RGBA")
-        flat = Image.new("RGBA", src.size, (255, 255, 255, 255))
-        flat.alpha_composite(src)
-        src = flat.convert("RGB")
-    else:
-        src = src.convert("RGB")
+    src = Image.open(io.BytesIO(raw_bytes))  # header only: nothing decoded yet
+    if src.width * src.height > MAX_SOURCE_PIXELS:
+        raise ValueError("source image too large: %dx%d (limit %d MP)" % (
+            src.width, src.height, MAX_SOURCE_PIXELS // 1000000))
 
-    mode = palette_mode
-    if mode == "auto":
-        mode = "mono" if _mean_saturation(src) < 18 else "color"
-    palette = MONO_PALETTE if mode == "mono" else E6_PALETTE
-
-    # Fit within the panel, letterbox the rest on white.
+    # Caption layout first: it decides how much height the artwork gets.
     canvas = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(canvas)
     strip_h = 0
@@ -410,8 +404,32 @@ def render(raw_bytes, palette_mode="auto", caption=None):
         lines = _wrap_caption(draw, caption, font, W - 32)
         line_h = 26
         strip_h = len(lines) * line_h + 10
-    fitted = src.copy()
-    fitted.thumbnail((W, H - strip_h), Image.LANCZOS)
+    box = (W, H - strip_h)
+
+    # Shrink to the panel BEFORE anything that copies the picture. A full-size
+    # RGBA copy plus a white backdrop plus a working copy cost ~12 bytes per
+    # source pixel (760 MB for a 63 MP comic in a 512 MB container); this way
+    # the peak is the decoded image plus one converted copy. thumbnail() on a
+    # not-yet-decoded JPEG also has it decoded at a reduced scale.
+    if src.mode in ("RGBA", "LA", "PA") or "transparency" in src.info:
+        src = src.convert("RGBA")
+        src.thumbnail(box, Image.LANCZOS)
+        # Flatten transparency onto paper white (panel-sized by now).
+        flat = Image.new("RGBA", src.size, (255, 255, 255, 255))
+        flat.alpha_composite(src)
+        fitted = flat.convert("RGB")
+    else:
+        if src.mode != "RGB":
+            src = src.convert("RGB")
+        src.thumbnail(box, Image.LANCZOS)
+        fitted = src
+
+    mode = palette_mode
+    if mode == "auto":
+        mode = "mono" if _mean_saturation(fitted) < 18 else "color"
+    palette = MONO_PALETTE if mode == "mono" else E6_PALETTE
+
+    # Letterbox on white.
     canvas.paste(fitted, ((W - fitted.width) // 2, (H - strip_h - fitted.height) // 2))
     y = H - strip_h + 4
     for ln in lines:
