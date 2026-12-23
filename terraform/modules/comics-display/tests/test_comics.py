@@ -245,5 +245,78 @@ class RenderMemoryBounds(unittest.TestCase):
                          (255, 255, 255))
 
 
+class FetchLeakAndBackoff(unittest.TestCase):
+    """A refused fetch must not leak its connection, nor be retried every 30 s."""
+
+    def setUp(self):
+        self._meta = dict(comics._META)
+        comics._META.clear()
+
+    def tearDown(self):
+        comics._META.clear()
+        comics._META.update(self._meta)
+
+    def test_http_error_response_is_closed(self):
+        import urllib.error
+        fp = mock.Mock()
+        err = urllib.error.HTTPError("https://example.com/x", 403, "Forbidden", Message(), fp)
+        with mock.patch.object(comics, "_validate_public_url", side_effect=lambda u: u), \
+                mock.patch.object(comics._OPENER, "open", side_effect=err):
+            with self.assertRaises(OSError) as cm:
+                comics._http_get("https://example.com/x")
+        fp.close.assert_called()
+        self.assertEqual(str(cm.exception), "HTTP Error 403: Forbidden")
+        self.assertNotIsInstance(cm.exception, urllib.error.HTTPError)
+
+    def test_no_opener_is_built_per_request(self):
+        resp = mock.MagicMock()
+        resp.__enter__.return_value.read.return_value = b"ok"
+        with mock.patch.object(comics, "_validate_public_url", side_effect=lambda u: u), \
+                mock.patch.object(comics._OPENER, "open", return_value=resp), \
+                mock.patch.object(comics.urllib.request, "build_opener",
+                                  side_effect=AssertionError("built an opener")):
+            self.assertEqual(comics._http_get("https://example.com/x"), b"ok")
+
+    def test_retry_delay_doubles_up_to_the_cap(self):
+        self.assertEqual([comics._retry_delay(n) for n in (1, 2, 3, 4)], [60, 120, 240, 480])
+        self.assertEqual(comics._retry_delay(50), comics.RETRY_MAX_SEC)
+
+    def test_failing_source_backs_off_and_force_overrides(self):
+        calls = []
+
+        def boom(src):
+            calls.append(1)
+            raise OSError("HTTP Error 403: Forbidden")
+
+        src = {"id": "t-backoff", "type": "boom"}
+        clock = [1000000]
+        with mock.patch.dict(comics.FETCHERS, {"boom": boom}), \
+                mock.patch.object(comics, "_now", side_effect=lambda: clock[0]), \
+                mock.patch.object(comics, "_has_frame", return_value=False):
+            self.assertFalse(comics.fetch_source(src))           # first failure
+            for _ in range(5):                                   # the 30 s loop
+                clock[0] += 10
+                self.assertFalse(comics.fetch_source(src))
+            self.assertEqual(len(calls), 1)
+            clock[0] += 10                                       # 60 s after it
+            comics.fetch_source(src)
+            self.assertEqual(len(calls), 2)
+            clock[0] += 100                                      # < 120 s
+            comics.fetch_source(src)
+            self.assertEqual(len(calls), 2)
+            comics.fetch_source(src, force=True)                 # the UI button
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(comics._META["t-backoff"]["fails"], 3)
+
+    def test_success_clears_the_failure_count(self):
+        src = {"id": "t-recover", "type": "fine"}
+        comics._META["t-recover"] = {"ok": False, "fails": 7, "fetched_at": 0}
+        with mock.patch.dict(comics.FETCHERS, {"fine": lambda s: (b"raw", "u")}), \
+                mock.patch.object(comics, "render", return_value=(b"p", b"b", "mono")), \
+                mock.patch.object(comics, "_atomic_write"):
+            self.assertTrue(comics.fetch_source(src))
+        self.assertNotIn("fails", comics._META["t-recover"])
+
+
 if __name__ == "__main__":
     unittest.main()
