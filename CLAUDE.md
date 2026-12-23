@@ -29,7 +29,7 @@ that say "radio repo" / "scanner repo" are history.
     www-data) and the acquisition hosts carry an nftables `sdr_guard` (source ports open to
     the Server VLAN + tailnet only); adsb-feeder has the same on its ingest ports.
   - **.83 and .85 are 4 GB.**
-  - **Icecast burst:** voice mounts 8 KB, **FM mounts stay 256 KB** - see Known gotchas.
+  - **Icecast burst:** voice mounts 8 KB, FM mounts 64 KB (since 2026-12-22) - see Known gotchas.
 
 - **2026-11-17: Meteor LRPT is DECOMMISSIONED (owner) — not paused; do not resume it.** Every
   Meteor / wxsat / ORBCOMM note further down is history. The registry seat `nooelec-wx` is
@@ -580,12 +580,16 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
 - **Retired, do not reintroduce:** the wxsat skip-when-listening gate (Meteor is
   on its own RTL v4 — no contention), the scanner's satellite-preemption job
   (Meteor is radio-domain now), and any RF/GPIO antenna switch.
-- **`/fm.mp3` and `/fm-duck.mp3` keep a 256 KB Icecast burst** (hand-set in the live
-  `icecast.xml` on .82; the template's 64 KB is NOT live). At 64 KB (~4 s head start)
-  `radio.rg2.io/radio` stutters - twice on 2026-12-21, the second time with NPM buffering
-  already off and server delivery measured clean, so the cause is in the page's player
-  (Web Audio viz/duck + stall watchdog) and is not found. Don't lower it until it is.
-  Voice mounts run 8 KB. A re-rendered `icecast.xml` would bring 64 KB back.
+- **`/fm.mp3` and `/fm-duck.mp3` run a 64 KB Icecast burst** (~4 s head start; set by hand
+  in the live `icecast.xml` on .82 on 2026-12-22, matching the template; voice mounts 8 KB).
+  At 64 KB a browser takes ~5 s to start playing, and that is why `radio.rg2.io/radio`
+  stuttered on 12-21/22: the page's stall watchdog allowed 4 s and re-opened the stream just
+  as audio began, every 6 s. Fixed in `radio.html` (PR #110): a connection that has not
+  played yet gets `START_GRACE_MS` (15 s); only a mid-stream stall gets 4 s. **Any page that
+  plays these mounts with its own stall/reconnect timer needs the same allowance.** A tab
+  loaded before a page fix keeps the old script - an Icecast access log showing one browser
+  reconnecting every ~6 s means "reload the page", not "the fix failed". Rollback is the
+  burst size: 262144 on both FM mounts + `systemctl reload icecast2`.
 - **NPM must not buffer live audio.** NPMplus's default proxy buffering flushes ~50 KB
   blocks: fine at FM bitrates (~1 s), but 32-48 kbps mounts arrive in 5-12 s bursts and
   the browser underruns (counter freezes, audio resumes where it left off — looks like

@@ -51,7 +51,12 @@ refused by the new fail-closed guard. Corrected in #100 before anything shipped.
   page's stall watchdog, armed by the `waiting` event every open fires, allowed 4 s, so it
   re-opened the stream just as audio began — ~1 s of audio every 6 s, forever. At 256 KB
   playback starts in 0.7 s. Fix (PR #110): a connection that has not played yet gets 15 s.
-  Patched page at 64 KB: one start, 180 s continuous. FM stays 256 KB until that is deployed.
+  Patched page at 64 KB: one start, 180 s continuous.
+  **Closed 12-22 evening:** #110 merged + `make deploy-radio` 13:25 CST; FM burst → 64 KB. The
+  user's Chromebook stuttered again at 16:09 CST — its tab predated the deploy (no `GET /radio`
+  from it since; Icecast showed it reconnecting every 6 s, the OLD loop), so 256 KB went back.
+  After a page reload (19:06 CST) the burst went to 64 KB at 19:07 CST and the user confirmed
+  it holds. Lesson: say "reload the page" before changing what an already-open page depends on.
 - **`pi_weather` apply stopped Litestream on weather2** (23:05 CST, ~1 min):
   `weather_cutover` defaults to false, so the provisioner ran its STAGED branch. Restarted by
   hand; `weather_cutover = true` is now in thebeast's tfvars and the provisioner was
@@ -61,7 +66,7 @@ refused by the new fail-closed guard. Corrected in #100 before anything shipped.
 
 - .82 `/etc/icecast2/icecast.xml`: global burst 64 KB; per-mount blocks — `/wx.mp3`,
   `/ems.mp3`, `/ems-filtered.mp3`, `/scanner-atc.mp3` 8 KB; `/fm.mp3`, `/fm-duck.mp3`
-  **256 KB**. Original at `/root/icecast.xml.pre-review`.
+  **64 KB** since 12-22 19:07 CST (256 KB before). Original at `/root/icecast.xml.pre-review`.
 - NPM host 38 (`radio.rg2.io`) advanced_config: the two buffering lines (#107 keeps
   `radio-auth.py` from dropping them).
 - thebeast `terraform.tfvars`: `weather_cutover = true`.
@@ -76,7 +81,8 @@ time). op25's console bind to 127.0.0.1 is on disk and applies at op25's next re
 
 **Open:**
 
-1. Radio page needs a 16 s burst — find the player-side cause, then lower FM to 64 KB.
+1. ~~Radio page needs a 16 s burst~~ DONE 12-22: stall watchdog fixed (#110), FM at 64 KB,
+   user-confirmed.
 2. `radio-auth.py plan` failed: `outpost 'NPM Forward' not found`. FIXED 12-22: that outpost
    was retired in Authentik (homelab-monitor `npmplus/README.md`); `auth.json` now lists the
    embedded outpost only and `plan` runs. Still pending: the tool's next apply/harden adds
