@@ -47,3 +47,14 @@ def test_classifier_runs_at_48k_with_mono_sum() -> None:
     for _ in range(fm_duck.MIN_FRAMES + fm_duck.EVAL_EVERY):
         cls.add(mags)
     assert cls.state in ("music", "talk")
+
+
+def test_classifier_windows_keep_their_calibrated_durations() -> None:
+    """The windows were tuned as frame counts at 44.1 kHz; at any other rate they must
+    span the same time (within one frame), or the talk/music decision drifts."""
+    period = fm_duck.HOP / fm_duck.SR
+    cal = 2048 / 44100
+    for now, was in ((fm_duck.FRAMES, 160), (fm_duck.SHORT_FRAMES, 60),
+                     (fm_duck.MIN_FRAMES, 80), (fm_duck.EVAL_EVERY, 8),
+                     (fm_duck.BEAT_LAG_MIN, 5), (fm_duck.BEAT_LAG_END - 1, 17)):
+        assert abs(now * period - was * cal) <= period / 2 + 1e-9, (now, was)

@@ -35,10 +35,21 @@ BITRATE = os.environ.get("FM_DUCK_BITRATE", "192k")
 HOP = 2048                      # samples per analysis/gain block (~42.7 ms, ~23.4 fps)
 
 # --- classifier tuning (v2 — keep in sync with radio.html + Android) --------
-FRAMES = 160                    # ~7.4 s long window (duck decision)
-SHORT_FRAMES = 60               # ~2.8 s short window (recovery decision)
-MIN_FRAMES = 80                 # ~3.7 s before the first verdict
-EVAL_EVERY = 8                  # re-score ~2.7x/s
+# The windows were calibrated in FRAMES at 44.1 kHz (46.4 ms each). They are durations,
+# so they are scaled to the current frame rate - a sample-rate change must not shorten them.
+_CAL_FPS = 44100 / 2048
+
+
+def _frames(n_at_calibration):
+    return max(1, round(n_at_calibration * (SR / HOP) / _CAL_FPS))
+
+
+FRAMES = _frames(160)           # ~7.4 s long window (duck decision)
+SHORT_FRAMES = _frames(60)      # ~2.8 s short window (recovery decision)
+MIN_FRAMES = _frames(80)        # ~3.7 s before the first verdict
+EVAL_EVERY = _frames(8)         # re-score ~2.7x/s
+BEAT_LAG_MIN = _frames(5)       # 0.23 s
+BEAT_LAG_END = _frames(17) + 1  # 0.79 s (exclusive)
 W_BEAT, W_HF, W_STEADY = 0.50, 0.30, 0.20
 # HF/CV scales are SERVER-calibrated against linear-PCM rfft magnitudes —
 # the client constants (8-bit / dB-mapped FFTs) do not transfer. Probe data
@@ -77,11 +88,11 @@ class Classifier:
         n = len(b)
 
         # Beat: normalized autocorrelation peak of the bass envelope,
-        # 0.25-0.8 s lags (frame period ~46 ms -> lags 5..17).
+        # 0.25-0.8 s lags (BEAT_LAG_MIN..BEAT_LAG_END, scaled to the frame rate).
         x = b - b.mean()
         r0 = float((x * x).sum()) + 1e-9
         beat = 0.0
-        for lag in range(5, min(18, n - 8)):
+        for lag in range(BEAT_LAG_MIN, min(BEAT_LAG_END, n - 8)):
             beat = max(beat, float((x[:-lag] * x[lag:]).sum()) / r0)
         beat = min(1.0, max(0.0, beat))
 
