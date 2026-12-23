@@ -196,5 +196,54 @@ class HttpHandlerTest(unittest.TestCase):
             self.assertIn(fn, comics.PAGE_HTML)
 
 
+class RenderMemoryBounds(unittest.TestCase):
+    """render() refuses oversized sources and shrinks before it copies."""
+
+    @staticmethod
+    def _png(mode, size, **kw):
+        import io
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new(mode, size, 0).save(buf, "PNG", **kw)
+        return buf.getvalue()
+
+    def test_oversized_source_is_refused_before_decoding(self):
+        raw = self._png("P", (5000, 5000))  # 25 MP, a few KB on the wire
+        with mock.patch.object(comics.Image.Image, "load",
+                               side_effect=AssertionError("decoded")):
+            with self.assertRaises(ValueError) as cm:
+                comics.render(raw, "auto", None)
+        self.assertIn("too large", str(cm.exception))
+
+    def test_limit_is_configurable(self):
+        raw = self._png("L", (400, 300))
+        with mock.patch.object(comics, "MAX_SOURCE_PIXELS", 100000):
+            with self.assertRaises(ValueError):
+                comics.render(raw, "auto", None)
+        png, bmp, _ = comics.render(raw, "auto", None)
+        self.assertTrue(png.startswith(b"\x89PNG"))
+
+    def test_every_source_mode_renders_a_panel_sized_frame(self):
+        import io
+        from PIL import Image
+        cases = [self._png("RGB", (1600, 900)), self._png("RGBA", (1600, 900)),
+                 self._png("L", (300, 2000)), self._png("LA", (640, 480)),
+                 self._png("P", (1200, 400)), self._png("P", (1200, 400), transparency=0)]
+        for raw in cases:
+            for caption in (None, "A caption."):
+                png, bmp, mode = comics.render(raw, "auto", caption)
+                self.assertEqual(Image.open(io.BytesIO(png)).size, (comics.W, comics.H))
+                self.assertEqual(Image.open(io.BytesIO(bmp)).size, (comics.W, comics.H))
+                self.assertIn(mode, ("mono", "color"))
+
+    def test_transparent_pixels_become_paper_white(self):
+        import io
+        from PIL import Image
+        raw = self._png("RGBA", (800, 480))  # fully transparent black
+        png, _, _ = comics.render(raw, "mono", None)
+        self.assertEqual(Image.open(io.BytesIO(png)).convert("RGB").getpixel((400, 240)),
+                         (255, 255, 255))
+
+
 if __name__ == "__main__":
     unittest.main()
