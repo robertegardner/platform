@@ -4,6 +4,79 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-12-22 — rollout follow-ups: radio page fix, radio-auth, stereo fm-duck, drafts settled
+
+Everything the 12-21 rollout left open, worked the next day. `main` = `45963ae`.
+
+**PRs merged:** #108 (rollout docs), #109 (`auth.json` drops the retired "NPM Forward"
+outpost — `radio-auth.py plan` runs again), #110 (radio page: a connection that has not
+played yet gets 15 s before the stall watchdog may re-open it), #111 (docs: FM burst 64 KB),
+#104 (fm-duck stereo). **Closed:** #105 (sdr-source-watch on radio.srvr). **Still draft:**
+#101 (`/api/fm-mode`).
+
+**Deployed:**
+
+- `make deploy-radio` → .84, 13:25 CST (#110). Only sdr-tuner + sdr-captions restarted.
+- .82 FM burst 256 KB → 64 KB, final at 19:07 CST, user-confirmed. The full story (including
+  the false alarm from a tab that predated the deploy) is in the 12-21 entry below.
+- `module.distribution` provisioner → .82, 20:07 CST (#104). `/fm-duck.mp3` is now **48 kHz
+  stereo, 192k** (was 44.1 kHz mono 128k; `/fm.mp3` was already 48 kHz stereo). Icecast not
+  restarted, `icecast.xml` kept, `fm-duck.env` / `icy-pusher.env` byte-identical (no 401s).
+  Classifier scoring normally on music (0.54-0.57). **Not yet heard ducking on talk in
+  stereo** — the WiiM had no connection at the time; that on-air check is the owner's.
+  Bitrate is `FM_DUCK_BITRATE` (default 192k). Rollback: `/root/fm_duck.py.pre-104` on .82.
+- `module.pi_weather` provisioner → weather2, 08:45 CST, on the cutover branch.
+
+**Review of the three drafts (what was wrong, what was done):**
+
+- **#104** — the classifier's windows are frame COUNTS tuned at 44.1 kHz; at 48 kHz they ran
+  ~8% short (7.4 s → 6.8 s). Now scaled to the frame rate (`_frames()`), with a test that
+  pins each window to its calibrated duration. Bands were already in Hz. Merged + deployed.
+- **#101** — its side-station pattern (`/fm-*.mp3`) also matched the always-on
+  `/fm-duck.mp3`, so `stack-state` would have listed the duck relay as a station (the
+  dashboard radio tile reads that list). Fixed to fm_multi's real names (`/fm-99_3.mp3`).
+  Left as a draft on purpose: nothing calls the endpoint, and its POST needs a radio-compute
+  apply for the sudoers line. Merge it when a mode switch goes on `/dash`.
+- **#105** — closed. It overlaps fm-watch / op25-watch / r2-watch / the r2-mode bounce;
+  would alert `no client connected` for the client-less hf-plus with text naming NWR001; and
+  no `/etc/sdr-source/*.env` on radio.srvr has `SOAPY_SERIAL`, so its USB checks are inert.
+  If the CPU-spin fault ever shows on radio.srvr: per-host alert-only mode, neutral text.
+
+**Exercised:** talkgroup CSV import — a header-only `text/csv` body to
+`/api/archive/talkgroups/import` returns 200 with zero counts; a wrong content type gets 415.
+(It resets the page's "last RR sync" stamp even when nothing changed.)
+
+**Deliberately NOT run:**
+
+- rf-inventory `/api/commit`: the checkout on .92 (`/opt/rf-inventory/repo`, branch
+  `rf-inventory`) has real STAGED changes — `rf_inventory.json`, `devices.json`,
+  `docs/rf-inventory.html` — so a test would push them. Owner's call.
+- `fm_multi.py` on air: switching modes interrupts FM.
+- `radio-auth.py apply|harden`: would add `more_clear_input_headers 'X-Real-IP';` to all 12
+  NPM hosts for the first time.
+
+**Housekeeping findings (nothing changed):**
+
+- thebeast holds ~40 pre-consolidation leftovers (old wxsat scripts, pytest caches, two apply
+  logs) plus a 2,405-file `terraform/modules/wx-radar/react-src` build tree. Harmless.
+- The 31 root-owned files in .87 `/var/www/html/images` are rewritten by the weewx report run
+  every 10 minutes. Expected — not a problem.
+- weather2 `mnt-unraid.mount` (cifs `//192.168.6.177/snapshots` → `/mnt/unraid`) has been
+  failed since 2026-12-10. **Its `/etc/fstab` line carries the share password in plain
+  text** — move it to a root-only `credentials=` file, and rotate it (it appeared in a
+  session's tool output).
+
+**Open:**
+
+1. On-air check of stereo fm-duck on the WiiM (ducks on talk, recovers on music).
+2. `radio-auth.py` apply — decide whether the `X-Real-IP` strip goes on the 12 hosts.
+3. #101 — merge when there is a UI for it.
+4. rf-inventory staged changes on .92 — commit or discard.
+5. weather2 `mnt-unraid.mount` + the plain-text fstab password.
+6. Carried over: op25 console bind applies at op25's next restart; 978 UAT end to end
+   unconfirmed; branches `consolidate/pr7-single-stack` and `feat/radio-srvr-source-watch`
+   still on GitHub.
+
 ## 2026-12-21 / 12-22 — single-stack consolidation + security review rolled out to every host
 
 **What:** a second-opinion review (Gemini) of platform + radio + scanner, then the merge of
@@ -16,8 +89,8 @@ allowlist), #98 (consolidation: apps under `terraform/modules/{radio,scanner}-co
 template, P25 SQLite pragmas + indexes, 4 GB for .83/.85, pi-source socket buffers), #106
 (lxc: ignore a moved disk), #107 (radio-auth: never buffer a host that proxies audio). The
 last radio/scanner PRs (#20/#19, #16/#15) merged first; both repos are now archived. #99 was
-closed (split into #102/#103). Drafts still open: #101 (`/api/fm-mode`), #104 (fm-duck
-stereo), #105 (sdr-source-watch on radio.srvr).
+closed (split into #102/#103). The three drafts (#101, #104, #105) were settled 12-22 - see
+the entry above.
 
 **Review finding that mattered most:** the fix PRs hard-coded 192.168.40.49 as the trusted
 proxy. NPMplus is an HA pair and backends see .47/.48, so every LAN write would have been
@@ -75,7 +148,7 @@ refused by the new fail-closed guard. Corrected in #100 before anything shipped.
 `/root/scanner-compute.pre-consolidation.tgz`; .86 `/root/docker-compose.yml.pre-review`;
 .89 `/root/comics.pre-review.tgz`; p24 `/etc/default/readsb.pre-review`.
 
-**Not exercised:** talkgroup CSV import; rf-inventory `/api/commit` (pushes to GitHub);
+**Not exercised:** ~~talkgroup CSV import~~ (done 12-22); rf-inventory `/api/commit` (pushes to GitHub);
 `fm_multi.py` on air (FM is in single mode); 978 UAT end to end (no UAT aircraft at the
 time). op25's console bind to 127.0.0.1 is on disk and applies at op25's next restart.
 
@@ -89,7 +162,7 @@ time). op25's console bind to 127.0.0.1 is on disk and applies at op25's next re
    `more_clear_input_headers 'X-Real-IP';` to all 12 hosts for the first time (`plan` shows
    every host as `~`).
 3. `/fm-duck.mp3` leaves Icecast in ~0.9 s blocks (the relay itself, not NPM); no baseline
-   from before the rollout.
+   from before the rollout. 12-22 after the stereo deploy: largest gap 0.54 s over 20 s.
 4. Stale pre-consolidation files on thebeast (the sync never deletes); 31 root-owned files
    in .87's images directory; `mnt-unraid.mount` failed on weather2 (older than this work).
 5. Favicons: `acars`, `ais`, `scanner` icons added to homelab-monitor's
