@@ -35,9 +35,10 @@ that say "radio repo" / "scanner repo" are history.
     frame counts there); `radio-auth.py` runs again (PR #109); #101
     (`/api/fm-mode`) is a draft held until a UI calls it.
   - **2026-12-23:** `radio-auth.py harden` put the `X-Real-IP` strip on all 12 NPM hosts.
-    **Spoof gap still OPEN:** NPMplus's `set_real_ip_from` trusts private ranges, so
-    `radio-auth.py verify-realip` still fails for radio / rf / ems / wx - the fix is a manual
-    step in the NPMplus container (`docs/npm-realip-hardening.md`) plus an off-LAN test.
+    The strip alone did not close the spoof: NPMplus's `http{}` trusts `X-Forwarded-For`
+    from private ranges. `radio-auth.py` now also writes `set_real_ip_from 127.0.0.1;` per
+    host (server-level, replaces the inherited list - `docs/npm-realip-hardening.md`); a
+    managed host with a proxy in front of NPM needs that proxy's /32 instead.
 
 - **2026-11-17: Meteor LRPT is DECOMMISSIONED (owner) — not paused; do not resume it.** Every
   Meteor / wxsat / ORBCOMM note further down is history. The registry seat `nooelec-wx` is
