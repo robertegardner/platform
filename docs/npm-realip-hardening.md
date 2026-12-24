@@ -30,6 +30,7 @@ header is ignored and `verify-realip` prints `OK`.
 - A host NOT in `auth.json` still has the default trust. A host that gets a proxy in front
   of NPMplus (e.g. a cloudflared connector) needs that proxy's `/32` in its own
   `set_real_ip_from` line - the tool leaves a host that sets its own list alone.
+- All 12 managed hosts carry it since 2026-12-23 (both NPM nodes checked).
 - Still owed: one `verify-realip` run from an untrusted VLAN or cellular.
 
 The container-wide route below is the alternative (it would also cover unmanaged hosts):

@@ -23,7 +23,11 @@ Working notes per session, newest first. Full detail lives in
   `set_real_ip_from 127.0.0.1;` in a host's advanced_config replaces the inherited trust
   list; set by hand on `rf.rg2.io` (host 68) through the API, after which the header is
   ignored and `verify-realip` passes. `radio-auth.py` now writes it for every managed host
-  (PR for it open; `plan` shows rf converged, the other 11 pending a `harden`).
+  (PR #116, merged 20:26 CST). `harden` then updated the other 11 hosts: all 12 converged,
+  `verify-realip` OK on radio / rf / ems / wx, the standby node (.48) carried it after its
+  next sync (probed directly), every host answers the same with and without a forged
+  header, `/fm.mp3` + `/wx.mp3` still stream. All probes came from codeserver (Server
+  VLAN) - one from the guest VLAN or cellular is still owed.
 - **Stale GitHub branches deleted:** `consolidate/pr7-single-stack`,
   `feat/radio-srvr-source-watch`.
 - **comics-display (.89) OOM fixes, merged 12-22 evening** - #113 (`render()` made three
@@ -37,7 +41,7 @@ Working notes per session, newest first. Full detail lives in
 
 **Open (carried from 12-22 unless noted):**
 
-1. The `X-Real-IP` spoof gap above - the one item with security weight.
+1. `verify-realip` from an untrusted VLAN or cellular (the spoof gap itself is closed).
 2. On-air check of stereo fm-duck on the WiiM (ducks on talk, recovers on music).
 3. rf-inventory staged changes on .92 - commit or discard.
 4. #101 (`/api/fm-mode`) - draft until `/dash` has a mode switch; its POST then needs a
