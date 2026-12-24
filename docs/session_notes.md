@@ -17,6 +17,13 @@ Working notes per session, newest first. Full detail lives in
   wx** - the off-LAN write guard can still be fooled. Fix = the manual step in the NPMplus
   container (`docs/npm-realip-hardening.md`; both nodes of the HA pair), then an off-LAN test
   from cellular or the guest VLAN. Not done.
+  **Evening: fixed without the container.** Probed from codeserver (192.168.6.218): all four
+  hosts honoured `X-Forwarded-For` from a private source (a public source was never
+  trusted, so this was an internal-VLAN exposure, not an internet one). A
+  `set_real_ip_from 127.0.0.1;` in a host's advanced_config replaces the inherited trust
+  list; set by hand on `rf.rg2.io` (host 68) through the API, after which the header is
+  ignored and `verify-realip` passes. `radio-auth.py` now writes it for every managed host
+  (PR for it open; `plan` shows rf converged, the other 11 pending a `harden`).
 - **Stale GitHub branches deleted:** `consolidate/pr7-single-stack`,
   `feat/radio-srvr-source-watch`.
 - **comics-display (.89) OOM fixes, merged 12-22 evening** - #113 (`render()` made three

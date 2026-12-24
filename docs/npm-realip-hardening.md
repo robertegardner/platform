@@ -15,7 +15,25 @@ Because `ngx_http_realip_module` rewrites `$remote_addr` **before** access
 lists and `proxy_set_header X-Real-IP $remote_addr` run, a spoofed header can
 bypass both the NPMplus `radio-lan` ACL and backend `X-Real-IP` write guards.
 
-## 2. Remediation on NPMplus (`192.168.40.49`)
+## 2. Remediation (2026-12-23: done per host, through the NPM API)
+
+`radio-auth.py apply|harden` writes `set_real_ip_from 127.0.0.1;` into every managed host's
+`advanced_config`. NPMplus renders that inside `server{}`, where a `set_real_ip_from`
+REPLACES the list inherited from `http{}`, so the host trusts no forwarded address at all.
+No container edit, nothing to redo after an NPMplus update, and the HA sync carries it.
+Proven on `rf.rg2.io`: before, a request from a private address with
+`X-Forwarded-For: 203.0.113.9` was treated as that address (302 to sign-in); after, the
+header is ignored and `verify-realip` prints `OK`.
+
+- Exposure was internal only: a public source address was never trusted, so the internet
+  could not spoof - a client on an untrusted internal VLAN could.
+- A host NOT in `auth.json` still has the default trust. A host that gets a proxy in front
+  of NPMplus (e.g. a cloudflared connector) needs that proxy's `/32` in its own
+  `set_real_ip_from` line - the tool leaves a host that sets its own list alone.
+- Still owed: one `verify-realip` run from an untrusted VLAN or cellular.
+
+The container-wide route below is the alternative (it would also cover unmanaged hosts):
+
 
 1. Inspect the active `set_real_ip_from` directives inside the NPMplus container:
    ```bash

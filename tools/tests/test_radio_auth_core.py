@@ -162,6 +162,26 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertIn("more_clear_input_headers 'X-Real-IP';", upgraded)
         self.assertEqual(core.with_strip(upgraded), upgraded)
 
+    def test_no_forwarded_trust_added_once(self):
+        out = core.with_no_forwarded_trust("client_max_body_size 0;")
+        self.assertTrue(out.startswith("client_max_body_size 0;"))
+        self.assertEqual(out.count("set_real_ip_from 127.0.0.1;"), 1)
+        self.assertEqual(core.with_no_forwarded_trust(out), out)
+        self.assertIn("set_real_ip_from 127.0.0.1;", core.with_no_forwarded_trust(None))
+
+    def test_no_forwarded_trust_keeps_a_hosts_own_list(self):
+        own = "set_real_ip_from 192.168.6.7/32;\n"
+        self.assertEqual(core.with_no_forwarded_trust(own), own)
+        commented = "# set_real_ip_from 10.0.0.0/8;\n"
+        self.assertIn("set_real_ip_from 127.0.0.1;",
+                      core.with_no_forwarded_trust(commented))
+
+    def test_host_config_carries_strip_and_no_trust_and_converges(self):
+        cfg = core.host_config({"advanced_config": ""}, None)
+        self.assertIn(core.STRIP_REALIP_LINE, cfg)
+        self.assertIn("set_real_ip_from 127.0.0.1;", cfg)
+        self.assertEqual(core.host_config({"advanced_config": cfg}, None), cfg)
+
     def test_with_strip_handles_empty_and_none(self):
         self.assertIn("more_clear_input_headers", core.with_strip(""))
         self.assertIn("more_clear_input_headers", core.with_strip(None))

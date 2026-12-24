@@ -67,9 +67,35 @@ def with_unbuffered(advanced_config):
     return (cfg.rstrip("\n") + "\n\n" if cfg.strip() else "") + UNBUFFER_BLOCK + "\n"
 
 
+# NPMplus's http{} trusts X-Forwarded-For from every private range
+# (set_real_ip_from), and the realip module rewrites $remote_addr from it before
+# the access list or `X-Real-IP $remote_addr` run - so a client on any internal
+# VLAN could claim a LAN address (clearing the X-Real-IP header does not touch
+# that path). A set_real_ip_from in server{} REPLACES the inherited list, so one
+# loopback entry leaves no client able to forward an address. Nothing sits in
+# front of NPMplus (the names resolve straight to the WAN address); a host that
+# ever gets a proxy in front needs that proxy's /32 here instead.
+NOTRUST_MARK = ("# radio-auth: trust no forwarded client address "
+                "(overrides NPMplus's private-range list)")
+NOTRUST_BLOCK = f"{NOTRUST_MARK}\nset_real_ip_from 127.0.0.1;"
+
+
+def _sets_real_ip_from(cfg):
+    return any(re.search(r"(^|[;{}\s])set_real_ip_from\s", line.split("#", 1)[0])
+               for line in cfg.splitlines())
+
+
+def with_no_forwarded_trust(advanced_config):
+    """Leave a host that already sets its own trust list alone."""
+    cfg = advanced_config or ""
+    if _sets_real_ip_from(cfg):
+        return cfg
+    return (cfg.rstrip("\n") + "\n\n" if cfg.strip() else "") + NOTRUST_BLOCK + "\n"
+
+
 def host_config(live, entry):
     """The advanced_config a registry host should carry."""
-    cfg = with_strip(live.get("advanced_config"))
+    cfg = with_no_forwarded_trust(with_strip(live.get("advanced_config")))
     return with_unbuffered(cfg) if (entry or {}).get("proxy_paths") else cfg
 
 
