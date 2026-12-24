@@ -4,6 +4,41 @@ Working notes per session, newest first. Full detail lives in
 `deployment_notes.md` (results, runbooks) and git history; this is the quick
 "where were we" index.
 
+## 2026-12-23 — rollout tail: X-Real-IP strip applied (spoof gap open), comics OOM fixes
+
+`main` = `0ff0569`. Nothing left to deploy: every host runs the merged repo.
+
+**Done:**
+
+- **`radio-auth.py harden` → all 12 NPM hosts** (morning): each now carries
+  `more_clear_input_headers 'X-Real-IP';`. Verified on the hosts, nginx up.
+- **Spoof gap still OPEN.** The strip alone is not enough: NPMplus's `set_real_ip_from`
+  trusts private ranges, so `radio-auth.py verify-realip` still fails for **radio, rf, ems,
+  wx** - the off-LAN write guard can still be fooled. Fix = the manual step in the NPMplus
+  container (`docs/npm-realip-hardening.md`; both nodes of the HA pair), then an off-LAN test
+  from cellular or the guest VLAN. Not done.
+- **Stale GitHub branches deleted:** `consolidate/pr7-single-stack`,
+  `feat/radio-srvr-source-watch`.
+- **comics-display (.89) OOM fixes, merged 12-22 evening** - #113 (`render()` made three
+  full-size copies of the source: refuse sources over `COMICS_MAX_SOURCE_PIXELS` = 24 MP and
+  shrink to the panel first) and #114 (the service was OOM-killed seven times on 12-22: one
+  shared opener, close the refused response's socket, back a failing source off 1, 2, 4 ...
+  min up to `COMICS_RETRY_MAX_SEC`). Checked 12-23 19:20 CST: `comics.py` is the same hash in
+  `main`, on thebeast and on .89; `comics-display.service` active.
+- **weather2 fstab password** (12-22 open item 5): done by the owner 12-23 (owner's report,
+  not re-checked here).
+
+**Open (carried from 12-22 unless noted):**
+
+1. The `X-Real-IP` spoof gap above - the one item with security weight.
+2. On-air check of stereo fm-duck on the WiiM (ducks on talk, recovers on music).
+3. rf-inventory staged changes on .92 - commit or discard.
+4. #101 (`/api/fm-mode`) - draft until `/dash` has a mode switch; its POST then needs a
+   radio-compute apply for the sudoers line.
+5. op25 console bind applies at op25's next restart; 978 UAT end to end unconfirmed;
+   `fm_multi.py` not run on air since the rollout.
+6. thebeast pre-consolidation leftovers (harmless; clean by hand, never `rsync --delete`).
+
 ## 2026-12-22 — rollout follow-ups: radio page fix, radio-auth, stereo fm-duck, drafts settled
 
 Everything the 12-21 rollout left open, worked the next day. `main` = `45963ae`.

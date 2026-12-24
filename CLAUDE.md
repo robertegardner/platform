@@ -32,9 +32,12 @@ that say "radio repo" / "scanner repo" are history.
   - **Icecast burst:** voice mounts 8 KB, FM mounts 64 KB (since 2026-12-22) - see Known gotchas.
   - **2026-12-22 follow-ups** (`docs/session_notes.md` 2026-12-22): `/fm-duck.mp3` is 48 kHz
     stereo 192k (PR #104; classifier windows are scaled to the frame rate - never hard-code
-    frame counts there); `radio-auth.py` runs again (PR #109) but its next apply/harden adds
-    an `X-Real-IP` strip to all 12 NPM hosts for the first time - not yet applied; #101
+    frame counts there); `radio-auth.py` runs again (PR #109); #101
     (`/api/fm-mode`) is a draft held until a UI calls it.
+  - **2026-12-23:** `radio-auth.py harden` put the `X-Real-IP` strip on all 12 NPM hosts.
+    **Spoof gap still OPEN:** NPMplus's `set_real_ip_from` trusts private ranges, so
+    `radio-auth.py verify-realip` still fails for radio / rf / ems / wx - the fix is a manual
+    step in the NPMplus container (`docs/npm-realip-hardening.md`) plus an off-LAN test.
 
 - **2026-11-17: Meteor LRPT is DECOMMISSIONED (owner) — not paused; do not resume it.** Every
   Meteor / wxsat / ORBCOMM note further down is history. The registry seat `nooelec-wx` is
