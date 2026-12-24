@@ -317,7 +317,7 @@ chown radio:radio /opt/sdr-tuner/stream.sh
 
 echo "==> sudoers: the tuner UI may control sdr-fm@active"
 cat > /etc/sudoers.d/radio-tuner <<'EOF'
-radio ALL=(root) NOPASSWD: /usr/bin/systemctl start sdr-fm@active, /usr/bin/systemctl stop sdr-fm@active, /usr/bin/systemctl restart sdr-fm@active, /usr/bin/systemctl start sdr-scan.service, /usr/bin/systemctl stop sdr-scan.service, /usr/bin/systemctl start sdr-am-scan.service, /usr/bin/systemctl stop sdr-am-scan.service, /usr/bin/systemctl start am-compare-a.service, /usr/bin/systemctl stop am-compare-a.service, /usr/bin/systemctl start am-compare-b.service, /usr/bin/systemctl stop am-compare-b.service, /usr/bin/systemctl start fm-watch.timer, /usr/bin/systemctl stop fm-watch.timer
+radio ALL=(root) NOPASSWD: /usr/bin/systemctl start sdr-fm@active, /usr/bin/systemctl stop sdr-fm@active, /usr/bin/systemctl restart sdr-fm@active, /usr/bin/systemctl start sdr-scan.service, /usr/bin/systemctl stop sdr-scan.service, /usr/bin/systemctl start sdr-am-scan.service, /usr/bin/systemctl stop sdr-am-scan.service, /usr/bin/systemctl start am-compare-a.service, /usr/bin/systemctl stop am-compare-a.service, /usr/bin/systemctl start am-compare-b.service, /usr/bin/systemctl stop am-compare-b.service, /usr/bin/systemctl start fm-watch.timer, /usr/bin/systemctl stop fm-watch.timer, /usr/local/sbin/fm-mode multi, /usr/local/sbin/fm-mode single
 EOF
 chmod 0440 /etc/sudoers.d/radio-tuner
 
