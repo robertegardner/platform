@@ -38,7 +38,7 @@ echo "==> base packages"
 apt-get update -qq
 apt-get install -y -qq \
   soapysdr-tools soapysdr-module-remote python3-soapysdr libsoapysdr-dev \
-  ffmpeg sox python3-venv python3-numpy python3-scipy python3-flask python3-gunicorn python3-requests \
+  ffmpeg sox libchromaprint-tools python3-venv python3-numpy python3-scipy python3-flask python3-gunicorn python3-requests \
   git cmake build-essential pkg-config curl \
   autoconf automake libtool meson ninja-build \
   libusb-1.0-0-dev libudev-dev librtlsdr-dev \
