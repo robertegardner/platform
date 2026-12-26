@@ -49,6 +49,26 @@ net.core.wmem_max=104857600
 EOF
 /sbin/sysctl -p /etc/sysctl.d/10-sdr-source.conf
 
+echo "==> persistent journal"
+# Raspberry Pi OS ships Storage=volatile (40-rpi-volatile-storage.conf), so a
+# hang + power-cycle leaves no logs (2026-12-24: the Pi hung for 43 h and the
+# cause could not be read). Keep the journal on disk, capped for the SD card.
+mkdir -p /etc/systemd/journald.conf.d
+jd=/etc/systemd/journald.conf.d/90-platform-persistent.conf
+cat > "$jd.new" <<'EOF'
+# platform-managed: keep logs across a hang/power-cycle (Raspberry Pi OS defaults to volatile)
+[Journal]
+Storage=persistent
+SystemMaxUse=200M
+EOF
+if cmp -s "$jd.new" "$jd"; then
+  rm -f "$jd.new"
+else
+  mv -f "$jd.new" "$jd"
+  systemctl restart systemd-journald
+  journalctl --flush
+fi
+
 echo "==> disable the PoE USB hubs' built-in NIC"
 # Both attic SDR hubs are PoE-powered and embed an RTL8153 NIC (0bda:8153) — the
 # hub's ethernet is its POWER feed, so the hubs can't be swapped or the NIC
