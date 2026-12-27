@@ -14,7 +14,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/terraform/modules/radio-compute/app"
 TARGET="${RADIO_HOST:-192.168.6.84}"
 JUMP="${DEPLOY_JUMP-deploy@192.168.6.163}"
-SSH_KEY="${DEPLOY_SSH_KEY:-~/.ssh/id_rsa_homelab}"
+SSH_KEY="${DEPLOY_SSH_KEY:-~/.ssh/id_ed25519_terraform}"
 
 [[ -d "$SRC" ]] || { echo "missing source dir: $SRC" >&2; exit 1; }
 
