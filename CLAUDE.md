@@ -324,7 +324,7 @@ finds it first; never provision it. NPMplus = 192.168.40.49 (the VIP of an HA pa
 primary → standby every 5 min; write to the VIP/primary only), DMZ VLAN 40 since 2026-10-04 (manual LXC, not
 Terraform-managed). Ship the tree to thebeast with
 `rsync -az terraform tools docs deploy@192.168.6.163:/home/deploy/platform/`.
-LXC SSH goes through thebeast (`ssh deploy@163 'ssh -i ~/.ssh/id_rsa_homelab
+LXC SSH goes through thebeast (`ssh deploy@163 'ssh -i ~/.ssh/id_ed25519_terraform
 root@<lxc>'`) — codeserver only holds `id_ed25519`, which the LXCs don't
 authorize.
 
@@ -362,7 +362,7 @@ and LXCs are co-VLAN, so there's no routing between acquisition and compute.
   key must be authorized on the Pi (`rgardner`, passwordless sudo for installs)
   and in each LXC.
 - **Key pairing:** `ssh_private_key_path` must pair with `ssh_public_key`
-  (`~/.ssh/id_rsa_homelab`) — LXCs only authorize the injected key; the Pi
+  (`~/.ssh/id_ed25519_terraform`, Terraform-only since 2026-12-26) — LXCs only authorize the injected key; the Pi
   happens to accept `id_ed25519` too, the containers do not.
 - The deploy API token **lacks `Pool.Allocate`** — no Proxmox pool resources;
   platform LXCs carry the `platform` tag instead.
