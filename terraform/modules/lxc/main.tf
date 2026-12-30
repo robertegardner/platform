@@ -45,6 +45,16 @@ resource "proxmox_virtual_environment_container" "this" {
   initialization {
     hostname = var.name
 
+    # Without this block Proxmox copies the node's resolver list into the
+    # container (the gateway, then 8.8.8.8). The gateway is one device that
+    # reboots for updates, and the fallback is dropped by the "Block DNS Out"
+    # firewall rule and raises DnsBypassNewDevice. The two AdGuards are on the
+    # Server VLAN itself, so lookups also stop depending on the gateway.
+    dns {
+      domain  = var.dns_domain
+      servers = var.dns_servers
+    }
+
     ip_config {
       ipv4 {
         address = "${var.ip}/${var.prefix}"

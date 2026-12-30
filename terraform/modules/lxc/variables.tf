@@ -101,3 +101,15 @@ variable "skip_ip_check" {
   type    = bool
   default = false
 }
+
+variable "dns_servers" {
+  description = "Resolvers written to the container's /etc/resolv.conf: the two AdGuards, never a public one"
+  type        = list(string)
+  default     = ["192.168.6.52", "192.168.6.53"]
+}
+
+variable "dns_domain" {
+  description = "Search domain (bare names like emqx resolve as emqx.srvr)"
+  type        = string
+  default     = "srvr"
+}
